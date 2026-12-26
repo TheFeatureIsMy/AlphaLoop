@@ -48,10 +48,10 @@ const LLM_PROVIDERS: ProviderSchema[] = [
   },
   {
     category: "llm", name: "packyapi", label: "PackyAPI",
-    badge: { text: "推荐 · 国内直连聚合", tone: "recommended" },
+    badge: { text: "推荐 · 多协议聚合", tone: "recommended" },
     configFields: [
-      { key: "base_url", label: "Base URL", type: "url", defaultValue: "https://www.packyapi.com/v1", hint: "支持 packyapi.com / api-slb.packyapi.com / packyapi.ai" },
-      { key: "model", label: "模型", type: "text", defaultValue: "claude-sonnet-4-20250514", placeholder: "claude-sonnet-4-20250514 / gpt-4o / gemini-2.5-pro" },
+      { key: "base_url", label: "Base URL", type: "url", defaultValue: "https://www.packyapi.ai/v1", hint: "推荐 packyapi.ai 或 cf.api.fan（自动适配 Claude/GPT/Gemini 原生协议）" },
+      { key: "model", label: "模型", type: "text", defaultValue: "claude-sonnet-5-5", placeholder: "claude-sonnet-5-5 / gpt-6.2-astra / gemini-3.8-flash" },
       { key: "group", label: "令牌分组", type: "text", defaultValue: "default", placeholder: "default / slb / cc / aws", hint: "需与 PackyAPI 令牌所属分组一致" },
     ],
     credentialFields: [

@@ -1263,9 +1263,9 @@ function ProviderConfigDrawer({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-mono text-[10.5px] text-text-3">线路预设：</span>
               {[
+                { label: "AI 线路 packyapi.ai（推荐）", url: "https://www.packyapi.ai/v1" },
+                { label: "CF 加速 cf.api.fan", url: "https://cf.api.fan/v1" },
                 { label: "主站 packyapi.com", url: "https://www.packyapi.com/v1" },
-                { label: "国内均衡 api-slb", url: "https://api-slb.packyapi.com/v1" },
-                { label: "AI 域名 packyapi.ai", url: "https://www.packyapi.ai/v1" },
                 { label: "Codex 包月站", url: "https://codex.packycode.com/v1" },
               ].map((preset) => (
                 <button

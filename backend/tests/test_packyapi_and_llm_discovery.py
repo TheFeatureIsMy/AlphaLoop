@@ -106,7 +106,7 @@ class TestPackyAPIAdapterAndHelpers:
         assert adapter is not None
         assert adapter.provider_name == "packyapi"
         cfg = adapter.config_schema()
-        assert cfg.base_url == "https://www.packyapi.com/v1"
+        assert cfg.base_url == "https://www.packyapi.ai/v1"
         assert cfg.group == "default"
 
     def test_url_normalization(self):
@@ -389,3 +389,173 @@ class TestPackyAPILoginAndDiscovery:
         assert "temperature" in sent_payloads[0]
         assert "temperature" not in sent_payloads[1]
         assert "OpenAI/Python" in sent_headers[0]["User-Agent"]
+
+    @pytest.mark.asyncio
+    async def test_packyapi_routes_claude_gpt_gemini_and_fallbacks(self):
+        from app.services.providers.categories.llm.packyapi import (
+            PackyAPIProvider,
+            detect_packy_protocol,
+        )
+
+        assert detect_packy_protocol("claude-sonnet-5-5") == "anthropic"
+        assert detect_packy_protocol("gpt-6.2-astra") == "openai-response"
+        assert detect_packy_protocol("kimi-k3") == "openai-response"
+        assert detect_packy_protocol("gemini-3.8-flash") == "gemini"
+        assert detect_packy_protocol("mimo-v2.6-pro") == "openai"
+
+        adapter = PackyAPIProvider()
+
+        # 1. Claude -> Anthropic /v1/messages (with thinking block + tool_use)
+        anth_calls: list[tuple[str, dict]] = []
+
+        class _AnthSession:
+            def post(self, url, headers=None, json=None):
+                anth_calls.append((url, dict(json or {})))
+                return _FakeResp(
+                    200,
+                    {
+                        "id": "msg_1",
+                        "model": "claude-sonnet-5-5",
+                        "content": [
+                            {"type": "thinking", "thinking": "check price"},
+                            {"type": "tool_use", "id": "call_1", "name": "get_price", "input": {"symbol": "BTC"}},
+                        ],
+                        "usage": {"input_tokens": 50, "output_tokens": 20},
+                    },
+                )
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        with patch("app.services.providers.categories.llm.packyapi.aiohttp.ClientSession", return_value=_AnthSession()):
+            res = await adapter.chat(
+                messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "BTC?"}],
+                credentials={"api_key": "sk-test"},
+                config={"base_url": "https://www.packyapi.ai/v1", "model": "claude-sonnet-5-5"},
+                tools=[{"type": "function", "function": {"name": "get_price", "description": "price", "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}}}}],
+            )
+        assert anth_calls[0][0] == "https://www.packyapi.ai/v1/messages"
+        assert res["tool_calls"] == [{"id": "call_1", "name": "get_price", "arguments": {"symbol": "BTC"}}]
+        assert res["tokens_used"] == 70
+
+        # 2. GPT-6 / Kimi -> OpenAI /v1/responses (text + function_call)
+        resp_calls: list[tuple[str, dict]] = []
+
+        class _RespSession:
+            def post(self, url, headers=None, json=None):
+                resp_calls.append((url, dict(json or {})))
+                return _FakeResp(
+                    200,
+                    {
+                        "id": "resp_1",
+                        "model": "gpt-6.2-astra",
+                        "output": [
+                            {"type": "function_call", "call_id": "fc_1", "name": "get_price", "arguments": '{"symbol":"ETH"}'},
+                            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "checking"}]},
+                        ],
+                        "usage": {"input_tokens": 30, "output_tokens": 15},
+                    },
+                )
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        with patch("app.services.providers.categories.llm.packyapi.aiohttp.ClientSession", return_value=_RespSession()):
+            res2 = await adapter.chat(
+                messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "ETH?"}],
+                credentials={"api_key": "sk-test"},
+                config={"base_url": "https://www.packyapi.ai/v1", "model": "gpt-6.2-astra"},
+                tools=[{"type": "function", "function": {"name": "get_price", "description": "price", "parameters": {"type": "object", "properties": {"symbol": {"type": "string"}}}}}],
+            )
+        assert resp_calls[0][0] == "https://www.packyapi.ai/v1/responses"
+        assert resp_calls[0][1]["instructions"] == "sys"
+        assert res2["content"] == "checking"
+        assert res2["tool_calls"] == [{"id": "fc_1", "name": "get_price", "arguments": {"symbol": "ETH"}}]
+
+        # 3. Gemini -> /v1beta/models/{model}:generateContent
+        gem_calls: list[tuple[str, dict]] = []
+
+        class _GemSession:
+            def post(self, url, headers=None, json=None):
+                gem_calls.append((url, dict(json or {})))
+                return _FakeResp(
+                    200,
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [
+                                        {"text": "hidden thought", "thought": True},
+                                        {"text": "OK"},
+                                    ],
+                                }
+                            }
+                        ],
+                        "usageMetadata": {"totalTokenCount": 25},
+                    },
+                )
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        with patch("app.services.providers.categories.llm.packyapi.aiohttp.ClientSession", return_value=_GemSession()):
+            res3 = await adapter.chat(
+                messages=[{"role": "user", "content": "hi"}],
+                credentials={"api_key": "sk-test"},
+                config={"base_url": "https://www.packyapi.ai/v1", "model": "gemini-3.8-flash"},
+            )
+        assert gem_calls[0][0] == "https://www.packyapi.ai/v1beta/models/gemini-3.8-flash:generateContent"
+        assert res3["content"] == "OK"
+        assert res3["tokens_used"] == 25
+
+        # 4. Automatic fallback when /chat/completions returns protocol_not_supported
+        fb_urls: list[str] = []
+
+        class _FallbackSession:
+            def post(self, url, headers=None, json=None):
+                fb_urls.append(url)
+                if url.endswith("/chat/completions"):
+                    return _FakeResp(
+                        400,
+                        '{"error":{"code":"protocol_not_supported","message":"模型 custom-x 不支持 chat completions 协议"}}',
+                    )
+                return _FakeResp(
+                    200,
+                    {
+                        "id": "resp_fb",
+                        "model": "custom-x",
+                        "output": [{"type": "message", "content": [{"type": "output_text", "text": "fallback ok"}]}],
+                        "usage": {"total_tokens": 12},
+                    },
+                )
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        with (
+            patch("app.services.providers.categories.llm._openai_compat.aiohttp.ClientSession", return_value=_FallbackSession()),
+            patch("app.services.providers.categories.llm.packyapi.aiohttp.ClientSession", return_value=_FallbackSession()),
+        ):
+            res4 = await adapter.chat(
+                messages=[{"role": "user", "content": "hi"}],
+                credentials={"api_key": "sk-test"},
+                config={"base_url": "https://www.packyapi.ai/v1", "model": "custom-x"},
+            )
+        assert fb_urls == [
+            "https://www.packyapi.ai/v1/chat/completions",
+            "https://www.packyapi.ai/v1/responses",
+        ]
+        assert res4["content"] == "fallback ok"

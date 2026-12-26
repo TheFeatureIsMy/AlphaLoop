@@ -135,7 +135,7 @@ class FetchLLMModelsRequest(BaseModel):
 class PackyAPILoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1, max_length=256)
-    base_url: str = Field(default="https://www.packyapi.com/v1", max_length=300)
+    base_url: str = Field(default="https://www.packyapi.ai/v1", max_length=300)
     group: str = Field(default="default", max_length=64)
     model: str = Field(default="", max_length=128)
     instance_name: str = Field(default="packyapi-auto", min_length=1, max_length=64)
@@ -153,7 +153,7 @@ _ENV_PROVIDER_MAP: dict[str, tuple[str, str, str, dict[str, str]]] = {
     "GROQ_API_KEY": ("llm", "groq", "api_key", {"base_url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile"}),
     "XAI_API_KEY": ("llm", "xai_grok", "api_key", {"base_url": "https://api.x.ai/v1", "model": "grok-3-mini"}),
     "OPENROUTER_API_KEY": ("llm", "openrouter", "api_key", {"base_url": "https://openrouter.ai/api/v1", "model": "anthropic/claude-sonnet-4"}),
-    "PACKYAPI_API_KEY": ("llm", "packyapi", "api_key", {"base_url": "https://www.packyapi.com/v1", "model": "claude-sonnet-4-20250514", "group": "default"}),
+    "PACKYAPI_API_KEY": ("llm", "packyapi", "api_key", {"base_url": "https://www.packyapi.ai/v1", "model": "claude-sonnet-5-5", "group": "default"}),
     "DINGTALK_WEBHOOK": ("notification", "dingtalk", "webhook_url", {"msg_type": "markdown"}),
     "WECOM_WEBHOOK": ("notification", "wecom", "webhook_url", {"msg_type": "markdown"}),
     "DISCORD_WEBHOOK": ("notification", "discord", "webhook_url", {}),

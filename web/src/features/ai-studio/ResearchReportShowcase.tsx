@@ -628,7 +628,7 @@ export function ResearchReportShowcase({
                               </Link>
                             </div>
                             <p className="max-w-[68ch] text-[13px] leading-relaxed text-text-2">
-                              本次推演未成功收到上游大模型返回，因此速度极快且仅输出了基础 K 线涨跌摘要。请核对所选模型的名称与令牌分组是否匹配、余额是否充足，或切换 PackyAPI 线路（如 <code className="font-mono text-text">api-slb.packyapi.com/v1</code>）后点击「追问 / 重跑」。
+                              本次推演未成功收到上游大模型返回，因此速度极快且仅输出了基础 K 线涨跌摘要。请核对所选模型的名称与令牌分组是否匹配、余额是否充足，或切换 PackyAPI 线路（推荐 <code className="font-mono text-text">www.packyapi.ai/v1</code>）后点击「追问 / 重跑」。
                             </p>
                             {errDetail && (
                               <div className="rounded-lg border border-warn/30 bg-popover px-3 py-2 font-mono text-[11.5px] break-all text-warn">

@@ -74,7 +74,7 @@ def validate_external_base_url(
     return raw
 
 _DEFAULT_BASE_URLS: dict[str, str] = {
-    "packyapi": "https://www.packyapi.com/v1",
+    "packyapi": "https://www.packyapi.ai/v1",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com/v1",
     "openai": "https://api.openai.com/v1",
@@ -86,18 +86,28 @@ _DEFAULT_BASE_URLS: dict[str, str] = {
 }
 
 _RECOMMENDED_PATTERNS: tuple[str, ...] = (
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
     "claude-sonnet-4",
     "claude-3-7-sonnet",
     "claude-3.7-sonnet",
     "claude-3-5-sonnet",
     "claude-3.5-sonnet",
+    "claude-opus-5",
     "claude-opus-4",
+    "gpt-6.2-astra",
+    "gpt-6.1-sol",
+    "gpt-6-sol",
     "gpt-4.1",
     "gpt-4o",
     "o3-mini",
+    "gemini-3.8-flash",
+    "gemini-3-flash-preview",
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-2.0-flash",
+    "kimi-k3",
     "deepseek-reasoner",
     "deepseek-r1",
     "deepseek-chat",
@@ -190,12 +200,16 @@ def _parse_models_payload(payload: Any) -> list[dict[str, Any]]:
         groups = item.get("enable_groups") or item.get("supported_groups") or []
         if not isinstance(groups, list):
             groups = []
+        endpoint_types = item.get("supported_endpoint_types") or []
+        if not isinstance(endpoint_types, list):
+            endpoint_types = []
         out.append({
             "id": mid,
             "name": str(item.get("name") or mid),
             "owned_by": str(item.get("owned_by") or item.get("vendor") or ""),
             "context_length": ctx_int,
             "groups": [str(g) for g in groups if g],
+            "supported_endpoint_types": [str(e) for e in endpoint_types if e],
             "recommended": rec,
             "_rank": rank,
         })
