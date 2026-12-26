@@ -35,6 +35,7 @@ import type {
   StrategyUpgradeRequest,
   FailureClusteringResponse,
   AIResearchRun,
+  AgentFrameworkCatalog,
   AgentProfile,
   AgentTask,
   StrategyRunView,
@@ -1390,10 +1391,42 @@ export function useAgentRuntimes() {
     placeholderData: keepPreviousData,
     queryKey: ["agents", "runtimes"],
     queryFn: () =>
-      api.get<{ runtimes: Record<string, { available: boolean; reason: string | null }> }>(
-        "/api/agents/runtimes"
-      ),
+      api.get<{
+        runtimes: Record<
+          string,
+          { available: boolean; reason: string | null; label?: string; tools_count?: number; skills_count?: number }
+        >;
+      }>("/api/agents/runtimes"),
     staleTime: 60_000,
+  });
+}
+
+export function useAgentCatalog() {
+  return useQuery({
+    placeholderData: keepPreviousData,
+    queryKey: ["agents", "catalog"],
+    queryFn: () => api.get<AgentFrameworkCatalog>("/api/agents/catalog"),
+    staleTime: 120_000,
+  });
+}
+
+export function useSyncAgentPresets() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (resetName?: string) =>
+      api.post<{ created: string[]; reset: string[]; total_presets: number }>(
+        "/api/agents/sync-presets",
+        resetName ? { reset_name: resetName } : {}
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["agents"] }),
+  });
+}
+
+export function useToggleAgent() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => api.patch<AgentProfile>(`/api/agents/${id}/toggle`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["agents"] }),
   });
 }
 

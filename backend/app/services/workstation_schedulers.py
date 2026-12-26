@@ -138,23 +138,32 @@ class ScheduledAgentRunner:
             )
             bus = CommandBusService(db)
             for agent in agents:
-                try:
-                    bus.enqueue(
-                        command_type=CommandType.RUN_AGENT_TASK.value,
-                        aggregate_type="agent_profile",
-                        payload={
-                            "agent_id": agent.id,
-                            "runtime_type": agent.runtime_type,
-                            "symbol": "BTC/USDT",
-                            "asset_type": "crypto",
-                            "prompt": f"Scheduled workstation check for {agent.name}",
-                        },
-                        idempotency_key=f"sched-agent-{agent.id}-{bucket}",
-                        requested_by="workstation_scheduler",
-                    )
-                    enqueued += 1
-                except Exception as exc:
-                    logger.warning("Schedule enqueue failed for agent %s: %s", agent.id, exc)
+                raw_watch = (agent.cwd or "").strip()
+                symbols = (
+                    [s.strip().upper() for s in raw_watch.replace("，", ",").split(",") if s.strip()]
+                    if raw_watch and not raw_watch.startswith("/") and not raw_watch.startswith("~")
+                    else ["BTC/USDT"]
+                )
+                for sym in symbols[:3]:
+                    try:
+                        bus.enqueue(
+                            command_type=CommandType.RUN_AGENT_TASK.value,
+                            aggregate_type="agent_profile",
+                            payload={
+                                "agent_id": agent.id,
+                                "agent_name": agent.name,
+                                "runtime_type": "native",
+                                "symbol": sym,
+                                "asset_type": "all",
+                                "output_target": agent.output_target or "inbox",
+                                "prompt": f"定时猎手 [{agent.name}] 自动巡检 {sym} 并输出结构化研判与风险提醒",
+                            },
+                            idempotency_key=f"sched-agent-{agent.id}-{sym}-{bucket}",
+                            requested_by="workstation_scheduler",
+                        )
+                        enqueued += 1
+                    except Exception as exc:
+                        logger.warning("Schedule enqueue failed for agent %s (%s): %s", agent.id, sym, exc)
             db.commit()
         return enqueued
 

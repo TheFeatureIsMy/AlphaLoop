@@ -4,8 +4,53 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 SPECS_ROOT = Path(__file__).resolve().parent / "specs"
+
+BUILTIN_STAGE_MAP: dict[str, str] = {
+    "quant": "specialist",
+    "news_macro": "specialist",
+    "radar_risk": "specialist",
+    "bull_researcher": "bull",
+    "bear_devil_advocate": "bear",
+    "cio_judge": "judge",
+}
+
+TOOL_METADATA_CN: dict[str, dict[str, str]] = {
+    "get_price_and_technicals": {
+        "label": "K 线与确定性指标",
+        "desc": "实时拉取 A/港/美/Crypto K 线并计算 EMA/RSI/MACD/回撤/VaR",
+    },
+    "get_realtime_news": {
+        "label": "7×24 实时快讯",
+        "desc": "抓取东方财富/财联社中文快讯与 CoinTelegraph 全球加密资讯",
+    },
+    "get_sentiment_and_onchain": {
+        "label": "恐慌指数与链上数据",
+        "desc": "读取 Alternative.me 恐慌贪婪指数与 DefiLlama TVL / Mempool 拥堵度",
+    },
+    "get_manipulation_radar": {
+        "label": "反操纵雷达证据",
+        "desc": "查询洗盘、假突破、流动性陷阱等历史与实时反操纵取证案例",
+    },
+    "get_app_signals_and_scanner": {
+        "label": "信号中心与全市场扫描",
+        "desc": "读取近 7 日多空信号冲突与全市场异动扫描命中记录",
+    },
+    "get_factor_lab_scores": {
+        "label": "Qlib Alpha158 因子库",
+        "desc": "计算动量、VWAP 偏离、Hurst 体制与 Alpha158 核心量价因子得分",
+    },
+    "search_rag_knowledge": {
+        "label": "私有 RAG 知识库",
+        "desc": "按 Okapi BM25 中英混合检索用户上传的研报、交易纪律与复盘笔记",
+    },
+    "recall_past_decisions": {
+        "label": "历史决策记忆召回",
+        "desc": "回顾系统对该标的的历史评级与风险警告，避免重复犯错",
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -17,6 +62,9 @@ class AgentSpec:
     tools: list[str]
     steps: int
     instructions: str
+    stage: str = "specialist"
+    is_builtin: bool = True
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -63,7 +111,78 @@ def load_agent_specs() -> dict[str, AgentSpec]:
             tools=_parse_list(meta.get("tools")),
             steps=max(1, int(meta.get("steps") or "4")),
             instructions=body,
+            stage=BUILTIN_STAGE_MAP.get(name, "specialist"),
+            is_builtin=True,
+            enabled=True,
         )
+    return specs
+
+
+def load_effective_agent_specs(db: Any | None = None) -> dict[str, AgentSpec]:
+    """Load builtin Markdown specs overlaid with tenant-editable AgentProfile rows from DB.
+
+    - Builtin roles customized in DB inherit updated prompt / tools / steps / tier / paused state.
+    - Custom active agents in DB (`kind` in specialist/bull/bear/judge/research) are merged in.
+    - When `db` is None or table has no matching rows, returns the default Markdown specs unchanged.
+    """
+    specs = load_agent_specs()
+    if db is None:
+        return specs
+    try:
+        from app.models.agent_signal import AgentProfile
+
+        rows = (
+            db.query(AgentProfile)
+            .filter(AgentProfile.status != "archived")
+            .order_by(AgentProfile.id.asc())
+            .all()
+        )
+    except Exception:
+        return specs
+
+    for row in rows:
+        name = (row.name or "").strip()
+        if not name or name == "AI Research Committee":
+            continue
+        enabled = row.status == "active"
+        if name in specs:
+            base = specs[name]
+            tools = list(row.allowed_tools) if isinstance(row.allowed_tools, list) and row.allowed_tools else base.tools
+            tier = (row.model or "").strip() or base.tier
+            instructions = (row.system_prompt or "").strip() or base.instructions
+            steps = max(1, min(int(row.max_turns or base.steps), 12))
+            specs[name] = AgentSpec(
+                name=base.name,
+                label=base.label,
+                description=(row.description or "").strip() or base.description,
+                tier=tier,
+                tools=tools,
+                steps=steps,
+                instructions=instructions,
+                stage=BUILTIN_STAGE_MAP.get(name, base.stage),
+                is_builtin=True,
+                enabled=enabled,
+            )
+        elif enabled and row.kind in ("specialist", "research", "hunter", "bull", "bear", "judge"):
+            # Only inject custom agents that have actual instructions or tool bindings
+            has_prompt = bool((row.system_prompt or "").strip())
+            tools = list(row.allowed_tools) if isinstance(row.allowed_tools, list) else []
+            if not has_prompt and not tools:
+                continue
+            stage = row.kind if row.kind in ("specialist", "bull", "bear", "judge") else "specialist"
+            specs[name] = AgentSpec(
+                name=name,
+                label=name,
+                description=(row.description or "").strip() or f"自定义 {stage} Agent",
+                tier=(row.model or "").strip() or "fast",
+                tools=tools or ["get_price_and_technicals", "get_realtime_news"],
+                steps=max(1, min(int(row.max_turns or 4), 12)),
+                instructions=(row.system_prompt or "").strip()
+                or f"你是 {name}，请基于已授权工具采集真实证据并输出结构化中文分析。",
+                stage=stage,
+                is_builtin=False,
+                enabled=True,
+            )
     return specs
 
 

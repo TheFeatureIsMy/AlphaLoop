@@ -689,11 +689,14 @@ export interface AgentProfile {
   id: number;
   name: string;
   kind: string;
-  status: string;
+  stage?: string;                // specialist | bull | bear | judge | hunter
+  is_builtin?: boolean;
+  status: string;                // active | paused | archived
   description: string | null;
-  runtime_type: string;          // native | qoder | claude-code
+  runtime_type: string;          // native
   model: string | null;
   cwd: string | null;
+  watch_symbols?: string[];
   permission_mode: string;       // readonly | approval | auto
   allowed_tools: string[];
   max_turns: number;
@@ -704,16 +707,50 @@ export interface AgentProfile {
   created_at?: string | null;
 }
 
+export interface AgentTaskResult {
+  agent_id?: number;
+  agent_name?: string;
+  research_run_id?: number;
+  symbol?: string;
+  market?: string;
+  rating?: string;
+  direction?: string;
+  confidence?: number;
+  summary?: string;
+  output_target?: string;
+  published_signal_id?: number | null;
+  saved_rag_doc_id?: number | null;
+}
+
 export interface AgentTask {
   task_id: string;
   agent_id: number;
+  agent_name?: string | null;
   runtime_type: string;
   symbol: string;
+  output_target?: string;
   status: string;
+  result?: AgentTaskResult | null;
   error_code?: string | null;
   error_message?: string | null;
   created_at: string | null;
   completed_at: string | null;
+}
+
+export interface AgentFrameworkCatalog {
+  engine: string;
+  tools: Array<{ name: string; label: string; description: string }>;
+  skills: Array<{ name: string; description: string; markets: string[]; instructions: string }>;
+  presets: Array<{
+    name: string;
+    label: string;
+    stage: string;
+    description: string;
+    tier: string;
+    tools: string[];
+    steps: number;
+    instructions: string;
+  }>;
 }
 
 export interface StrategyRunView {

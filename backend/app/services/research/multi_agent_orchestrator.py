@@ -41,6 +41,7 @@ class ResearchLLMError(RuntimeError):
 from app.services.research.spec_loader import (
     AgentSpec,
     load_agent_specs,
+    load_effective_agent_specs,
     select_skills_for_market,
 )
 from app.services.research.tool_registry import (
@@ -239,7 +240,7 @@ async def run_multi_agent_research(
     is_sector = sym_u.startswith("SECTOR:")
     is_macro = sym_u in ("MACRO", "ALL-MARKET") or market.strip().lower() == "macro"
 
-    specs = load_agent_specs()
+    specs = load_effective_agent_specs(db)
     skills = select_skills_for_market(market)
     skills_block = "\n\n".join(f"### Skill: {s.name}\n{s.instructions}" for s in skills)
 
@@ -282,16 +283,24 @@ async def run_multi_agent_research(
     _emit_stage("specialists_gathering", "专精分析师并发调用行情、快讯、反操纵雷达、因子库与 RAG 工具…")
 
     active_specialists: list[AgentSpec] = []
-    if "quant" in specs and (not selected_analysts or "market" in selected_analysts):
+    if "quant" in specs and specs["quant"].enabled and (not selected_analysts or "market" in selected_analysts):
         active_specialists.append(specs["quant"])
-    if "news_macro" in specs and (
-        not selected_analysts or "news" in selected_analysts or "social" in selected_analysts
+    if (
+        "news_macro" in specs
+        and specs["news_macro"].enabled
+        and (not selected_analysts or "news" in selected_analysts or "social" in selected_analysts)
     ):
         active_specialists.append(specs["news_macro"])
-    if "radar_risk" in specs:
+    if "radar_risk" in specs and specs["radar_risk"].enabled:
         active_specialists.append(specs["radar_risk"])
+    # Merge any active user-configured custom specialist agents from the Agent Studio
+    for sp in specs.values():
+        if not sp.is_builtin and sp.enabled and sp.stage == "specialist":
+            active_specialists.append(sp)
     if not active_specialists:
-        active_specialists = [specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs]
+        active_specialists = [
+            specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs and specs[k].enabled
+        ] or [specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs]
 
     specialist_results = await asyncio.gather(
         *(

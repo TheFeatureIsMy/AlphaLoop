@@ -108,7 +108,7 @@ export function ResearchTopBar({
               icon: Radio,
             },
             { id: "ai", label: "AI 投研辩论", icon: Brain },
-            { id: "agents", label: "定时猎手", icon: Bot },
+            { id: "agents", label: "Agent 编排台", icon: Bot },
             { id: "sentiment", label: "情绪与模型", icon: Flame },
           ]}
         />

@@ -1266,6 +1266,7 @@ function ProviderConfigDrawer({
                 { label: "主站 packyapi.com", url: "https://www.packyapi.com/v1" },
                 { label: "国内均衡 api-slb", url: "https://api-slb.packyapi.com/v1" },
                 { label: "AI 域名 packyapi.ai", url: "https://www.packyapi.ai/v1" },
+                { label: "Codex 包月站", url: "https://codex.packycode.com/v1" },
               ].map((preset) => (
                 <button
                   key={preset.url}
