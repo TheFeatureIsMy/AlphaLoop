@@ -125,6 +125,22 @@ class OpenRouterOAuthRequest(BaseModel):
     instance_name: str = Field(default="openrouter-oauth")
 
 
+class FetchLLMModelsRequest(BaseModel):
+    provider_id: int | None = None
+    provider_name: str = Field(default="openai", min_length=1, max_length=64)
+    base_url: str = Field(default="", max_length=300)
+    api_key: str = Field(default="", max_length=512)
+
+
+class PackyAPILoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+    base_url: str = Field(default="https://www.packyapi.com/v1", max_length=300)
+    group: str = Field(default="default", max_length=64)
+    model: str = Field(default="", max_length=128)
+    instance_name: str = Field(default="packyapi-auto", min_length=1, max_length=64)
+
+
 _ENV_PROVIDER_MAP: dict[str, tuple[str, str, str, dict[str, str]]] = {
     "OPENAI_API_KEY": ("llm", "openai", "api_key", {"base_url": "https://api.openai.com/v1", "model": "gpt-4o"}),
     "ANTHROPIC_API_KEY": ("llm", "anthropic", "api_key", {"model": "claude-sonnet-4-20250514"}),
@@ -137,6 +153,7 @@ _ENV_PROVIDER_MAP: dict[str, tuple[str, str, str, dict[str, str]]] = {
     "GROQ_API_KEY": ("llm", "groq", "api_key", {"base_url": "https://api.groq.com/openai/v1", "model": "llama-3.3-70b-versatile"}),
     "XAI_API_KEY": ("llm", "xai_grok", "api_key", {"base_url": "https://api.x.ai/v1", "model": "grok-3-mini"}),
     "OPENROUTER_API_KEY": ("llm", "openrouter", "api_key", {"base_url": "https://openrouter.ai/api/v1", "model": "anthropic/claude-sonnet-4"}),
+    "PACKYAPI_API_KEY": ("llm", "packyapi", "api_key", {"base_url": "https://www.packyapi.com/v1", "model": "claude-sonnet-4-20250514", "group": "default"}),
     "DINGTALK_WEBHOOK": ("notification", "dingtalk", "webhook_url", {"msg_type": "markdown"}),
     "WECOM_WEBHOOK": ("notification", "wecom", "webhook_url", {"msg_type": "markdown"}),
     "DISCORD_WEBHOOK": ("notification", "discord", "webhook_url", {}),
@@ -491,6 +508,109 @@ async def openrouter_oauth_exchange(
     _record_audit(db, row.id, "oauth_create", after_hash=_hash_creds(row.credentials_ct), ip=_get_client_ip(request))
     db.commit()
     return svc.to_view(row)
+
+
+@router.post("/llm/models")
+async def discover_llm_models(
+    body: FetchLLMModelsRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Auto-discover available models from an LLM provider (/v1/models + PackyAPI /api/pricing)."""
+    from app.services.providers.llm_discovery import fetch_llm_models
+
+    provider_name = body.provider_name
+    base_url = body.base_url
+    api_key = body.api_key
+
+    if body.provider_id is not None:
+        svc = ProviderConfigService()
+        row = svc.get(db, body.provider_id, tenant_id=_tenant_int(tenant_raw))
+        if row is not None and row.category == "llm":
+            provider_name = row.provider_name or provider_name
+            if not base_url:
+                base_url = str((row.config or {}).get("base_url") or "")
+            if not api_key:
+                decrypted = svc.decrypt_credentials(row) or {}
+                api_key = str(decrypted.get("api_key") or "")
+
+    return await fetch_llm_models(
+        provider_name=provider_name,
+        base_url=base_url,
+        api_key=api_key,
+    )
+
+
+@router.post("/packyapi/login")
+async def packyapi_account_login(
+    body: PackyAPILoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """One-click PackyAPI (New-API) login: auto-provision API key, encrypt-save, and fetch live models."""
+    from app.services.providers.llm_discovery import packyapi_login_and_provision
+
+    try:
+        provisioned = await packyapi_login_and_provision(
+            username=body.username,
+            password=body.password,
+            base_url=body.base_url,
+            group=body.group,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"code": "packyapi_login_failed", "message": str(exc)})
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "packyapi_upstream_error", "message": f"无法连接 PackyAPI：{str(exc)[:180]}"},
+        )
+
+    svc = ProviderConfigService()
+    tenant_id = _tenant_int(tenant_raw)
+    selected_model = body.model.strip() or provisioned["recommended_default"]
+    cfg = {
+        "base_url": provisioned["base_url"],
+        "model": selected_model,
+        "group": provisioned["group"],
+    }
+    creds = {"api_key": provisioned["api_key"]}
+    existing = svc.get_by_identity(db, "llm", "packyapi", body.instance_name, tenant_id=tenant_id)
+    if existing is not None:
+        svc.update(db, existing.id, {"config": cfg, "credentials": creds, "enabled": True}, tenant_id=tenant_id)
+        db.commit()
+        db.refresh(existing)
+        _record_audit(db, existing.id, "packyapi_login_update", after_hash=_hash_creds(existing.credentials_ct), ip=_get_client_ip(request))
+        db.commit()
+        row = existing
+    else:
+        row = svc.upsert(
+            db,
+            {
+                "category": "llm",
+                "provider_name": "packyapi",
+                "instance_name": body.instance_name,
+                "enabled": True,
+                "config": cfg,
+                "credentials": creds,
+            },
+            tenant_id=tenant_id,
+        )
+        db.commit()
+        db.refresh(row)
+        _record_audit(db, row.id, "packyapi_login_create", after_hash=_hash_creds(row.credentials_ct), ip=_get_client_ip(request))
+        db.commit()
+
+    return {
+        "provider": svc.to_view(row).model_dump(mode="json"),
+        "models": provisioned["models"],
+        "total_models": provisioned["total_models"],
+        "recommended_default": selected_model,
+        "token_name": provisioned["token_name"],
+        "created_new_token": provisioned["created_new_token"],
+        "group": provisioned["group"],
+        "groups": provisioned["groups"],
+    }
 
 
 class FutuOpenDDeployRequest(BaseModel):

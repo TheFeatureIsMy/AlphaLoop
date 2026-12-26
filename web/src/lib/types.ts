@@ -1231,6 +1231,37 @@ export interface RagDocument {
   created_at?: string;
 }
 
+export interface LLMModelOption {
+  id: string;
+  name: string;
+  owned_by?: string;
+  context_length?: number | null;
+  groups?: string[];
+  recommended?: boolean;
+}
+
+export interface FetchLLMModelsResponse {
+  provider_name: string;
+  base_url: string;
+  models: LLMModelOption[];
+  total: number;
+  recommended_default: string;
+  groups: string[];
+  source: string;
+  warning?: string;
+}
+
+export interface PackyAPILoginResponse {
+  provider: AdminProvider;
+  models: LLMModelOption[];
+  total_models: number;
+  recommended_default: string;
+  token_name: string;
+  created_new_token: boolean;
+  group: string;
+  groups: string[];
+}
+
 export interface ShadowWindowRow {
   symbol?: string;
   timeframe?: string;

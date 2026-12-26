@@ -14,6 +14,7 @@ from app.services.providers.categories.llm.groq import GroqProvider
 from app.services.providers.categories.llm.azure_openai import AzureOpenAIProvider
 from app.services.providers.categories.llm.xai_grok import XAIGrokProvider
 from app.services.providers.categories.llm.openrouter import OpenRouterProvider
+from app.services.providers.categories.llm.packyapi import PackyAPIProvider
 from app.services.providers.categories.llm.local_bridge import LocalBridgeProvider
 
 
@@ -21,6 +22,6 @@ for _cls in (
     OpenAIProvider, AnthropicProvider, OllamaProvider,
     DeepSeekProvider, QwenProvider, ZhipuProvider, MoonshotProvider,
     GeminiProvider, GroqProvider, AzureOpenAIProvider,
-    XAIGrokProvider, OpenRouterProvider, LocalBridgeProvider,
+    XAIGrokProvider, OpenRouterProvider, PackyAPIProvider, LocalBridgeProvider,
 ):
     registry.register(_cls)

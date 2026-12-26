@@ -14,7 +14,9 @@ import {
   GitBranch,
   KeyRound,
   Layers,
+  LogIn,
   Newspaper,
+  RefreshCw,
   Search,
   Sparkles,
   Terminal,
@@ -34,7 +36,9 @@ import {
   useDeleteProvider,
   useDeployFutuOpenD,
   useDetectLocalRuntimes,
+  useFetchLLMModels,
   useOpenRouterOAuthExchange,
+  usePackyAPILogin,
   useProviderRoutingSummary,
   useSetPrimaryProvider,
   useTestProvider,
@@ -51,7 +55,7 @@ import {
   type FieldDef,
   type ProviderSchema,
 } from "@/lib/provider-schemas";
-import type { AdminProvider, ProviderRoutingItem } from "@/lib/types";
+import type { AdminProvider, LLMModelOption, ProviderRoutingItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const GROUP_ICONS: Record<string, ComponentType<{ className?: string }>> = {
@@ -75,7 +79,7 @@ const FALLBACK_PURPOSE: Record<string, string> = {
 };
 
 const GROUP_BENEFITS: Record<string, string> = {
-  model: "全站 AI 唯一必配项 · 任选 1 个模型即解锁策略生成、投研辩论与智能诊断；新手推荐 OpenRouter 一键授权。",
+  model: "全站 AI 唯一必配项 · 任选 1 个模型即解锁策略生成、投研辩论与智能诊断；推荐 OpenRouter OAuth 或 PackyAPI 账号一键接入并自动拉取全量模型。",
   trade: "实盘 / 模拟交易通道 · 仅需自动下单或同步持仓时接入；建议先用模拟盘验证，API 切勿开通提现权限。",
   market: "核心行情源 · A 股 / 港股 / 美股基础行情已内置东财与公开源免配即用；下方 4 项 Crypto 公开源均免密钥。",
   feed: "权威快讯与情绪 · 前 3 项免密钥开箱即用（东方财富 7×24、CoinTelegraph、恐慌指数）；Finnhub 按需补充美股新闻。",
@@ -874,7 +878,15 @@ function ProviderConfigDrawer({
   const test = useTestProvider();
   const setPrimary = useSetPrimaryProvider();
   const deployOpenD = useDeployFutuOpenD();
+  const fetchModels = useFetchLLMModels();
+  const packyLogin = usePackyAPILogin();
   const [opendStatusMsg, setOpendStatusMsg] = useState("");
+  const [packyUser, setPackyUser] = useState("");
+  const [packyPass, setPackyPass] = useState("");
+  const [discoveredModels, setDiscoveredModels] = useState<LLMModelOption[]>([]);
+  const [discoveredGroups, setDiscoveredGroups] = useState<string[]>([]);
+  const [modelSearch, setModelSearch] = useState("");
+  const [modelsHint, setModelsHint] = useState("");
 
   const schemaKey = `${schema.category}/${schema.name}`;
   const matches = rowsFor(schema, providers);
@@ -935,7 +947,74 @@ function ProviderConfigDrawer({
   const binance = schema.category === "cex" && schema.name === "binance";
   const alpaca = schema.category === "cex" && schema.name === "alpaca";
   const futu = schema.category === "cex" && schema.name === "futu";
-  const busy = create.isPending || update.isPending || remove.isPending || toggle.isPending || test.isPending;
+  const isPacky = schema.category === "llm" && schema.name === "packyapi";
+  const supportsModelDiscovery =
+    schema.category === "llm" && schema.name !== "anthropic" && schema.name !== "gemini";
+  const busy =
+    create.isPending ||
+    update.isPending ||
+    remove.isPending ||
+    toggle.isPending ||
+    test.isPending ||
+    packyLogin.isPending;
+
+  const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return discoveredModels.slice(0, 60);
+    return discoveredModels
+      .filter((m) => `${m.id} ${m.name} ${(m.groups ?? []).join(" ")}`.toLowerCase().includes(q))
+      .slice(0, 60);
+  }, [discoveredModels, modelSearch]);
+
+  const handleFetchModels = () => {
+    setModelsHint("");
+    fetchModels.mutate(
+      {
+        provider_id: existing?.id != null ? Number(existing.id) : undefined,
+        provider_name: schema.name,
+        base_url: values.base_url || undefined,
+        api_key: values.api_key || undefined,
+      },
+      {
+        onSuccess: (res) => {
+          setDiscoveredModels(res.models ?? []);
+          if (res.groups?.length) setDiscoveredGroups(res.groups);
+          if (res.models?.length) {
+            setModelsHint(`已拉取 ${res.total} 个可用模型${res.source === "pricing_catalog" ? "（来自定价目录）" : ""}，点击下方模型即可一键填入`);
+            if (!values.model && res.recommended_default) {
+              setValues((prev) => ({ ...prev, model: res.recommended_default }));
+            }
+          } else {
+            setModelsHint(res.warning || "暂未拉取到模型列表，请检查 Base URL 或先填写 API Key / 登录账号");
+          }
+        },
+        onError: (err) => setModelsHint(`拉取失败：${explain(err)}`),
+      },
+    );
+  };
+
+  // 自动为已配置的 OpenRouter / PackyAPI 拉取一次实时模型列表
+  useEffect(() => {
+    if (!supportsModelDiscovery) return;
+    if (schema.name !== "openrouter" && schema.name !== "packyapi") return;
+    if (!existing?.id && schema.name !== "openrouter") return;
+    fetchModels.mutate(
+      {
+        provider_id: existing?.id != null ? Number(existing.id) : undefined,
+        provider_name: schema.name,
+        base_url: initialDefaults.base_url || undefined,
+      },
+      {
+        onSuccess: (res) => {
+          if (res.models?.length) {
+            setDiscoveredModels(res.models);
+            if (res.groups?.length) setDiscoveredGroups(res.groups);
+          }
+        },
+      },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schemaKey, existing?.id]);
 
   async function save() {
     const modeArg = binance ? modeValue : alpaca || futu ? (modeValue === "live" ? "live" : "demo") : null;
@@ -1110,10 +1189,120 @@ function ProviderConfigDrawer({
 
         {schema.category === "llm" && schema.name === "openrouter" && (
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent/35 bg-accent-soft/60 px-4 py-3">
-            <span className="text-[12.5px] text-accent-text">免手动复制 Key：授权 OpenRouter 后自动回填</span>
+            <span className="text-[12.5px] text-accent-text">免手动复制 Key：授权 OpenRouter 后自动回填并拉取全量模型</span>
             <VoltButton size="sm" variant="primary" icon={<KeyRound className="size-3.5" />} onClick={() => void startOpenRouterOAuth()}>
               一键授权登录 OpenRouter
             </VoltButton>
+          </div>
+        )}
+
+        {isPacky && (
+          <div className="space-y-3 rounded-xl border border-accent/35 bg-accent-soft/50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 font-mono text-[11.5px] font-semibold text-accent-text">
+                  <LogIn className="size-3.5" />
+                  <span>PackyAPI 账号一键登录 · 免配置 API Key</span>
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-text-2">
+                  登录后自动复用或签发令牌并加密保存，同时拉取实时可用模型与分组（密码绝不存储）。
+                </p>
+              </div>
+              <a
+                href="https://www.packyapi.ai"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-[11px] text-accent-text hover:underline"
+              >
+                打开控制台
+                <ExternalLink className="size-3" />
+              </a>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[10.5px] text-text-3">线路预设：</span>
+              {[
+                { label: "主站 packyapi.com", url: "https://www.packyapi.com/v1" },
+                { label: "国内均衡 api-slb", url: "https://api-slb.packyapi.com/v1" },
+                { label: "AI 域名 packyapi.ai", url: "https://www.packyapi.ai/v1" },
+              ].map((preset) => (
+                <button
+                  key={preset.url}
+                  type="button"
+                  onClick={() => setValues((prev) => ({ ...prev, base_url: preset.url }))}
+                  className={cn(
+                    "rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] transition",
+                    (values.base_url || "").replace(/\/$/, "") === preset.url
+                      ? "border-accent bg-card font-semibold text-accent-text"
+                      : "border-border bg-surface text-text-2 hover:text-text",
+                  )}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                value={packyUser}
+                onChange={(e) => setPackyUser(e.target.value)}
+                placeholder="PackyAPI 用户名或邮箱"
+                className="rounded-lg border border-border bg-card px-3 py-1.5 text-[12.5px] text-text focus:border-accent"
+              />
+              <input
+                type="password"
+                value={packyPass}
+                onChange={(e) => setPackyPass(e.target.value)}
+                placeholder="PackyAPI 登录密码"
+                className="rounded-lg border border-border bg-card px-3 py-1.5 text-[12.5px] text-text focus:border-accent"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-text-3">
+                若为 GitHub/第三方免密登录账号，可直接复制令牌填在下方。
+              </span>
+              <VoltButton
+                size="sm"
+                variant="primary"
+                disabled={packyLogin.isPending || !packyUser.trim() || !packyPass}
+                onClick={() => {
+                  setMessage("");
+                  packyLogin.mutate(
+                    {
+                      username: packyUser.trim(),
+                      password: packyPass,
+                      base_url: values.base_url || "https://www.packyapi.com/v1",
+                      group: values.group || "default",
+                      model: values.model || "",
+                      instance_name: resolvedName,
+                    },
+                    {
+                      onSuccess: (res) => {
+                        setPackyPass("");
+                        setDiscoveredModels(res.models ?? []);
+                        if (res.groups?.length) setDiscoveredGroups(res.groups);
+                        setValues((prev) => ({
+                          ...prev,
+                          model: res.recommended_default || prev.model,
+                          group: res.group || prev.group || "default",
+                        }));
+                        const actionText = res.created_new_token
+                          ? `已自动创建令牌「${res.token_name}」`
+                          : `已自动复用令牌「${res.token_name}」`;
+                        const msg = `PackyAPI 一键登录成功！${actionText}，并拉取到 ${res.total_models} 个可用模型。`;
+                        setMessage(msg);
+                        onNotice(schemaKey, msg);
+                      },
+                      onError: (err) => setMessage(explain(err)),
+                    },
+                  );
+                }}
+              >
+                {packyLogin.isPending ? "登录并签发令牌中…" : "一键登录并拉取模型"}
+              </VoltButton>
+            </div>
           </div>
         )}
 
@@ -1245,6 +1434,88 @@ function ProviderConfigDrawer({
             <p className="font-mono text-[11px] text-text-3">密钥留空则保持原加密值；更换时需填写完整必填凭据。</p>
           )}
         </div>
+
+        {supportsModelDiscovery && (
+          <div className="space-y-2.5 rounded-xl border border-border bg-surface/55 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-text-3">
+                可用模型自动拉取 ({discoveredModels.length})
+              </div>
+              <VoltButton
+                size="sm"
+                variant="secondary"
+                disabled={fetchModels.isPending}
+                onClick={handleFetchModels}
+              >
+                <RefreshCw className={cn("size-3.5", fetchModels.isPending && "animate-spin")} />
+                {fetchModels.isPending ? "拉取中…" : "拉取最新模型"}
+              </VoltButton>
+            </div>
+
+            {discoveredGroups.length > 0 && isPacky && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-[10.5px] text-text-3">可用分组：</span>
+                {discoveredGroups.slice(0, 10).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setValues((prev) => ({ ...prev, group: g }))}
+                    className={cn(
+                      "rounded-full border px-2 py-0.5 font-mono text-[10.5px] transition",
+                      (values.group || "default") === g
+                        ? "border-accent bg-accent-soft font-semibold text-accent-text"
+                        : "border-border bg-card text-text-2 hover:text-text",
+                    )}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {modelsHint && <p className="text-[11.5px] text-text-2">{modelsHint}</p>}
+
+            {discoveredModels.length > 0 && (
+              <>
+                <input
+                  type="text"
+                  value={modelSearch}
+                  onChange={(e) => setModelSearch(e.target.value)}
+                  placeholder="搜索模型 ID，例如 claude / gpt-4o / gemini / deepseek…"
+                  className="w-full rounded-lg border border-border bg-card px-3 py-1.5 font-mono text-[12px] text-text focus:border-accent"
+                />
+                <div className="max-h-[190px] space-y-1 overflow-y-auto pr-1">
+                  {filteredModels.map((m) => {
+                    const selected = values.model === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setValues((prev) => ({ ...prev, model: m.id }))}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition",
+                          selected
+                            ? "border-accent bg-accent-soft/60 text-accent-text"
+                            : "border-border bg-card text-text hover:border-border-hover hover:bg-surface",
+                        )}
+                      >
+                        <span className="truncate font-mono text-[11.5px] font-medium">{m.id}</span>
+                        <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-text-3">
+                          {m.recommended && (
+                            <span className="rounded bg-accent-soft px-1.5 py-0.5 text-accent-text">推荐</span>
+                          )}
+                          {m.context_length != null && m.context_length > 0 && (
+                            <span>{Math.round(m.context_length / 1000)}K</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Routing Weight & LLM Role */}
         <div className="space-y-3.5 rounded-xl border border-border bg-surface/55 p-4">

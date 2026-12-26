@@ -1,0 +1,361 @@
+"""LLM model auto-discovery & PackyAPI (New-API) zero-AK login provisioning.
+
+Supports:
+- Universal OpenAI-compatible `/models` discovery (PackyAPI, OpenRouter, DeepSeek, OpenAI, etc.)
+- OpenRouter rich metadata parsing (context_length, pricing)
+- PackyAPI `/api/pricing` enrichment (groups, ratios) and New-API account login ->
+  automatic token fetch/creation (`/api/user/login` + `/api/token/`) without storing passwords.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+from urllib.parse import urlparse
+
+import aiohttp
+
+from app.services.system_trust import client_ssl_context
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_BASE_URLS: dict[str, str] = {
+    "packyapi": "https://www.packyapi.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "xai": "https://api.x.ai/v1",
+    "moonshot": "https://api.moonshot.cn/v1",
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "zhipu": "https://open.bigmodel.cn/api/paas/v4",
+}
+
+_RECOMMENDED_PATTERNS: tuple[str, ...] = (
+    "claude-sonnet-4",
+    "claude-3-7-sonnet",
+    "claude-3.7-sonnet",
+    "claude-3-5-sonnet",
+    "claude-3.5-sonnet",
+    "claude-opus-4",
+    "gpt-4.1",
+    "gpt-4o",
+    "o3-mini",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "deepseek-reasoner",
+    "deepseek-r1",
+    "deepseek-chat",
+    "deepseek-v3",
+)
+
+
+def normalize_origin(base_url: str) -> str:
+    """Return scheme://host[:port] from an API base URL."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return "https://www.packyapi.com"
+    if not raw.startswith(("http://", "https://")):
+        raw = f"https://{raw}"
+    parsed = urlparse(raw)
+    if not parsed.netloc:
+        return "https://www.packyapi.com"
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def normalize_v1_base_url(provider_name: str, base_url: str) -> str:
+    raw = (base_url or "").strip().rstrip("/")
+    if not raw:
+        return _DEFAULT_BASE_URLS.get(provider_name.lower(), "https://api.openai.com/v1")
+    if not raw.startswith(("http://", "https://")):
+        raw = f"https://{raw}"
+    if provider_name.lower() == "packyapi" and not raw.endswith("/v1"):
+        parsed = urlparse(raw)
+        if parsed.path in ("", "/"):
+            raw = f"{raw}/v1"
+    return raw
+
+
+def _is_recommended(model_id: str) -> tuple[bool, int]:
+    low = model_id.lower()
+    for idx, pat in enumerate(_RECOMMENDED_PATTERNS):
+        if pat in low:
+            return True, idx
+    return False, 999
+
+
+def _normalize_sk(raw_key: str) -> str:
+    key = (raw_key or "").strip()
+    if not key:
+        return ""
+    return key if key.startswith("sk-") else f"sk-{key}"
+
+
+def _parse_models_payload(payload: Any) -> list[dict[str, Any]]:
+    raw_list: list[Any] = []
+    if isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            raw_list = payload["data"]
+        elif isinstance(payload.get("models"), list):
+            raw_list = payload["models"]
+    elif isinstance(payload, list):
+        raw_list = payload
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_list:
+        if isinstance(item, str):
+            mid = item.strip()
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            rec, rank = _is_recommended(mid)
+            out.append({
+                "id": mid,
+                "name": mid,
+                "owned_by": "",
+                "context_length": None,
+                "groups": [],
+                "recommended": rec,
+                "_rank": rank,
+            })
+            continue
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or item.get("model_name") or item.get("name") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        rec, rank = _is_recommended(mid)
+        ctx = item.get("context_length") or item.get("max_context_length")
+        try:
+            ctx_int = int(ctx) if ctx is not None else None
+        except (TypeError, ValueError):
+            ctx_int = None
+        groups = item.get("enable_groups") or item.get("supported_groups") or []
+        if not isinstance(groups, list):
+            groups = []
+        out.append({
+            "id": mid,
+            "name": str(item.get("name") or mid),
+            "owned_by": str(item.get("owned_by") or item.get("vendor") or ""),
+            "context_length": ctx_int,
+            "groups": [str(g) for g in groups if g],
+            "recommended": rec,
+            "_rank": rank,
+        })
+    return out
+
+
+async def fetch_llm_models(
+    *,
+    provider_name: str,
+    base_url: str = "",
+    api_key: str = "",
+    timeout_s: float = 12.0,
+) -> dict[str, Any]:
+    """Fetch available models from an OpenAI-compatible provider (plus PackyAPI /api/pricing)."""
+    pname = (provider_name or "openai").strip().lower()
+    resolved_base = normalize_v1_base_url(pname, base_url)
+    origin = normalize_origin(resolved_base)
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+
+    models: list[dict[str, Any]] = []
+    groups_found: list[str] = []
+    source = "models_endpoint"
+    last_err = ""
+
+    timeout = aiohttp.ClientTimeout(total=timeout_s)
+    connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+        # 1. Standard OpenAI-compatible GET {base_url}/models
+        try:
+            async with session.get(f"{resolved_base}/models", headers=headers) as resp:
+                if resp.status < 400:
+                    data = await resp.json(content_type=None)
+                    models = _parse_models_payload(data)
+                else:
+                    body = (await resp.text())[:180]
+                    last_err = f"HTTP {resp.status}: {body}"
+        except Exception as exc:
+            last_err = str(exc)[:180]
+
+        # 2. For PackyAPI (New-API), fetch /api/pricing to enrich groups or fallback if key not entered yet
+        if pname == "packyapi":
+            try:
+                async with session.get(f"{origin}/api/pricing", headers=headers) as resp:
+                    if resp.status < 400:
+                        pdata = await resp.json(content_type=None)
+                        raw_data = pdata.get("data") if isinstance(pdata, dict) else None
+                        if isinstance(pdata, dict) and isinstance(pdata.get("group_ratio"), dict):
+                            groups_found = list(pdata["group_ratio"].keys())
+                        elif isinstance(raw_data, dict) and isinstance(raw_data.get("group_ratio"), dict):
+                            groups_found = list(raw_data["group_ratio"].keys())
+
+                        pricing_models: list[dict[str, Any]] = []
+                        if isinstance(raw_data, list):
+                            pricing_models = _parse_models_payload(raw_data)
+                        elif isinstance(raw_data, dict):
+                            ratios = raw_data.get("model_ratio") or raw_data.get("model_price") or {}
+                            if isinstance(ratios, dict):
+                                pricing_models = _parse_models_payload(list(ratios.keys()))
+
+                        if not models and pricing_models:
+                            models = pricing_models
+                            source = "pricing_catalog"
+                        elif models and pricing_models:
+                            by_id = {m["id"]: m for m in pricing_models}
+                            for m in models:
+                                enriched = by_id.get(m["id"])
+                                if enriched and enriched.get("groups") and not m.get("groups"):
+                                    m["groups"] = enriched["groups"]
+            except Exception as exc:
+                logger.debug("PackyAPI /api/pricing probe skipped: %s", exc)
+
+    models.sort(key=lambda m: (m["_rank"], m["id"].lower()))
+    clean_models = [{k: v for k, v in m.items() if k != "_rank"} for m in models]
+    recommended_default = clean_models[0]["id"] if clean_models else ""
+
+    return {
+        "provider_name": pname,
+        "base_url": resolved_base,
+        "models": clean_models,
+        "total": len(clean_models),
+        "recommended_default": recommended_default,
+        "groups": groups_found,
+        "source": source,
+        "warning": "" if clean_models else (last_err or "未能从上游拉取到模型列表，请检查 Base URL 或 API Key"),
+    }
+
+
+async def packyapi_login_and_provision(
+    *,
+    username: str,
+    password: str,
+    base_url: str = "https://www.packyapi.com/v1",
+    group: str = "default",
+    token_name: str = "AlphaLoop Auto",
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    """Authenticate against PackyAPI (New-API) and auto-provision an API key + live model list.
+
+    Passwords are used strictly in-memory for the single login request and never persisted.
+    """
+    resolved_base = normalize_v1_base_url("packyapi", base_url)
+    origin = normalize_origin(resolved_base)
+    clean_group = (group or "default").strip() or "default"
+
+    timeout = aiohttp.ClientTimeout(total=timeout_s)
+    connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    jar = aiohttp.CookieJar(unsafe=True)
+
+    async with aiohttp.ClientSession(timeout=timeout, connector=connector, cookie_jar=jar) as session:
+        # Step 1: Login to PackyAPI New-API session
+        async with session.post(
+            f"{origin}/api/user/login",
+            json={"username": username.strip(), "password": password},
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+        ) as login_resp:
+            login_data = await login_resp.json(content_type=None)
+            if login_resp.status >= 400 or not isinstance(login_data, dict) or not login_data.get("success"):
+                msg = (
+                    login_data.get("message")
+                    if isinstance(login_data, dict) and login_data.get("message")
+                    else f"HTTP {login_resp.status}"
+                )
+                raise ValueError(
+                    f"PackyAPI 账号登录失败：{msg}（若你是 GitHub/第三方免密登录账号，请先在 PackyAPI 控制台设置密码或直接复制令牌粘贴）"
+                )
+            user_obj = login_data.get("data") or {}
+            user_id = user_obj.get("id")
+            if user_id is None:
+                raise ValueError("PackyAPI 登录返回缺少用户 ID，请改用 API Key 接入")
+
+        auth_headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "New-Api-User": str(user_id),
+        }
+
+        async def _list_tokens() -> list[dict[str, Any]]:
+            async with session.get(f"{origin}/api/token/?p=0&size=20", headers=auth_headers) as tok_resp:
+                if tok_resp.status >= 400:
+                    return []
+                tdata = await tok_resp.json(content_type=None)
+                if not isinstance(tdata, dict) or not tdata.get("success"):
+                    return []
+                inner = tdata.get("data")
+                if isinstance(inner, list):
+                    return [t for t in inner if isinstance(t, dict)]
+                if isinstance(inner, dict) and isinstance(inner.get("items"), list):
+                    return [t for t in inner["items"] if isinstance(t, dict)]
+                return []
+
+        def _pick_token(tokens: list[dict[str, Any]]) -> dict[str, Any] | None:
+            active = [t for t in tokens if int(t.get("status") or 0) == 1 and str(t.get("key") or "").strip()]
+            # 1. Exact AlphaLoop token in requested group
+            for t in active:
+                if str(t.get("name") or "") == token_name and (str(t.get("group") or "default") == clean_group):
+                    return t
+            # 2. Any active token in requested group
+            for t in active:
+                if str(t.get("group") or "default") == clean_group:
+                    return t
+            # 3. Any active token at all
+            return active[0] if active else None
+
+        tokens = await _list_tokens()
+        chosen = _pick_token(tokens)
+        created_new = False
+
+        # Step 2: Auto-create an AlphaLoop token if none active
+        if chosen is None:
+            payload = {
+                "name": token_name,
+                "remain_quota": 0,
+                "unlimited_quota": True,
+                "expired_time": -1,
+                "group": clean_group,
+                "model_limits_enabled": False,
+                "model_limits": "",
+                "allow_ips": "",
+            }
+            async with session.post(f"{origin}/api/token/", json=payload, headers=auth_headers) as create_resp:
+                cdata = await create_resp.json(content_type=None)
+                if create_resp.status >= 400 or not isinstance(cdata, dict) or not cdata.get("success"):
+                    msg = cdata.get("message") if isinstance(cdata, dict) else f"HTTP {create_resp.status}"
+                    raise ValueError(f"PackyAPI 自动创建令牌失败：{msg}")
+            created_new = True
+            tokens = await _list_tokens()
+            chosen = _pick_token(tokens)
+
+        if chosen is None or not str(chosen.get("key") or "").strip():
+            raise ValueError("已登录 PackyAPI，但未能读取到可用令牌，请在 PackyAPI 控制台手动创建一次令牌")
+
+        api_key = _normalize_sk(str(chosen["key"]))
+        resolved_group = str(chosen.get("group") or clean_group)
+        resolved_token_name = str(chosen.get("name") or token_name)
+
+    # Step 3: Auto-fetch live model list with the provisioned token
+    catalog = await fetch_llm_models(
+        provider_name="packyapi",
+        base_url=resolved_base,
+        api_key=api_key,
+        timeout_s=timeout_s,
+    )
+
+    return {
+        "api_key": api_key,
+        "base_url": resolved_base,
+        "group": resolved_group,
+        "token_name": resolved_token_name,
+        "created_new_token": created_new,
+        "user_id": user_id,
+        "username": str(user_obj.get("username") or username.strip()),
+        "models": catalog["models"],
+        "total_models": catalog["total"],
+        "recommended_default": catalog["recommended_default"] or "claude-sonnet-4-20250514",
+        "groups": catalog["groups"],
+    }

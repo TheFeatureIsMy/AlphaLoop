@@ -19,9 +19,10 @@ export const tests: Array<[string, () => void]> = [
   [
     "curated catalog keeps only essential authoritative providers without stubs or unregistered adapters",
     () => {
-      assert.equal(ALL_PROVIDER_SCHEMAS.length, 26);
+      assert.equal(ALL_PROVIDER_SCHEMAS.length, 27);
       const keys = ALL_PROVIDER_SCHEMAS.map((s) => `${s.category}/${s.name}`);
       assert.equal(new Set(keys).size, keys.length, "duplicate curated provider key");
+      assert.ok(keys.includes("llm/packyapi"), "llm/packyapi should be in curated catalog");
       for (const bad of UNREGISTERED_OR_STUB_KEYS) {
         assert.ok(!keys.includes(bad), `curated catalog must not expose ${bad}`);
       }

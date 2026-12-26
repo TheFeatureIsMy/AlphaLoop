@@ -1,0 +1,266 @@
+"""Tests for PackyAPI adapter, zero-AK login provisioning, and universal LLM model auto-discovery."""
+from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.routers.admin import providers as providers_router_mod
+from app.security.deps import get_current_tenant_id
+from app.services.providers.base import ProviderCategory
+from app.services.providers.categories import register_all
+from app.services.providers.llm_discovery import (
+    _parse_models_payload,
+    fetch_llm_models,
+    normalize_origin,
+    normalize_v1_base_url,
+    packyapi_login_and_provision,
+)
+from app.services.providers.registry import registry
+
+
+class _FakeResp:
+    def __init__(self, status: int, data: dict):
+        self.status = status
+        self._data = data
+
+    async def json(self, content_type=None):
+        return self._data
+
+    async def text(self):
+        return str(self._data)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeSession:
+    def __init__(self, routes: dict[tuple[str, str], list[_FakeResp]]):
+        self._routes = routes
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def get(self, url: str, headers=None):
+        self.calls.append(("GET", url, headers))
+        queue = self._routes.get(("GET", url))
+        assert queue, f"Unexpected GET {url}"
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def post(self, url: str, json=None, headers=None):
+        self.calls.append(("POST", url, json))
+        queue = self._routes.get(("POST", url))
+        assert queue, f"Unexpected POST {url}"
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+def _build_test_app():
+    register_all()
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    app = FastAPI()
+    app.include_router(providers_router_mod.router)
+
+    def override_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_tenant_id] = lambda: "3"
+    return TestClient(app), SessionLocal
+
+
+class TestPackyAPIAdapterAndHelpers:
+    def test_packyapi_registered_in_llm_registry(self):
+        register_all()
+        adapter = registry.get(ProviderCategory.LLM, "packyapi")
+        assert adapter is not None
+        assert adapter.provider_name == "packyapi"
+        cfg = adapter.config_schema()
+        assert cfg.base_url == "https://www.packyapi.com/v1"
+        assert cfg.group == "default"
+
+    def test_url_normalization(self):
+        assert normalize_origin("https://www.packyapi.ai/v1") == "https://www.packyapi.ai"
+        assert normalize_v1_base_url("packyapi", "https://www.packyapi.ai") == "https://www.packyapi.ai/v1"
+        assert normalize_v1_base_url("packyapi", "https://api-slb.packyapi.com/v1/") == "https://api-slb.packyapi.com/v1"
+
+    def test_parse_models_payload_openrouter_and_openai(self):
+        parsed = _parse_models_payload(
+            {
+                "data": [
+                    {"id": "anthropic/claude-sonnet-4", "name": "Claude Sonnet 4", "context_length": 200000},
+                    {"id": "custom/tiny-model", "owned_by": "custom"},
+                ]
+            }
+        )
+        assert len(parsed) == 2
+        assert parsed[0]["recommended"] is True
+        assert parsed[0]["context_length"] == 200000
+
+
+class TestPackyAPILoginAndDiscovery:
+    @pytest.mark.asyncio
+    async def test_fetch_llm_models_enriches_packyapi_groups(self):
+        fake = _FakeSession(
+            {
+                ("GET", "https://www.packyapi.com/v1/models"): [
+                    _FakeResp(
+                        200,
+                        {
+                            "data": [
+                                {"id": "gpt-4o", "owned_by": "openai"},
+                                {"id": "claude-sonnet-4-20250514", "owned_by": "anthropic"},
+                            ]
+                        },
+                    )
+                ],
+                ("GET", "https://www.packyapi.com/api/pricing"): [
+                    _FakeResp(
+                        200,
+                        {
+                            "success": True,
+                            "data": {
+                                "group_ratio": {"default": 1.0, "slb": 0.8, "cc": 1.2},
+                                "model_ratio": {"gpt-4o": 2.5, "claude-sonnet-4-20250514": 3.0},
+                            },
+                        },
+                    )
+                ],
+            }
+        )
+        with patch("app.services.providers.llm_discovery.aiohttp.ClientSession", return_value=fake):
+            res = await fetch_llm_models(
+                provider_name="packyapi",
+                base_url="https://www.packyapi.com/v1",
+                api_key="sk-test-123",
+            )
+        assert res["total"] == 2
+        assert res["recommended_default"] == "claude-sonnet-4-20250514"
+        assert "slb" in res["groups"]
+
+    @pytest.mark.asyncio
+    async def test_packyapi_login_auto_creates_token_when_none_exists(self):
+        fake = _FakeSession(
+            {
+                ("POST", "https://www.packyapi.ai/api/user/login"): [
+                    _FakeResp(200, {"success": True, "data": {"id": 88, "username": "alice"}})
+                ],
+                ("GET", "https://www.packyapi.ai/api/token/?p=0&size=20"): [
+                    _FakeResp(200, {"success": True, "data": []}),
+                    _FakeResp(
+                        200,
+                        {
+                            "success": True,
+                            "data": [
+                                {
+                                    "id": 1,
+                                    "name": "AlphaLoop Auto",
+                                    "status": 1,
+                                    "group": "default",
+                                    "key": "packy123456",
+                                }
+                            ],
+                        },
+                    ),
+                ],
+                ("POST", "https://www.packyapi.ai/api/token/"): [
+                    _FakeResp(200, {"success": True, "message": ""})
+                ],
+                ("GET", "https://www.packyapi.ai/v1/models"): [
+                    _FakeResp(200, {"data": [{"id": "claude-sonnet-4-20250514"}, {"id": "gpt-4o"}]})
+                ],
+                ("GET", "https://www.packyapi.ai/api/pricing"): [
+                    _FakeResp(200, {"success": True, "data": {"group_ratio": {"default": 1.0, "slb": 0.9}}})
+                ],
+            }
+        )
+        with patch("app.services.providers.llm_discovery.aiohttp.ClientSession", return_value=fake):
+            res = await packyapi_login_and_provision(
+                username="alice",
+                password="secret-password",
+                base_url="https://www.packyapi.ai",
+                group="default",
+            )
+        assert res["api_key"] == "sk-packy123456"
+        assert res["created_new_token"] is True
+        assert res["total_models"] == 2
+        assert res["recommended_default"] == "claude-sonnet-4-20250514"
+
+    def test_packyapi_login_and_models_endpoints(self):
+        client, _ = _build_test_app()
+        provisioned = {
+            "api_key": "sk-packy-live-999",
+            "base_url": "https://www.packyapi.com/v1",
+            "group": "default",
+            "token_name": "AlphaLoop Auto",
+            "created_new_token": True,
+            "user_id": 42,
+            "username": "trader",
+            "models": [{"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "recommended": True}],
+            "total_models": 1,
+            "recommended_default": "claude-sonnet-4-20250514",
+            "groups": ["default", "slb"],
+        }
+        with patch(
+            "app.services.providers.llm_discovery.packyapi_login_and_provision",
+            return_value=provisioned,
+        ):
+            resp = client.post(
+                "/api/admin/providers/packyapi/login",
+                json={"username": "trader", "password": "pw", "base_url": "https://www.packyapi.com/v1"},
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["provider"]["provider_name"] == "packyapi"
+        assert body["provider"]["credential_status"] == "configured"
+        assert body["total_models"] == 1
+        assert body["recommended_default"] == "claude-sonnet-4-20250514"
+        pid = body["provider"]["id"]
+
+        # Verify /llm/models decrypts stored key when provider_id is passed
+        captured = {}
+
+        async def _fake_fetch(**kwargs):
+            captured.update(kwargs)
+            return {
+                "provider_name": kwargs["provider_name"],
+                "base_url": kwargs["base_url"],
+                "models": [{"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "recommended": True}],
+                "total": 1,
+                "recommended_default": "claude-sonnet-4-20250514",
+                "groups": ["default"],
+                "source": "models_endpoint",
+                "warning": "",
+            }
+
+        with patch("app.services.providers.llm_discovery.fetch_llm_models", side_effect=_fake_fetch):
+            r_models = client.post(
+                "/api/admin/providers/llm/models",
+                json={"provider_id": pid, "provider_name": "packyapi"},
+            )
+        assert r_models.status_code == 200
+        assert captured["api_key"] == "sk-packy-live-999"
+        assert r_models.json()["total"] == 1

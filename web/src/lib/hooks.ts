@@ -63,6 +63,8 @@ import type {
   SignalCandidateResponse,
   StrategyDraftResponse,
   FactorMeta,
+  FetchLLMModelsResponse,
+  PackyAPILoginResponse,
   QlibAlpha158RankResponse,
   QlibStatusResponse,
   RagDocument,
@@ -691,6 +693,35 @@ export function useOpenRouterOAuthExchange() {
   return useMutation({
     mutationFn: (body: { code: string; code_verifier: string; model?: string; instance_name?: string }) =>
       api.post<AdminProvider>("/api/admin/providers/openrouter/oauth-exchange", body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
+      void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
+    },
+  });
+}
+
+export function useFetchLLMModels() {
+  return useMutation({
+    mutationFn: (body: {
+      provider_id?: number;
+      provider_name: string;
+      base_url?: string;
+      api_key?: string;
+    }) => api.post<FetchLLMModelsResponse>("/api/admin/providers/llm/models", body),
+  });
+}
+
+export function usePackyAPILogin() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      username: string;
+      password: string;
+      base_url?: string;
+      group?: string;
+      model?: string;
+      instance_name?: string;
+    }) => api.post<PackyAPILoginResponse>("/api/admin/providers/packyapi/login", body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
       void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
