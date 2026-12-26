@@ -107,6 +107,32 @@ def _decode_report_dict(raw: str) -> dict[str, Any]:
     return candidates[0]
 
 
+def _as_text(val: Any, default: str = "") -> str:
+    if val is None:
+        return default
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return "\n".join(
+            json.dumps(x, ensure_ascii=False) if isinstance(x, dict) else str(x)
+            for x in val
+            if x is not None and str(x).strip()
+        )
+    if isinstance(val, dict):
+        return "；".join(f"{k}: {v}" for k, v in val.items() if v is not None)
+    return str(val)
+
+
+def _as_str_list(val: Any) -> list[str]:
+    if not val:
+        return []
+    if isinstance(val, str):
+        return [val] if val.strip() else []
+    if isinstance(val, list):
+        return [str(x) for x in val if x is not None and str(x).strip()]
+    return [str(val)]
+
+
 def _parse_report_json(raw: str, symbol: str, market: str, timeframe: str) -> ResearchReportData:
     data = _decode_report_dict(raw)
 
@@ -131,27 +157,27 @@ def _parse_report_json(raw: str, symbol: str, market: str, timeframe: str) -> Re
         for role, opinion_data in raw_opinions.items():
             if isinstance(opinion_data, dict):
                 opinions[role] = AgentOpinion(
-                    role=opinion_data.get("role", role),
-                    stance=opinion_data.get("stance", "neutral"),
-                    reasoning=opinion_data.get("reasoning", ""),
+                    role=_as_text(opinion_data.get("role"), role),
+                    stance=_as_text(opinion_data.get("stance"), "neutral"),
+                    reasoning=_as_text(opinion_data.get("reasoning"), ""),
                     confidence=max(0.0, min(1.0, float(opinion_data.get("confidence", 0.5)))),
-                    key_factors=opinion_data.get("key_factors", []),
+                    key_factors=_as_str_list(opinion_data.get("key_factors")),
                 )
 
     # New fields for v2.5.1 prompt
     uncertainty = float(data.get("uncertainty", 0.5))
     uncertainty = max(0.0, min(1.0, uncertainty))
 
-    facts = data.get("facts", [])
-    model_interpretation = data.get("model_interpretation", "")
-    trading_implication = data.get("trading_implication", "")
-    risk_warning = data.get("risk_warning", "")
-    strategy_impact = data.get("strategy_impact", "")
+    facts = _as_str_list(data.get("facts"))
+    model_interpretation = _as_text(data.get("model_interpretation"))
+    trading_implication = _as_text(data.get("trading_implication"))
+    risk_warning = _as_text(data.get("risk_warning"))
+    strategy_impact = _as_text(data.get("strategy_impact"))
 
     # evidence can be list of strings or list of dicts
     raw_evidence = data.get("evidence", [])
     evidence_strings = []
-    for ev in raw_evidence:
+    for ev in raw_evidence if isinstance(raw_evidence, list) else []:
         if isinstance(ev, str):
             evidence_strings.append(ev)
         elif isinstance(ev, dict):
@@ -169,7 +195,7 @@ def _parse_report_json(raw: str, symbol: str, market: str, timeframe: str) -> Re
         uncertainty=uncertainty,
         risk_level=risk_level,
         agent_opinions=opinions,
-        summary=data.get("summary", ""),
+        summary=_as_text(data.get("summary")),
         facts=facts,
         model_interpretation=model_interpretation,
         trading_implication=trading_implication,

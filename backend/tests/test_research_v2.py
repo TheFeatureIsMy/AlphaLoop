@@ -743,7 +743,8 @@ class TestSecurityBoundary:
         raw = (
             '思考片段：参考 {"note":"ignore"} 后输出正式报告：\n'
             '{"rating":"Overweight","direction":"long","confidence":0.72,"uncertainty":0.28,'
-            '"risk_level":"medium","summary":"基本面与技术面共振 [E1]","facts":["[E1] PE=10.9"]}\n'
+            '"risk_level":"medium","summary":"基本面与技术面共振 [E1]","facts":["[E1] PE=10.9"],'
+            '"risk_warning":["风险1：跌破前低","风险2：大盘走弱"],"trading_implication":["分批低吸","严守止损"]}\n'
             '附注：{"tail":"extra"}'
         )
         rpt = _parse_report_json(raw, "300750.SZ", "a_share", "1d")
@@ -751,3 +752,5 @@ class TestSecurityBoundary:
         assert rpt.direction == "long"
         assert rpt.confidence == 0.72
         assert "基本面" in rpt.summary
+        assert "风险1" in rpt.risk_warning and "风险2" in rpt.risk_warning
+        assert "分批低吸" in rpt.trading_implication
