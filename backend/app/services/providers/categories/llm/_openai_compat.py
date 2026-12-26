@@ -102,9 +102,10 @@ async def openai_compatible_chat(
         if status != 200:
             if status == 402 or "insufficient_balance" in body.lower() or "insufficient_quota" in body.lower():
                 raise RuntimeError(
-                    f"{provider_label} API error {status}（余额或分组额度不足：请核对控制台按量余额是否 > $0，或确认该令牌所属套餐分组与接口线路如 codex.packycode.com/v1 是否匹配）: {body[:220]}"
+                    f"{provider_label} [{url} | model={model}] API error {status}"
+                    f"（请核对 PackyCode「钱包管理」中该模型对应分组的钱包余额，以及「其他日志」里的 request id 扣费明细）: {body[:220]}"
                 )
-            raise RuntimeError(f"{provider_label} API error {status}: {body[:260]}")
+            raise RuntimeError(f"{provider_label} [{url} | model={model}] API error {status}: {body[:240]}")
         data = _json.loads(body)
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
