@@ -14,7 +14,6 @@ import {
   GitBranch,
   KeyRound,
   Layers,
-  LogIn,
   Newspaper,
   RefreshCw,
   Search,
@@ -38,7 +37,6 @@ import {
   useDetectLocalRuntimes,
   useFetchLLMModels,
   useOpenRouterOAuthExchange,
-  usePackyAPILogin,
   useProviderRoutingSummary,
   useSetPrimaryProvider,
   useTestProvider,
@@ -79,7 +77,7 @@ const FALLBACK_PURPOSE: Record<string, string> = {
 };
 
 const GROUP_BENEFITS: Record<string, string> = {
-  model: "全站 AI 唯一必配项 · 任选 1 个模型即解锁策略生成、投研辩论与智能诊断；推荐 OpenRouter OAuth 或 PackyAPI 账号一键接入并自动拉取全量模型。",
+  model: "全站 AI 唯一必配项 · 任选 1 个模型即解锁策略生成、投研辩论与智能诊断；推荐 OpenRouter OAuth 一键登录或 PackyAPI 粘贴令牌自动拉取全量模型。",
   trade: "实盘 / 模拟交易通道 · 仅需自动下单或同步持仓时接入；建议先用模拟盘验证，API 切勿开通提现权限。",
   market: "核心行情源 · A 股 / 港股 / 美股基础行情已内置东财与公开源免配即用；下方 4 项 Crypto 公开源均免密钥。",
   feed: "权威快讯与情绪 · 前 3 项免密钥开箱即用（东方财富 7×24、CoinTelegraph、恐慌指数）；Finnhub 按需补充美股新闻。",
@@ -879,15 +877,13 @@ function ProviderConfigDrawer({
   const setPrimary = useSetPrimaryProvider();
   const deployOpenD = useDeployFutuOpenD();
   const fetchModels = useFetchLLMModels();
-  const packyLogin = usePackyAPILogin();
   const [opendStatusMsg, setOpendStatusMsg] = useState("");
-  const [packyUser, setPackyUser] = useState("");
-  const [packyPass, setPackyPass] = useState("");
   const [discoveredModels, setDiscoveredModels] = useState<LLMModelOption[]>([]);
   const [discoveredGroups, setDiscoveredGroups] = useState<string[]>([]);
   const [modelSearch, setModelSearch] = useState("");
   const [modelsHint, setModelsHint] = useState("");
   const autoFetchedKeyRef = useRef<string>("");
+  const lastFetchedApiKeyRef = useRef<string>("");
 
   const schemaKey = `${schema.category}/${schema.name}`;
   const matches = rowsFor(schema, providers);
@@ -956,8 +952,7 @@ function ProviderConfigDrawer({
     update.isPending ||
     remove.isPending ||
     toggle.isPending ||
-    test.isPending ||
-    packyLogin.isPending;
+    test.isPending;
 
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -994,7 +989,38 @@ function ProviderConfigDrawer({
     );
   };
 
-  // 自动为已配置的 OpenRouter / PackyAPI 拉取一次实时模型列表（每个抽屉实例只触发一次，避免登录后重复请求）
+  // 粘贴 sk-... API Key 后自动静默拉取可用模型（无需额外点击按钮）
+  useEffect(() => {
+    if (!supportsModelDiscovery) return;
+    const key = (values.api_key || "").trim();
+    if (key.length < 16 || key === lastFetchedApiKeyRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastFetchedApiKeyRef.current = key;
+      fetchModels.mutate(
+        {
+          provider_name: schema.name,
+          base_url: values.base_url || undefined,
+          api_key: key,
+        },
+        {
+          onSuccess: (res) => {
+            if (res.models?.length) {
+              setDiscoveredModels(res.models);
+              if (res.groups?.length) setDiscoveredGroups(res.groups);
+              setModelsHint(`已自动拉取 ${res.total} 个可用模型，直接点击下方模型切换`);
+              if (!values.model && res.recommended_default) {
+                setValues((prev) => ({ ...prev, model: res.recommended_default }));
+              }
+            }
+          },
+        },
+      );
+    }, 650);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [supportsModelDiscovery, schema.name, values.api_key, values.base_url]);
+
+  // 自动为已配置的 OpenRouter / PackyAPI 拉取一次实时模型列表（每个抽屉实例只触发一次）
   useEffect(() => {
     if (!supportsModelDiscovery) return;
     if (schema.name !== "openrouter" && schema.name !== "packyapi") return;
@@ -1205,22 +1231,33 @@ function ProviderConfigDrawer({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="flex items-center gap-1.5 font-mono text-[11.5px] font-semibold text-accent-text">
-                  <LogIn className="size-3.5" />
-                  <span>PackyAPI 账号一键登录 · 免配置 API Key</span>
+                  <Sparkles className="size-3.5" />
+                  <span>PackyAPI 极速接入 · 贴令牌自动拉取全量模型</span>
                 </div>
                 <p className="mt-0.5 text-[11.5px] text-text-2">
-                  登录后自动复用或签发令牌并加密保存，同时拉取实时可用模型与分组（密码绝不存储）。
+                  PackyAPI 控制台启用了 Cloudflare 人机保护（仅支持网页取令牌）。在控制台复制一次 <code className="font-mono text-text">sk-...</code> 粘贴到下方，将自动拉取可用模型与分组。
                 </p>
               </div>
-              <a
-                href="https://www.packyapi.ai"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-mono text-[11px] text-accent-text hover:underline"
-              >
-                打开控制台
-                <ExternalLink className="size-3" />
-              </a>
+              <div className="flex items-center gap-2">
+                <a
+                  href="https://docs.packyapi.ai"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-[11px] text-text-2 hover:text-text"
+                >
+                  文档
+                  <ExternalLink className="size-3" />
+                </a>
+                <a
+                  href="https://www.packyapi.com/console/token"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-card px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent-soft"
+                >
+                  去取令牌
+                  <ExternalLink className="size-3" />
+                </a>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1244,68 +1281,6 @@ function ProviderConfigDrawer({
                   {preset.label}
                 </button>
               ))}
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <input
-                type="text"
-                value={packyUser}
-                onChange={(e) => setPackyUser(e.target.value)}
-                placeholder="PackyAPI 用户名或邮箱"
-                className="rounded-lg border border-border bg-card px-3 py-1.5 text-[12.5px] text-text focus:border-accent"
-              />
-              <input
-                type="password"
-                value={packyPass}
-                onChange={(e) => setPackyPass(e.target.value)}
-                placeholder="PackyAPI 登录密码"
-                className="rounded-lg border border-border bg-card px-3 py-1.5 text-[12.5px] text-text focus:border-accent"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-text-3">
-                若为 GitHub/第三方免密登录账号，可直接复制令牌填在下方。
-              </span>
-              <VoltButton
-                size="sm"
-                variant="primary"
-                disabled={packyLogin.isPending || !packyUser.trim() || !packyPass}
-                onClick={() => {
-                  setMessage("");
-                  packyLogin.mutate(
-                    {
-                      username: packyUser.trim(),
-                      password: packyPass,
-                      base_url: values.base_url || "https://www.packyapi.com/v1",
-                      group: values.group || "default",
-                      model: values.model || "",
-                      instance_name: resolvedName,
-                    },
-                    {
-                      onSuccess: (res) => {
-                        setPackyPass("");
-                        setDiscoveredModels(res.models ?? []);
-                        if (res.groups?.length) setDiscoveredGroups(res.groups);
-                        setValues((prev) => ({
-                          ...prev,
-                          model: res.recommended_default || prev.model,
-                          group: res.group || prev.group || "default",
-                        }));
-                        const actionText = res.created_new_token
-                          ? `已自动创建令牌「${res.token_name}」`
-                          : `已自动复用令牌「${res.token_name}」`;
-                        const msg = `PackyAPI 一键登录成功！${actionText}，并拉取到 ${res.total_models} 个可用模型。`;
-                        setMessage(msg);
-                        onNotice(schemaKey, msg);
-                      },
-                      onError: (err) => setMessage(explain(err)),
-                    },
-                  );
-                }}
-              >
-                {packyLogin.isPending ? "登录并签发令牌中…" : "一键登录并拉取模型"}
-              </VoltButton>
             </div>
           </div>
         )}

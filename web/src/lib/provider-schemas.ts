@@ -48,14 +48,14 @@ const LLM_PROVIDERS: ProviderSchema[] = [
   },
   {
     category: "llm", name: "packyapi", label: "PackyAPI",
-    badge: { text: "推荐 · 账号一键聚合", tone: "recommended" },
+    badge: { text: "推荐 · 国内直连聚合", tone: "recommended" },
     configFields: [
       { key: "base_url", label: "Base URL", type: "url", defaultValue: "https://www.packyapi.com/v1", hint: "支持 packyapi.com / api-slb.packyapi.com / packyapi.ai" },
       { key: "model", label: "模型", type: "text", defaultValue: "claude-sonnet-4-20250514", placeholder: "claude-sonnet-4-20250514 / gpt-4o / gemini-2.5-pro" },
       { key: "group", label: "令牌分组", type: "text", defaultValue: "default", placeholder: "default / slb / cc / aws", hint: "需与 PackyAPI 令牌所属分组一致" },
     ],
     credentialFields: [
-      { key: "api_key", label: "API Key（或用上方账号一键登录自动签发）", type: "password", required: true, placeholder: "sk-..." },
+      { key: "api_key", label: "API Key（粘贴 sk-... 自动拉取全量模型）", type: "password", required: true, placeholder: "sk-..." },
     ],
   },
   {
@@ -562,9 +562,9 @@ export const CONNECTION_META: Record<string, ConnectionMeta> = {
     hrefLabel: "打开 OpenRouter",
   },
   "llm/packyapi": {
-    purpose: "国内直连聚合网关：支持账号一键登录自动签发令牌 + 自动拉取可用模型与分组，覆盖 Claude、GPT、Gemini、DeepSeek。",
-    href: "https://docs.packyapi.ai",
-    hrefLabel: "查看 PackyAPI 文档",
+    purpose: "国内直连聚合网关：粘贴 PackyAPI 令牌后自动拉取实时可用模型与分组，覆盖 Claude、GPT、Gemini、DeepSeek。",
+    href: "https://www.packyapi.com/console/token",
+    hrefLabel: "去 PackyAPI 取令牌",
   },
   "llm/deepseek": {
     purpose: "高性价比中文与深度推理主力模型，适合高频扫描与多轮策略辩论。",
