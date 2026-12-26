@@ -638,7 +638,15 @@ export default function AIResearchRoomPage() {
 
       {workspaceTab === "factors" && (
         <FadeIn index={1}>
-          <FactorLabPanel />
+          <FactorLabPanel
+            onAnalyzeSymbol={(sym) => {
+              setWorkspaceTab("debate");
+              setExternalDraft({
+                text: `结合 Qlib Alpha158 截面信号，深度分析 ${sym} 的量价结构、多空分歧与风控止损建议`,
+                seq: Date.now(),
+              });
+            }}
+          />
         </FadeIn>
       )}
 

@@ -8,6 +8,7 @@ Supports:
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 from typing import Any
 from urllib.parse import urlparse
@@ -17,6 +18,59 @@ import aiohttp
 from app.services.system_trust import client_ssl_context
 
 logger = logging.getLogger(__name__)
+
+_LOCAL_ONLY_PROVIDERS = frozenset({"ollama", "local_bridge"})
+_PACKYAPI_ALLOWED_SUFFIXES = ("packyapi.com", "packyapi.ai", "packycode.com")
+
+
+def validate_external_base_url(
+    base_url: str,
+    provider_name: str,
+    *,
+    require_packyapi_domain: bool = False,
+) -> str:
+    """Validate an outbound LLM base URL against SSRF / credential-exfiltration attacks."""
+    raw = (base_url or "").strip()
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    pname = (provider_name or "").strip().lower()
+
+    if not host:
+        raise ValueError("Base URL 缺少合法域名")
+
+    allow_local = pname in _LOCAL_ONLY_PROVIDERS and not require_packyapi_domain
+    if scheme not in ("https", "http") or (scheme == "http" and not allow_local):
+        raise ValueError("外部模型接口仅允许使用 HTTPS 协议")
+
+    if require_packyapi_domain:
+        if not any(host == suf or host.endswith(f".{suf}") for suf in _PACKYAPI_ALLOWED_SUFFIXES):
+            raise ValueError(
+                "PackyAPI 账号一键登录仅允许连接官方域名（packyapi.com / packyapi.ai / packycode.com）"
+            )
+
+    if not allow_local:
+        if host in ("localhost", "0.0.0.0") or host.endswith((".local", ".internal", ".localhost")):
+            raise ValueError("禁止连接本地或内网保留地址")
+        if "." not in host:
+            raise ValueError("禁止连接内网单段主机名")
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None:
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+                or str(ip).startswith("100.100.")  # Aliyun ECS metadata range
+            ):
+                raise ValueError("禁止连接私有网络、回环或云元数据 IP 地址")
+
+    return raw
 
 _DEFAULT_BASE_URLS: dict[str, str] = {
     "packyapi": "https://www.packyapi.com/v1",
@@ -156,7 +210,11 @@ async def fetch_llm_models(
 ) -> dict[str, Any]:
     """Fetch available models from an OpenAI-compatible provider (plus PackyAPI /api/pricing)."""
     pname = (provider_name or "openai").strip().lower()
-    resolved_base = normalize_v1_base_url(pname, base_url)
+    resolved_base = validate_external_base_url(
+        normalize_v1_base_url(pname, base_url),
+        pname,
+        require_packyapi_domain=False,
+    )
     origin = normalize_origin(resolved_base)
     headers: dict[str, str] = {"Accept": "application/json"}
     if api_key.strip():
@@ -243,7 +301,11 @@ async def packyapi_login_and_provision(
 
     Passwords are used strictly in-memory for the single login request and never persisted.
     """
-    resolved_base = normalize_v1_base_url("packyapi", base_url)
+    resolved_base = validate_external_base_url(
+        normalize_v1_base_url("packyapi", base_url),
+        "packyapi",
+        require_packyapi_domain=True,
+    )
     origin = normalize_origin(resolved_base)
     clean_group = (group or "default").strip() or "default"
 
@@ -252,11 +314,12 @@ async def packyapi_login_and_provision(
     jar = aiohttp.CookieJar(unsafe=True)
 
     async with aiohttp.ClientSession(timeout=timeout, connector=connector, cookie_jar=jar) as session:
-        # Step 1: Login to PackyAPI New-API session
+        # Step 1: Login to PackyAPI New-API session (no cross-host redirects)
         async with session.post(
             f"{origin}/api/user/login",
             json={"username": username.strip(), "password": password},
             headers={"Content-Type": "application/json", "Accept": "application/json"},
+            allow_redirects=False,
         ) as login_resp:
             login_data = await login_resp.json(content_type=None)
             if login_resp.status >= 400 or not isinstance(login_data, dict) or not login_data.get("success"):

@@ -54,7 +54,7 @@ class _FakeSession:
         assert queue, f"Unexpected GET {url}"
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
-    def post(self, url: str, json=None, headers=None):
+    def post(self, url: str, json=None, headers=None, allow_redirects=True):
         self.calls.append(("POST", url, json))
         queue = self._routes.get(("POST", url))
         assert queue, f"Unexpected POST {url}"
@@ -264,3 +264,54 @@ class TestPackyAPILoginAndDiscovery:
         assert r_models.status_code == 200
         assert captured["api_key"] == "sk-packy-live-999"
         assert r_models.json()["total"] == 1
+
+    def test_ssrf_and_domain_guards_block_internal_and_untrusted_urls(self):
+        client, _ = _build_test_app()
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data",
+            "https://100.100.100.200/latest",
+            "https://127.0.0.1:8000/v1",
+            "http://redis:6379",
+            "https://localhost/v1",
+        ):
+            r = client.post(
+                "/api/admin/providers/llm/models",
+                json={"provider_name": "openai", "base_url": bad_url},
+            )
+            assert r.status_code == 400, f"Expected 400 for {bad_url}, got {r.status_code}"
+
+        # PackyAPI login must refuse non-PackyAPI domains to prevent credential exfiltration
+        r_phish = client.post(
+            "/api/admin/providers/packyapi/login",
+            json={
+                "username": "trader",
+                "password": "pw",
+                "base_url": "https://evil.example.com/v1",
+            },
+        )
+        assert r_phish.status_code == 400
+
+    def test_anthropic_merges_consecutive_tool_results_into_single_user_turn(self):
+        from app.services.providers.categories.llm.anthropic import _to_anthropic_messages
+
+        _, msgs = _to_anthropic_messages(
+            [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "analyze BTC"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "t1", "function": {"name": "a", "arguments": "{}"}},
+                        {"id": "t2", "function": {"name": "b", "arguments": "{}"}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "t1", "content": "res1"},
+                {"role": "tool", "tool_call_id": "t2", "content": "res2"},
+            ]
+        )
+        # Roles must strictly alternate user -> assistant -> user (with 2 tool_result blocks)
+        assert [m["role"] for m in msgs] == ["user", "assistant", "user"]
+        assert len(msgs[-1]["content"]) == 2
+        assert msgs[-1]["content"][0]["tool_use_id"] == "t1"
+        assert msgs[-1]["content"][1]["tool_use_id"] == "t2"

@@ -32,16 +32,15 @@ def _to_anthropic_messages(messages: list[dict[str, Any]]) -> tuple[str, list[di
                 system_parts.append(str(content))
             continue
         if role == "tool":
-            converted.append({
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": str(m.get("tool_call_id") or "tool_0"),
-                        "content": str(content or ""),
-                    }
-                ],
-            })
+            result_block = {
+                "type": "tool_result",
+                "tool_use_id": str(m.get("tool_call_id") or "tool_0"),
+                "content": str(content or ""),
+            }
+            if converted and converted[-1].get("role") == "user" and isinstance(converted[-1].get("content"), list):
+                converted[-1]["content"].append(result_block)
+            else:
+                converted.append({"role": "user", "content": [result_block]})
             continue
         if role == "assistant" and m.get("tool_calls"):
             blocks: list[dict[str, Any]] = []

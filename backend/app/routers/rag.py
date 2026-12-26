@@ -119,6 +119,9 @@ def _persist_document_chunks(
     return document, chunks, False
 
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB safety cap for cloud container memory
+
+
 @router.post("/upload")
 async def upload_document(
     file: UploadFile = File(...),
@@ -128,7 +131,9 @@ async def upload_document(
     if not file.filename:
         raise HTTPException(400, "No file provided")
 
-    content = await file.read()
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File too large (maximum 10 MB)")
     text, parser_engine = extract_document_text(content, file.filename)
     if not text.strip():
         raise HTTPException(400, "Unable to extract readable text from uploaded file")

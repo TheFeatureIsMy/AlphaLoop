@@ -258,6 +258,10 @@ class ResearchToolRegistry:
             data, summary = await handler(arguments or {})
         except Exception as exc:
             logger.warning("Research tool %s failed: %s", tool_name, exc)
+            try:
+                self._db.rollback()
+            except Exception:
+                pass
             data = {"status": "error", "error": str(exc)[:200]}
             summary = f"{tool_name} 数据暂不可用：{str(exc)[:100]}"
         latency_ms = int((time.monotonic() - start) * 1000)
@@ -470,9 +474,15 @@ class ResearchToolRegistry:
 
         symbol = str(args.get("symbol") or "").strip().upper()
         base = symbol.split("/")[0].split(".")[0]
+        case_q = self._db.query(ManipulationCaseRecord).filter(
+            ManipulationCaseRecord.symbol.ilike(f"%{base}%")
+        )
+        if self._tenant_id is None:
+            case_q = case_q.filter(ManipulationCaseRecord.tenant_id.is_(None))
+        else:
+            case_q = case_q.filter(ManipulationCaseRecord.tenant_id == self._tenant_id)
         rows = (
-            self._db.query(ManipulationCaseRecord)
-            .filter(ManipulationCaseRecord.symbol.ilike(f"%{base}%"))
+            case_q
             .order_by(ManipulationCaseRecord.updated_at.desc())
             .limit(5)
             .all()
@@ -513,9 +523,15 @@ class ResearchToolRegistry:
             .limit(8)
             .all()
         )
+        hits_q = self._db.query(MarketScannerHit).filter(
+            MarketScannerHit.symbol.ilike(f"%{base}%")
+        )
+        if self._tenant_id is None:
+            hits_q = hits_q.filter(MarketScannerHit.tenant_id.is_(None))
+        else:
+            hits_q = hits_q.filter(MarketScannerHit.tenant_id == self._tenant_id)
         hits = (
-            self._db.query(MarketScannerHit)
-            .filter(MarketScannerHit.symbol.ilike(f"%{base}%"))
+            hits_q
             .order_by(MarketScannerHit.detected_at.desc())
             .limit(5)
             .all()

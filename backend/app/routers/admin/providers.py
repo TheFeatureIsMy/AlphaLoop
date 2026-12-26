@@ -534,11 +534,14 @@ async def discover_llm_models(
                 decrypted = svc.decrypt_credentials(row) or {}
                 api_key = str(decrypted.get("api_key") or "")
 
-    return await fetch_llm_models(
-        provider_name=provider_name,
-        base_url=base_url,
-        api_key=api_key,
-    )
+    try:
+        return await fetch_llm_models(
+            provider_name=provider_name,
+            base_url=base_url,
+            api_key=api_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"code": "invalid_base_url", "message": str(exc)})
 
 
 @router.post("/packyapi/login")

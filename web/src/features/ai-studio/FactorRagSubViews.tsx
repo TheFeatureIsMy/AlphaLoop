@@ -75,7 +75,11 @@ function fmtMetric(val: unknown, suffix = ""): string {
   return `${n.toFixed(3)}${suffix}`;
 }
 
-export function FactorLabPanel() {
+export function FactorLabPanel({
+  onAnalyzeSymbol,
+}: {
+  onAnalyzeSymbol?: (symbol: string) => void;
+} = {}) {
   const navigate = useNavigate();
   const { notify } = useToast();
   const { market, meta, sectors } = useMarketScope();
@@ -107,6 +111,8 @@ export function FactorLabPanel() {
 
   useEffect(() => {
     setUniverse(defaultUniverseStr);
+    setQlibResult(null);
+    setResult(null);
   }, [defaultUniverseStr]);
 
   const list = factors ?? [];
@@ -321,7 +327,13 @@ export function FactorLabPanel() {
                             <td className="px-3 py-2 text-right">
                               <button
                                 type="button"
-                                onClick={() => navigate(`/ai/research?symbol=${encodeURIComponent(row.symbol)}`)}
+                                onClick={() => {
+                                  if (onAnalyzeSymbol) {
+                                    onAnalyzeSymbol(row.symbol);
+                                  } else {
+                                    navigate(`/research?tab=ai&symbol=${encodeURIComponent(row.symbol)}`);
+                                  }
+                                }}
                                 className="inline-flex items-center gap-0.5 font-mono text-[11px] text-accent-text hover:underline"
                               >
                                 辩论

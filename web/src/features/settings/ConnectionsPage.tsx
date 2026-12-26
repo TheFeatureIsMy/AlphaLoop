@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentType } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Activity,
@@ -887,6 +887,7 @@ function ProviderConfigDrawer({
   const [discoveredGroups, setDiscoveredGroups] = useState<string[]>([]);
   const [modelSearch, setModelSearch] = useState("");
   const [modelsHint, setModelsHint] = useState("");
+  const autoFetchedKeyRef = useRef<string>("");
 
   const schemaKey = `${schema.category}/${schema.name}`;
   const matches = rowsFor(schema, providers);
@@ -993,11 +994,14 @@ function ProviderConfigDrawer({
     );
   };
 
-  // 自动为已配置的 OpenRouter / PackyAPI 拉取一次实时模型列表
+  // 自动为已配置的 OpenRouter / PackyAPI 拉取一次实时模型列表（每个抽屉实例只触发一次，避免登录后重复请求）
   useEffect(() => {
     if (!supportsModelDiscovery) return;
     if (schema.name !== "openrouter" && schema.name !== "packyapi") return;
     if (!existing?.id && schema.name !== "openrouter") return;
+    const fetchKey = `${schemaKey}:${existing?.id ?? "new"}`;
+    if (autoFetchedKeyRef.current === fetchKey || discoveredModels.length > 0) return;
+    autoFetchedKeyRef.current = fetchKey;
     fetchModels.mutate(
       {
         provider_id: existing?.id != null ? Number(existing.id) : undefined,
