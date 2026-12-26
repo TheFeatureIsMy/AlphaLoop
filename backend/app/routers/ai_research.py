@@ -163,6 +163,167 @@ def get_research_run(run_id: int, db: Session = Depends(get_db)):
     return run
 
 
+def _delete_research_run_impl(run_id: int, db: Session) -> dict:
+    from app.models.agent_signal import AgentSignal
+    from app.models.research import AIResearchLink
+
+    run = db.query(AIResearchRun).filter(AIResearchRun.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+    if run.status == "running":
+        raise HTTPException(status_code=409, detail="正在推演中的投研任务暂不可删除")
+
+    report_ids = [
+        r.id
+        for r in db.query(ResearchReportModel.id).filter(ResearchReportModel.run_id == run_id).all()
+    ]
+    if report_ids:
+        db.query(StrategyDraftModel).filter(
+            StrategyDraftModel.report_id.in_(report_ids)
+        ).delete(synchronize_session=False)
+        db.query(SignalCandidateModel).filter(
+            SignalCandidateModel.report_id.in_(report_ids)
+        ).delete(synchronize_session=False)
+        db.query(ResearchReportModel).filter(
+            ResearchReportModel.id.in_(report_ids)
+        ).delete(synchronize_session=False)
+
+    db.query(AIResearchLink).filter(
+        AIResearchLink.research_run_id == run_id
+    ).delete(synchronize_session=False)
+    db.query(AgentSignal).filter(
+        AgentSignal.linked_research_run_id == run_id
+    ).update({AgentSignal.linked_research_run_id: None}, synchronize_session=False)
+
+    db.delete(run)
+    db.commit()
+    return {"deleted": True, "run_id": run_id}
+
+
+@router.delete("/runs/{run_id}")
+def delete_research_run(run_id: int, db: Session = Depends(get_db)):
+    return _delete_research_run_impl(run_id, db)
+
+
+@router.delete("/v2/runs/{run_id}")
+def delete_research_run_v2(run_id: int, db: Session = Depends(get_db)):
+    return _delete_research_run_impl(run_id, db)
+
+
+@router.post("/v2/runs/{run_id}/save-to-rag", status_code=status.HTTP_201_CREATED)
+def save_research_run_to_rag(
+    run_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Persist a completed research report into the tenant's RAG knowledge base."""
+    from app.models.ai import KnowledgeChunk, KnowledgeDocument
+    from app.routers.rag import _persist_document_chunks
+
+    run = db.query(AIResearchRun).filter(AIResearchRun.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+    if run.status != "completed":
+        raise HTTPException(
+            status_code=409,
+            detail="仅已完成的真实投研报告可存入知识库，失败或进行中的记录禁止入库",
+        )
+
+    report = (
+        db.query(ResearchReportModel)
+        .filter(ResearchReportModel.run_id == run_id)
+        .order_by(ResearchReportModel.created_at.desc())
+        .first()
+    )
+    if report is None and not (run.final_decision or "").strip():
+        raise HTTPException(status_code=409, detail="该报告暂无可入库的有效内容")
+
+    tenant_id = _tenant_int(tenant_raw)
+    cfg = run.runtime_config or {}
+    user_prompt = str(cfg.get("user_prompt") or "").strip()
+    date_str = str(run.analysis_date or _utcnow().date())
+    safe_sym = run.symbol.replace("/", "-").replace(" ", "_")
+    filename = f"[research] #{run.id}_{safe_sym}_{date_str}.md"
+
+    rating = report.rating if report else (run.rating or "Hold")
+    direction = report.direction if report else "hold"
+    conf_raw = float(report.confidence if report else (run.confidence or 0.0))
+    conf_pct = round(conf_raw * 100) if conf_raw <= 1.0 else round(conf_raw)
+    risk_level = report.risk_level if report else "medium"
+
+    lines = [
+        f"# {run.symbol} 投研报告归档 (#{run.id} · {date_str})",
+        f"- 市场：{run.asset_type} | 评级：{rating} ({direction}) | 置信度：{conf_pct}% | 风险等级：{risk_level}",
+    ]
+    if user_prompt:
+        lines.append(f"- 研究问题：{user_prompt}")
+    lines.append("")
+    lines.append("## 核心结论")
+    lines.append((report.summary if report else run.final_decision) or "无")
+
+    if report and report.facts:
+        lines.append("\n## 关键事实锚点")
+        for f in report.facts[:12]:
+            lines.append(f"- {f}")
+
+    if report and report.agent_opinions:
+        lines.append("\n## 多智体分席观点")
+        for role, op in report.agent_opinions.items():
+            if isinstance(op, dict):
+                stance = op.get("stance", "neutral")
+                reasoning = str(op.get("reasoning") or "").strip()
+                if reasoning:
+                    lines.append(f"### {role} ({stance})\n{reasoning}")
+
+    if report and report.trading_implication:
+        lines.append(f"\n## 交易与操作含义\n{report.trading_implication}")
+    if report and report.risk_warning:
+        lines.append(f"\n## 风控警示\n{report.risk_warning}")
+
+    trace = cfg.get("orchestration_trace")
+    if isinstance(trace, dict) and isinstance(trace.get("debate_transcript"), list) and trace["debate_transcript"]:
+        lines.append("\n## 多空对抗实录")
+        for entry in trace["debate_transcript"][:6]:
+            if isinstance(entry, dict) and entry.get("content"):
+                lines.append(
+                    f"### 第 {entry.get('round', 1)} 轮 · {entry.get('label') or entry.get('speaker')}\n"
+                    f"{str(entry['content']).strip()}"
+                )
+
+    if report and report.evidence:
+        lines.append("\n## 证据溯源")
+        for ev in report.evidence[:12]:
+            lines.append(f"- {ev}")
+
+    full_text = "\n".join(lines).strip()
+
+    old_q = db.query(KnowledgeDocument).filter(KnowledgeDocument.filename == filename)
+    old_q = (
+        old_q.filter(KnowledgeDocument.tenant_id.is_(None))
+        if tenant_id is None
+        else old_q.filter(KnowledgeDocument.tenant_id == tenant_id)
+    )
+    for old_doc in old_q.all():
+        db.query(KnowledgeChunk).filter(KnowledgeChunk.document_id == old_doc.id).delete(synchronize_session=False)
+        db.delete(old_doc)
+    db.commit()
+
+    document, chunks, duplicate = _persist_document_chunks(
+        db,
+        tenant_id=tenant_id,
+        filename=filename,
+        content_type="text/markdown",
+        text=full_text,
+    )
+    return {
+        "saved": True,
+        "run_id": run.id,
+        "doc_id": document.id,
+        "filename": document.filename,
+        "chunks_created": document.chunk_count if duplicate else len(chunks),
+    }
+
+
 @router.post("/v2/runs/{run_id}/publish-signal", status_code=status.HTTP_201_CREATED)
 def publish_v2_research_signal(run_id: int, db: Session = Depends(get_db)):
     """Publish a completed v2 research run. Incomplete runs stay blocked."""

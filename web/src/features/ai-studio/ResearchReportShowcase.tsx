@@ -5,6 +5,7 @@ import {
  Activity,
  ArrowRight,
  ArrowUpRight,
+ BookPlus,
  CheckCircle2,
  ChevronDown,
  ChevronRight,
@@ -16,6 +17,7 @@ import {
  Scale,
  ShieldAlert,
  Sparkles,
+ Trash2,
  TrendingDown,
  TrendingUp,
 } from "lucide-react";
@@ -28,6 +30,7 @@ import {
  usePublishResearchSignal,
  useResearchCandidates,
  useResearchReport,
+ useSaveResearchToRag,
 } from "@/lib/hooks";
 import { inferMarketFromSymbol, MARKET_METAS, type MarketScopeId } from "@/lib/market";
 import { useToast } from "@/lib/toast";
@@ -49,7 +52,25 @@ interface ResearchReportShowcaseProps {
  activeModel: string;
  onRefillPrompt: (promptText: string) => void;
  onTriggerRun: (symbol: string, promptText?: string) => void;
+ onDeleteRun?: (runId: number) => void;
+ onOpenRag?: () => void;
 }
+
+const SEAT_ROLE_LABELS: Record<string, string> = {
+ quant: "量化结构",
+ market: "行情结构",
+ news_macro: "宏观新闻",
+ news: "宏观催化",
+ radar_risk: "雷达风控",
+ social: "社媒情绪",
+ fundamentals: "基本面",
+ bull: "多头立论",
+ bull_researcher: "多头立论",
+ bear: "空头反证",
+ bear_devil_advocate: "空头反证",
+ risk: "风控仲裁",
+ cio_judge: "CIO 终裁",
+};
 
 const RATING_LABEL: Record<string, { zh: string; tone: "bull" | "bear" | "warn" }> = {
  buy: { zh: "买入做多", tone: "bull" },
@@ -90,6 +111,8 @@ export function ResearchReportShowcase({
  activeModel,
  onRefillPrompt,
  onTriggerRun,
+ onDeleteRun,
+ onOpenRag,
 }: ResearchReportShowcaseProps) {
  const navigate = useNavigate();
  const { notify } = useToast();
@@ -98,11 +121,25 @@ export function ResearchReportShowcase({
  const [draft, setDraft] = useState<StrategyDraftResponse | null>(null);
  const [confirmedStrategyId, setConfirmedStrategyId] = useState<string | null>(null);
  const [showDraftJson, setShowDraftJson] = useState(false);
+ const [confirmHeaderDelete, setConfirmHeaderDelete] = useState(false);
+ const [savedRagRunIds, setSavedRagRunIds] = useState<Record<number, boolean>>({});
+ const [activeSeatDetail, setActiveSeatDetail] = useState<{ role: string; title: string; op: AgentOpinion } | null>(null);
 
  const isRunWorking =
+ busy ||
  focusedRun?.status === "running" ||
- focusedRun?.status === "pending" ||
-    (busy && !focusedRun);
+ focusedRun?.status === "pending";
+
+ useEffect(() => {
+ if (isRunWorking) {
+ setViewMode("brief");
+ }
+ }, [isRunWorking]);
+
+ useEffect(() => {
+ setConfirmHeaderDelete(false);
+ setActiveSeatDetail(null);
+ }, [focusedRun?.id]);
 
  const shouldLoadReport =
  focusedRun != null && (focusedRun.status === "completed" || focusedRun.status === "degraded");
@@ -116,6 +153,7 @@ export function ResearchReportShowcase({
  const publishSignal = usePublishResearchSignal();
  const generateDraft = useGenerateStrategyDraft();
  const confirmDraft = useConfirmStrategyDraft();
+ const saveToRag = useSaveResearchToRag();
 
  const resolvedSymbol = focusedRun?.symbol ?? "—";
  const isMacroRun = resolvedSymbol === "MACRO" || resolvedSymbol === "ALL-MARKET" || focusedRun?.asset_type === "macro";
@@ -267,6 +305,40 @@ export function ResearchReportShowcase({
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {focusedRun && focusedRun.status === "completed" && report && !isRunWorking && (
+              savedRagRunIds[focusedRun.id] ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenRag?.()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-bull/40 bg-bull-soft px-2.5 py-1.5 font-mono text-[11px] font-semibold text-bull transition hover:bg-bull/20"
+                >
+                  <CheckCircle2 className="size-3.5" /> 已存知识库 · 去查看
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saveToRag.isPending}
+                  onClick={() =>
+                    saveToRag.mutate(focusedRun.id, {
+                      onSuccess: (res) => {
+                        setSavedRagRunIds((prev) => ({ ...prev, [focusedRun.id]: true }));
+                        notify(
+                          "已存入 RAG 知识库",
+                          `${res.filename}（${res.chunks_created} 个索引分片），后续多智体辩论将自动召回`,
+                          "bull"
+                        );
+                      },
+                      onError: (e) =>
+                        notify("存入知识库失败", e instanceof Error ? e.message : "请稍后重试", "bear"),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-2 transition hover:border-accent/45 hover:text-accent-text disabled:opacity-50"
+                >
+                  <BookPlus className="size-3.5" /> {saveToRag.isPending ? "入库中…" : "存知识库"}
+                </button>
+              )
+            )}
+
             {displayPrompt && !isRunWorking && (
               <button
  type="button"
@@ -275,6 +347,39 @@ export function ResearchReportShowcase({
               >
                 <RotateCcw className="size-3.5" /> 追问 / 重跑
               </button>
+            )}
+
+            {focusedRun && onDeleteRun && !isRunWorking && (
+              confirmHeaderDelete ? (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-bear/40 bg-bear/10 px-2 py-1 font-mono text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteRun(focusedRun.id);
+                      setConfirmHeaderDelete(false);
+                    }}
+                    className="rounded bg-bear px-2 py-0.5 font-semibold text-white hover:opacity-90"
+                  >
+                    确认删除
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmHeaderDelete(false)}
+                    className="rounded px-1.5 py-0.5 text-text-2 hover:text-text"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmHeaderDelete(true)}
+                  title="删除当前投研档案"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-3 transition hover:border-bear/45 hover:bg-bear-soft hover:text-bear"
+                >
+                  <Trash2 className="size-3.5" /> 删除
+                </button>
+              )
             )}
 
             {/* Clean View Switcher: Brief Showcase vs Live DAG Graph */}
@@ -307,59 +412,65 @@ export function ResearchReportShowcase({
           </div>
         </div>
 
-        {/* 7-Seat Multi-Agent Quorum Matrix Bar */}
-        <div className="mt-3.5 grid grid-cols-2 gap-1.5 border-t border-border pt-3 sm:grid-cols-4 xl:grid-cols-7">
-          {[
-            { id: "market", name: "行情结构", op: report?.agent_opinions?.market },
-            { id: "news", name: "宏观催化", op: report?.agent_opinions?.news },
-            { id: "social", name: "社媒情绪", op: report?.agent_opinions?.social },
-            { id: "fundamentals", name: "基本面", op: report?.agent_opinions?.fundamentals },
-            { id: "bull", name: "多头席位", op: bullEntry?.[1] },
-            { id: "bear", name: "空头反证", op: bearEntry?.[1] },
-            {
- id: "judge",
- name: "风控仲裁",
- op: report
-                ? {
- stance: ratingKey,
- confidence: report.confidence ?? 0.5,
- reasoning: report.trading_implication || "",
- key_factors: [],
-                  }
-                : undefined,
-            },
- ].map((seat) => {
- const metaSt = seat.op ? getStanceMeta(seat.op.stance) : null;
- const seatPct = seat.op ? Math.round((seat.op.confidence ?? 0.5) * 100) : 0;
- return (
-              <div
- key={seat.id}
- className="flex flex-col justify-between gap-1 rounded-lg border border-border bg-surface/85 px-2.5 py-1.5 font-mono text-[11px]"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-semibold text-text-2">{seat.name}</span>
-                  <span
- className={cn(
-                      "rounded px-1 py-0.5 text-[11px] font-bold",
- metaSt ? metaSt.cls : "bg-surface-2 text-text-3"
+        {/* Active Participating Seats Strip — ONLY renders real seats that actually spoke (zero dead '待命' cards) */}
+        {!isRunWorking && focusedRun?.status !== "failed" && report && opinions.length > 0 && (
+          <div className="mt-3.5 space-y-2 border-t border-border pt-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {opinions.map(([role, op]) => {
+                const title = SEAT_ROLE_LABELS[role.toLowerCase()] ?? role;
+                const metaSt = getStanceMeta(op.stance);
+                const seatPct = Math.round((op.confidence ?? 0.5) * 100);
+                const selected = activeSeatDetail?.role === role;
+                return (
+                  <button
+                    key={role}
+                    type="button"
+                    onClick={() => setActiveSeatDetail(selected ? null : { role, title, op })}
+                    className={cn(
+                      "flex min-w-[132px] flex-1 flex-col justify-between gap-1 rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11px] transition",
+                      selected
+                        ? "border-accent bg-accent-soft/70 shadow-card"
+                        : "border-border bg-surface/85 hover:border-accent/45 hover:bg-surface-hover"
                     )}
                   >
-                    {metaSt ? metaSt.label : isRunWorking ? "推演中" : "待命"}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate font-semibold text-text">{title}</span>
+                      <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-bold", metaSt.cls)}>
+                        {metaSt.label}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-surface-2">
+                        <div
+                          className="h-full rounded-full bg-accent transition-all duration-300"
+                          style={{ width: `${Math.max(12, seatPct)}%` }}
+                        />
+                      </div>
+                      <span className="tnum text-[11px] text-text-3">{seatPct}%</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {activeSeatDetail && (
+              <div className="rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-[12.5px] leading-relaxed text-text-2">
+                <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
+                  <span className="font-semibold text-accent-text">
+                    {activeSeatDetail.title} · 席位观点详情
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSeatDetail(null)}
+                    className="text-text-3 hover:text-text"
+                  >
+                    收起
+                  </button>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <div className="h-1 flex-1 overflow-hidden rounded-full bg-surface-2">
-                    <div
- className="h-full rounded-full bg-accent transition-all duration-300"
- style={{ width: `${seat.op ? Math.max(12, seatPct) : 8}%` }}
-                    />
-                  </div>
-                  <span className="tnum text-[11px] text-text-3">{seat.op ? `${seatPct}%` : "--"}</span>
-                </div>
+                <p>{activeSeatDetail.op.reasoning || "暂无详细阐述"}</p>
               </div>
-            );
-          })}
-        </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Main Content Area: Either Editorial Brief Showcase OR Switchable DAG Graph */}

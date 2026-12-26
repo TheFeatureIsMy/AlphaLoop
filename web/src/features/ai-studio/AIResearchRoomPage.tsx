@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, Brain, Search, Settings2, SlidersHorizontal, Sparkles } from "lucide-react";
+import { ArrowRight, Brain, Loader2, Search, Settings2, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
 import AnimatedList from "@/components/AnimatedList";
 import PromptBar from "@/components/PromptBar";
 import WarmTooltip from "@/components/WarmTooltip";
@@ -12,6 +12,7 @@ import {
  useAdminProviders,
  useAIResearchRuns,
  useCreateResearchRunV2,
+ useDeleteResearchRun,
  useExecuteResearchRunV2,
 } from "@/lib/hooks";
 import { useMarketScope } from "@/lib/market";
@@ -38,7 +39,10 @@ const EFFORT_LEVEL_CONFIG: Record<string, { riskRounds: number; badge: string; d
   极致多轮: { riskRounds: 3, badge: "MAX · 风控 3 轮", detail: "全维极限深度思考 + 3 轮风险仲裁与极端黑天鹅压力校验。" },
 };
 
-function ratingBadgeStyle(rating: string | null): { text: string; cls: string } {
+function ratingBadgeStyle(rating: string | null, status?: string): { text: string; cls: string } {
+ if (status === "failed") {
+ return { text: "失败", cls: "border-bear/40 bg-bear-soft text-bear" };
+ }
  const k = (rating ?? "").toLowerCase();
  if (k === "buy" || k === "overweight") {
  return { text: k === "buy" ? "买入" : "增持", cls: "border-bull/35 bg-bull-soft text-bull" };
@@ -61,9 +65,11 @@ export default function AIResearchRoomPage() {
  const { data: providers } = useAdminProviders();
  const createV2 = useCreateResearchRunV2();
  const execV2 = useExecuteResearchRunV2();
+ const deleteRun = useDeleteResearchRun();
 
  const [workspaceTab, setWorkspaceTab] = useState<"debate" | "factors" | "rag">("debate");
  const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
+ const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<number | null>(null);
  const [externalDraft, setExternalDraft] = useState<{ text: string; seq: number } | null>(null);
  const [railFilter, setRailFilter] = useState("");
  const [paramsOpen, setParamsOpen] = useState(false);
@@ -108,7 +114,25 @@ export default function AIResearchRoomPage() {
 
  const busy = createV2.isPending || execV2.isPending;
 
+ const handleDeleteRun = (runId: number) => {
+ deleteRun.mutate(runId, {
+ onSuccess: () => {
+ setConfirmDeleteRunId(null);
+ if (selectedRunId === runId) {
+ const remaining = orderedRuns.filter((r) => r.id !== runId);
+ setSelectedRunId(remaining[0]?.id ?? null);
+ }
+ notify("已删除投研档案", `#${runId} 及关联报告已清理`, "bull");
+ },
+ onError: (e) => notify("删除失败", e instanceof Error ? e.message : "请重试", "bear"),
+ });
+ };
+
  const handlePromptSend = (text: string, detail?: { attachments: string[]; model?: { key: string } }) => {
+ if (busy) {
+ notify("推演进行中", "请等待当前多智体推演完成后再发起新研究。", "amber");
+ return;
+ }
  const trimmed = text.trim();
  if (!trimmed) return;
  if (trimmed.startsWith("/factor")) {
@@ -328,8 +352,33 @@ export default function AIResearchRoomPage() {
 
       {workspaceTab === "debate" && (
         <>
-          {/* Compact Natural Command Bar */}
+          {/* Compact Natural Command Bar — collapses automatically while inference is running */}
           <FadeIn index={1} className="relative z-30">
+            {busy ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent/40 bg-card px-4 py-3 shadow-card">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
+                    <Loader2 className="size-4 animate-spin" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                      <span className="font-semibold text-accent-text">
+                        多智体正在推演 · {activeSubmission?.symbol ?? focusedRun?.symbol ?? "识别中"}
+                      </span>
+                      <span className="rounded bg-surface px-1.5 py-0.5 text-text-3">
+                        {activeModelDisplay ?? "LLM"} · 对抗 {debateRounds} 轮
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[12.5px] text-text-2">
+                      {activePromptDisplay || "正在并行调用行情、快讯、反操纵雷达与因子工具…"}
+                    </p>
+                  </div>
+                </div>
+                <span className="shrink-0 rounded-full border border-accent/30 bg-accent-soft px-3 py-1 font-mono text-[11px] font-semibold text-accent-text">
+                  推理进行中 · 输入框已自动收起
+                </span>
+              </div>
+            ) : (
             <div className="space-y-2.5 rounded-2xl border border-border bg-card p-4 shadow-card">
               <PromptBar
  width="full"
@@ -494,6 +543,7 @@ export default function AIResearchRoomPage() {
                 )}
               </AnimatePresence>
             </div>
+            )}
           </FadeIn>
 
           {/* 2-Column Research Desk (Left Rail automatically hidden in Focus Mode for full-width reading/graphing) */}
@@ -552,12 +602,13 @@ export default function AIResearchRoomPage() {
  const r = orderedRuns[idx];
  if (!r) return null;
  const active = focusedRun?.id === r.id;
- const badge = ratingBadgeStyle(r.rating);
+ const badge = ratingBadgeStyle(r.rating, r.status);
  const question =
                         (typeof r.runtime_config?.user_prompt === "string" && r.runtime_config.user_prompt) ||
  r.final_decision ||
                         `${r.symbol} 多智能体研判`;
  const isWorking = r.status === "running" || r.status === "pending";
+ const isConfirmingDel = confirmDeleteRunId === r.id;
  return (
                         <div
  className={cn(
@@ -585,19 +636,58 @@ export default function AIResearchRoomPage() {
                           <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-snug text-text-2">
                             {question}
                           </p>
-                          <div className="mt-2 flex items-center justify-between font-mono text-[11px] text-text-3">
+                          <div className="mt-2 flex items-center justify-between gap-2 font-mono text-[11px] text-text-3">
                             <span>#{r.id}</span>
-                            <span>
-                              {r.confidence != null
-                                ? `置信 ${Math.round(r.confidence * 100)}%`
-                                : r.status === "completed"
-                                ? "已完成"
-                                : r.status === "running"
-                                ? "推演中"
-                                : r.status === "failed"
-                                ? "失败"
-                                : r.status}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span>
+                                {r.status === "failed"
+                                  ? "调用失败"
+                                  : r.confidence != null
+                                  ? `置信 ${Math.round(r.confidence * 100)}%`
+                                  : r.status === "completed"
+                                  ? "已完成"
+                                  : r.status === "running"
+                                  ? "推演中"
+                                  : r.status}
+                              </span>
+                              {!isWorking && (
+                                isConfirmingDel ? (
+                                  <span
+                                    className="inline-flex items-center gap-1"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteRun(r.id)}
+                                      disabled={deleteRun.isPending}
+                                      className="rounded bg-bear px-1.5 py-0.5 text-[11px] font-semibold text-white hover:opacity-90"
+                                    >
+                                      删
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteRunId(null)}
+                                      className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-2 hover:text-text"
+                                    >
+                                      取消
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={`删除档案 #${r.id}`}
+                                    title="删除该投研档案"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteRunId(r.id);
+                                    }}
+                                    className="rounded p-1 text-text-3 transition hover:bg-bear-soft hover:text-bear"
+                                  >
+                                    <Trash2 className="size-3" />
+                                  </button>
+                                )
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -629,6 +719,8 @@ export default function AIResearchRoomPage() {
  activeModel={activeModelDisplay ?? "deepseek"}
  onRefillPrompt={(promptText) => setExternalDraft({ text: promptText, seq: Date.now() })}
  onTriggerRun={(sym, promptText) => handlePromptSend(promptText || `@${sym}`)}
+ onDeleteRun={handleDeleteRun}
+ onOpenRag={() => setWorkspaceTab("rag")}
                 />
               </main>
             </div>

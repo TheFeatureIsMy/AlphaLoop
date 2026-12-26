@@ -1558,6 +1558,36 @@ export function useExecuteResearchRunV2() {
   });
 }
 
+export function useDeleteResearchRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: number) =>
+      api.del<{ deleted: boolean; run_id: number }>(`/api/ai-research/v2/runs/${runId}`),
+    onSuccess: (_res, runId) => {
+      qc.setQueryData(["ai-research", "runs"], (old: unknown) =>
+        updateCachedRuns(old, (list) => list.filter((r) => r.id !== runId))
+      );
+      qc.removeQueries({ queryKey: ["ai", "report", runId] });
+      qc.removeQueries({ queryKey: ["ai", "candidates", runId] });
+      qc.invalidateQueries({ queryKey: ["ai-research"] });
+      qc.invalidateQueries({ queryKey: ["ai"] });
+    },
+  });
+}
+
+export function useSaveResearchToRag() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: number) =>
+      api.post<{ saved: boolean; run_id: number; doc_id: number; filename: string; chunks_created: number }>(
+        `/api/ai-research/v2/runs/${runId}/save-to-rag`
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["rag", "knowledge"] });
+    },
+  });
+}
+
 export function useResearchReport(runId: number | null) {
   return useQuery({
     queryKey: ["ai", "report", runId],

@@ -659,6 +659,42 @@ class TestResearchV2API:
             assert resp.status_code == 502
             assert "No LLM provider available" in resp.json()["detail"]["message"]
 
+            # Failed run MUST NOT be allowed into RAG knowledge base
+            save_fail = client.post(f"/api/ai-research/v2/runs/{run_id}/save-to-rag")
+            assert save_fail.status_code == 409
+
+            # Failed run CAN be deleted cleanly
+            del_resp = client.delete(f"/api/ai-research/v2/runs/{run_id}")
+            assert del_resp.status_code == 200
+            assert del_resp.json()["deleted"] is True
+            assert client.get(f"/api/ai-research/runs/{run_id}").status_code == 404
+
+    def test_save_completed_research_to_rag_and_delete_cascade(self, client):
+        with patch("app.routers.ai_research._get_llm_service") as mock_get:
+            mock_get.return_value = self._patch_llm(_mock_research_json())
+
+            resp = client.post("/api/ai-research/v2/runs", json={
+                "symbol": "300750.SZ", "market": "a_share", "analysis_date": "2026-12-27",
+                "user_prompt": "看看宁德时代趋势",
+            })
+            assert resp.status_code == 201
+            run_id = resp.json()["id"]
+
+            exec_resp = client.post(f"/api/ai-research/v2/runs/{run_id}/execute")
+            assert exec_resp.status_code == 200
+
+            save_resp = client.post(f"/api/ai-research/v2/runs/{run_id}/save-to-rag")
+            assert save_resp.status_code == 201, save_resp.text
+            saved = save_resp.json()
+            assert saved["saved"] is True
+            assert saved["chunks_created"] >= 1
+            assert "300750.SZ" in saved["filename"]
+
+            # Cascade delete should remove run + report + signal candidates cleanly
+            del_resp = client.delete(f"/api/ai-research/v2/runs/{run_id}")
+            assert del_resp.status_code == 200, del_resp.text
+            assert client.get(f"/api/ai-research/v2/runs/{run_id}/report").status_code == 404
+
 
 # ══════════════════════════════════════════════════════════════════════
 # 24–27: Security boundary tests
