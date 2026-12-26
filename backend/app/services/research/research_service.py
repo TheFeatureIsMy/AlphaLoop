@@ -66,21 +66,38 @@ class ResearchService:
 
         raw_tid = getattr(self._llm, "_tenant_id", None)
         safe_tenant_id = raw_tid if isinstance(raw_tid, int) else None
-        report_data, llm_response, input_hash, output_hash, orchestration_trace = await run_multi_agent_research(
-            self._db,
-            self._llm,
-            symbol=symbol,
-            market=market,
-            timeframe=timeframe,
-            analysis_date=analysis_date,
-            selected_analysts=selected_analysts,
-            user_prompt=user_prompt,
-            llm_provider=llm_provider,
-            max_debate_rounds=max_debate_rounds,
-            max_risk_rounds=max_risk_rounds,
-            tenant_id=safe_tenant_id,
-            on_stage=_update_stage,
-        )
+        try:
+            report_data, llm_response, input_hash, output_hash, orchestration_trace = await run_multi_agent_research(
+                self._db,
+                self._llm,
+                symbol=symbol,
+                market=market,
+                timeframe=timeframe,
+                analysis_date=analysis_date,
+                selected_analysts=selected_analysts,
+                user_prompt=user_prompt,
+                llm_provider=llm_provider,
+                max_debate_rounds=max_debate_rounds,
+                max_risk_rounds=max_risk_rounds,
+                tenant_id=safe_tenant_id,
+                on_stage=_update_stage,
+            )
+        except Exception as exc:
+            err_msg = str(exc)[:500]
+            failed_cfg = dict(run.runtime_config or {})
+            trace = getattr(exc, "trace", None)
+            if isinstance(trace, dict) and trace:
+                failed_cfg["orchestration_trace"] = trace
+            failed_cfg["live_stage"] = {"stage": "failed", "error": err_msg}
+            run.runtime_config = failed_cfg
+            run.status = "failed"
+            run.rating = None
+            run.confidence = None
+            run.final_decision = None
+            run.error_message = err_msg
+            run.completed_at = datetime.now(timezone.utc)
+            self._db.commit()
+            raise
         final_cfg = dict(run.runtime_config or {})
         final_cfg["orchestration_trace"] = orchestration_trace
         if isinstance(final_cfg.get("live_stage"), dict):

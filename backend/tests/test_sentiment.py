@@ -68,52 +68,61 @@ class TestAnalyzeSentiment:
 
 
 class TestGetMarketSentiment:
-    def test_returns_trend_data(self):
+    def test_returns_unavailable_when_no_live_data(self, monkeypatch):
         from app.services.sentiment_service import get_market_sentiment
+
+        monkeypatch.setattr("app.services.market_data.market_data_service.get_ohlcv_sync", lambda *a, **k: [])
+        monkeypatch.setattr("app.services.sentiment_service._fetch_fng_history", lambda days: [])
         result = get_market_sentiment("BTC/USDT", days=5)
         assert result["symbol"] == "BTC/USDT"
-        assert result["period_days"] == 5
+        assert result["state"] == "data_source_unavailable"
+        assert result["trend"] == []
+        assert result["average_score"] is None
+        assert result["simulated"] is False
+
+    def test_returns_trend_data_from_live_bars(self, monkeypatch):
+        from app.services.sentiment_service import get_market_sentiment
+
+        fake_bars = [
+            {"close": 100.0 + i * 2.0, "volume": 1000 + i * 10}
+            for i in range(10)
+        ]
+        monkeypatch.setattr("app.services.market_data.market_data_service.get_ohlcv_sync", lambda *a, **k: fake_bars)
+        monkeypatch.setattr("app.services.sentiment_service._fetch_fng_history", lambda days: [])
+        result = get_market_sentiment("BTC/USDT", days=5)
+        assert result["state"] == "healthy"
+        assert result["simulated"] is False
         assert len(result["trend"]) == 5
-        for item in result["trend"]:
-            assert "date" in item
-            assert "score" in item
-            assert "sentiment" in item
-            assert 0 <= item["score"] <= 1
-
-    def test_average_score_matches_trend(self):
-        from app.services.sentiment_service import get_market_sentiment
-        result = get_market_sentiment("ETH/USDT", days=3)
-        expected = round(sum(d["score"] for d in result["trend"]) / 3, 3)
+        expected = round(sum(d["score"] for d in result["trend"]) / 5, 3)
         assert result["average_score"] == expected
-
-    def test_overall_sentiment_label(self):
-        from app.services.sentiment_service import get_market_sentiment
-        result = get_market_sentiment("SOL/USDT", days=7)
-        avg = result["average_score"]
-        if avg > 0.6:
-            assert result["overall_sentiment"] == "positive"
-        elif avg < 0.4:
-            assert result["overall_sentiment"] == "negative"
-        else:
-            assert result["overall_sentiment"] == "neutral"
+        for item in result["trend"]:
+            assert 0 <= item["score"] <= 1
 
 
 class TestGetSentimentSummary:
-    def test_returns_four_symbols(self):
+    def test_returns_unavailable_when_offline(self, monkeypatch):
         from app.services.sentiment_service import get_sentiment_summary
-        result = get_sentiment_summary()
-        assert len(result["market_overview"]) == 4
-        for item in result["market_overview"]:
-            assert "symbol" in item
-            assert "score" in item
-            assert "sentiment" in item
 
-    def test_has_fear_greed(self):
-        from app.services.sentiment_service import get_sentiment_summary
+        monkeypatch.setattr("app.services.market_data.market_data_service.get_ohlcv_sync", lambda *a, **k: [])
+        monkeypatch.setattr("app.services.sentiment_service._fetch_fng_history", lambda days: [])
         result = get_sentiment_summary()
-        assert "fear_greed_index" in result
-        assert 0 <= result["fear_greed_index"] <= 100
-        assert result["fear_greed_label"] in ("恐惧", "中性", "贪婪")
+        assert result["state"] == "data_source_unavailable"
+        assert result["market_overview"] == []
+        assert result["fear_greed_index"] is None
+        assert result["simulated"] is False
+
+    def test_returns_four_symbols_and_fear_greed_from_live(self, monkeypatch):
+        from app.services.sentiment_service import get_sentiment_summary
+
+        fake_bars = [{"close": 100.0 + i, "volume": 500} for i in range(10)]
+        monkeypatch.setattr("app.services.market_data.market_data_service.get_ohlcv_sync", lambda *a, **k: fake_bars)
+        monkeypatch.setattr("app.services.sentiment_service._fetch_fng_history", lambda days: [{"value": "68"}])
+        result = get_sentiment_summary()
+        assert result["state"] == "healthy"
+        assert result["simulated"] is False
+        assert len(result["market_overview"]) == 4
+        assert result["fear_greed_index"] == 68
+        assert result["fear_greed_label"] == "贪婪"
 
 
 class TestSentimentRouter:
@@ -129,7 +138,8 @@ class TestSentimentRouter:
         data = resp.json()
         assert data["symbol"] == "BTCUSDT"
         assert data["period_days"] == 3
-        assert len(data["trend"]) == 3
+        assert data["simulated"] is False
+        assert data["state"] in ("healthy", "data_source_unavailable")
 
     def test_market_sentiment_invalid_days(self, client):
         resp = client.get("/sentiment/market/BTCUSDT?days=0")
@@ -145,7 +155,8 @@ class TestSentimentRouter:
         data = resp.json()
         assert "market_overview" in data
         assert "fear_greed_index" in data
-        assert data["data_source"]["simulated"] is True
+        assert data["simulated"] is False
+        assert data["data_source"]["simulated"] is False
 
     def test_create_and_list_records(self, client):
         resp = client.post("/sentiment/records", json={

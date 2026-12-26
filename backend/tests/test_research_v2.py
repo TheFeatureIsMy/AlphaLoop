@@ -269,7 +269,7 @@ class TestReportBuilder:
         assert len(output_hash) > 0
 
     @pytest.mark.asyncio
-    async def test_llm_failure_uses_public_klines(self, monkeypatch):
+    async def test_llm_failure_raises_without_fabricating_fake_report(self, monkeypatch):
         llm = AsyncMock()
         llm.chat = AsyncMock(side_effect=RuntimeError("No LLM provider available"))
         rows = [
@@ -278,22 +278,16 @@ class TestReportBuilder:
         ]
 
         async def fake_klines(symbol, timeframe):
-            assert symbol == "BTC/USDT"
-            assert timeframe == "1d"
             return rows
 
         monkeypatch.setattr("app.services.research.report_builder.fetch_public_klines", fake_klines)
-        report, llm_resp, input_hash, output_hash = await build_research_report(
-            llm, "BTC/USDT", "crypto", "1d", "2025-01-01", ["market"],
-        )
-        assert llm_resp is None
-        assert report.summary.startswith("Public Binance spot BTCUSDT")
-        assert "110.5" in report.summary
-        assert any("110.5" in fact for fact in report.facts)
-        assert not report.summary.startswith("Degraded report")
+        with pytest.raises(RuntimeError, match="No LLM provider available"):
+            await build_research_report(
+                llm, "BTC/USDT", "crypto", "1d", "2025-01-01", ["market"],
+            )
 
     @pytest.mark.asyncio
-    async def test_report_builder_degrades_only_when_market_also_fails(self, monkeypatch):
+    async def test_report_builder_raises_when_llm_and_market_both_fail(self, monkeypatch):
         llm = AsyncMock()
         llm.chat = AsyncMock(side_effect=RuntimeError("No LLM provider available"))
 
@@ -301,12 +295,10 @@ class TestReportBuilder:
             raise RuntimeError("klines down")
 
         monkeypatch.setattr("app.services.research.report_builder.fetch_public_klines", fake_klines)
-        report, llm_resp, input_hash, output_hash = await build_research_report(
-            llm, "BTC/USDT", "crypto", "1d", "2025-01-01", ["market"],
-        )
-        assert report.summary.startswith("Degraded report")
-        assert llm_resp is None
-        assert report.confidence == 0.0
+        with pytest.raises(RuntimeError, match="No LLM provider available"):
+            await build_research_report(
+                llm, "BTC/USDT", "crypto", "1d", "2025-01-01", ["market"],
+            )
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -367,6 +359,14 @@ class TestStrategyDrafter:
         assert _contains_python("def foo(): pass") is True
         assert _contains_python("exec('bad')") is True
         assert _contains_python('{"indicator": "rsi", "value": 30}') is False
+
+    @pytest.mark.asyncio
+    async def test_strategy_drafter_fails_loudly_on_llm_error(self):
+        llm = AsyncMock()
+        llm.chat = AsyncMock(side_effect=RuntimeError("PackyAPI 403 insufficient quota"))
+        candidate = _make_candidate_data()
+        with pytest.raises(RuntimeError, match="insufficient quota"):
+            await generate_strategy_draft(llm, candidate, candidate.report_id)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -632,11 +632,13 @@ class TestResearchV2API:
             run_id = resp.json()["id"]
 
             resp = client.post(f"/api/ai-research/v2/runs/{run_id}/execute")
-            assert resp.status_code == 200, resp.text
-            data = resp.json()
-            assert "110.5" in data["summary"]
-            assert data["facts"]
-            assert "Degraded report" not in data["summary"]
+            assert resp.status_code == 502, resp.text
+            detail = resp.json()["detail"]
+            assert detail["code"] == "llm_execution_failed"
+            assert "No LLM provider available" in detail["message"]
+            # Must NOT fabricate a fake ResearchReport row on LLM failure
+            rpt_resp = client.get(f"/api/ai-research/v2/runs/{run_id}/report")
+            assert rpt_resp.status_code == 404
 
     def test_research_failure_without_market_is_not_success(self, client, monkeypatch):
         async def fake_klines(symbol, timeframe):
@@ -654,8 +656,8 @@ class TestResearchV2API:
             run_id = resp.json()["id"]
 
             resp = client.post(f"/api/ai-research/v2/runs/{run_id}/execute")
-            assert resp.status_code == 503
-            assert "Degraded report" in resp.json()["detail"]
+            assert resp.status_code == 502
+            assert "No LLM provider available" in resp.json()["detail"]["message"]
 
 
 # ══════════════════════════════════════════════════════════════════════

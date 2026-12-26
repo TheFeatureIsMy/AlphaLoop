@@ -48,15 +48,31 @@ def _label_for(score: float) -> str:
 
 
 def get_market_sentiment(symbol: str = "BTC/USDT", days: int = 7) -> dict[str, Any]:
-    """Compute symbol sentiment trend from real OHLCV momentum + Fear & Greed (deterministic fallback if offline)."""
+    """Compute symbol sentiment trend strictly from real OHLCV momentum + Fear & Greed (never fabricates fake scores)."""
     from app.services.market_data import market_data_service
 
     now = datetime.now(timezone.utc)
     bars = market_data_service.get_ohlcv_sync(symbol, timeframe="1d", limit=max(days + 2, 10))
     fng_rows = _fetch_fng_history(days)
 
-    trend_data: list[dict[str, Any]] = []
     is_live = bool(bars or fng_rows)
+    if not is_live:
+        return {
+            "symbol": symbol,
+            "period_days": days,
+            "average_score": None,
+            "overall_sentiment": "unavailable",
+            "trend": [],
+            "state": "data_source_unavailable",
+            "simulated": False,
+            "sources": {
+                "news": 0,
+                "social": 0,
+                "analyst": 0,
+            },
+        }
+
+    trend_data: list[dict[str, Any]] = []
 
     for i in range(days):
         date_str = (now - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
@@ -87,7 +103,8 @@ def get_market_sentiment(symbol: str = "BTC/USDT", days: int = 7) -> dict[str, A
         "average_score": round(avg_score, 3),
         "overall_sentiment": _label_for(avg_score),
         "trend": trend_data,
-        "simulated": not is_live,
+        "state": "healthy",
+        "simulated": False,
         "sources": {
             "news": len(fng_rows),
             "social": len(bars),
@@ -97,18 +114,17 @@ def get_market_sentiment(symbol: str = "BTC/USDT", days: int = 7) -> dict[str, A
 
 
 def get_sentiment_summary() -> dict[str, Any]:
-    """Get overall market sentiment summary across major pairs using real data when reachable."""
+    """Get overall market sentiment summary strictly from live data; returns honest empty state when offline."""
     symbols = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT"]
     sentiments: list[dict[str, Any]] = []
     fng_rows = _fetch_fng_history(1)
-    fng_val = int(fng_rows[-1].get("value") or 50) if fng_rows else 50
-    any_live = bool(fng_rows)
+    fng_val: int | None = int(fng_rows[-1].get("value") or 50) if fng_rows else None
 
     for sym in symbols:
         data = get_market_sentiment(sym, 3)
-        if not data.get("simulated"):
-            any_live = True
         t = data["trend"]
+        if not t or data["average_score"] is None:
+            continue
         chg = round(t[-1]["score"] - t[0]["score"], 3) if len(t) >= 2 else 0.0
         sentiments.append({
             "symbol": sym,
@@ -117,15 +133,26 @@ def get_sentiment_summary() -> dict[str, Any]:
             "change_24h": chg,
         })
 
-    if not fng_rows and sentiments:
+    if fng_val is None and sentiments:
         avg_s = sum(s["score"] for s in sentiments) / len(sentiments)
         fng_val = max(0, min(100, round(avg_s * 100)))
 
-    fng_label = "贪婪" if fng_val > 60 else ("恐惧" if fng_val < 40 else "中性")
+    if fng_val is None and not sentiments:
+        return {
+            "state": "data_source_unavailable",
+            "market_overview": [],
+            "fear_greed_index": None,
+            "fear_greed_label": None,
+            "simulated": False,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    fng_label = "贪婪" if (fng_val or 50) > 60 else ("恐惧" if (fng_val or 50) < 40 else "中性")
     return {
+        "state": "healthy",
         "market_overview": sentiments,
         "fear_greed_index": fng_val,
         "fear_greed_label": fng_label,
-        "simulated": not any_live,
+        "simulated": False,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }

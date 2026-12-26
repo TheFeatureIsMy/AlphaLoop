@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.research.report_builder import _gtimg_code, _is_equity, report_from_klines
+from app.services.research.report_builder import _gtimg_code, _is_equity
 from app.services.research.symbol_resolver import resolve_symbol_and_market, resolve_symbol_sync
 
 
@@ -43,16 +43,6 @@ def test_equity_detection_and_gtimg_mapping():
     assert _gtimg_code("600519.SH") == "sh600519"
     assert _gtimg_code("00700.HK") == "hk00700"
     assert _gtimg_code("NVDA") == "usNVDA"
-
-
-def test_report_from_klines_uses_equity_label_for_a_share():
-    rows = [
-        ["2026-12-03", "210.0", "215.0", "209.0", "211.65", "378264"],
-        ["2026-12-04", "211.0", "211.7", "204.5", "205.02", "450000"],
-    ]
-    report = report_from_klines("300750.SZ", "a_share", "1d", rows)
-    assert report.summary.startswith("Public market 300750.SZ (a_share)")
-    assert "Tencent Finance" in report.evidence[0]
 
 
 @pytest.mark.asyncio

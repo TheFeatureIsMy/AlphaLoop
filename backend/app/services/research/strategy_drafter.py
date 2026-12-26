@@ -299,16 +299,24 @@ async def generate_strategy_draft(
             max_tokens=8192,
             provider_name=llm_provider,
         )
-        output_hash = _sha256(llm_response.content)
-        content = _extract_json_text(llm_response.content)
+    except Exception as exc:
+        raise RuntimeError(f"AI 策略草案生成失败（上游大模型调用异常）：{type(exc).__name__}: {exc}") from exc
 
-        if _contains_python(content):
-            rule_dsl = _build_fallback_dsl(target_symbol, direction_str)
-        else:
-            parsed = json.loads(content)
-            rule_dsl = normalize_ai_dsl(parsed, target_symbol, "1d")
-    except Exception:
-        rule_dsl = _build_fallback_dsl(target_symbol, direction_str)
+    output_hash = _sha256(llm_response.content)
+    content = _extract_json_text(llm_response.content)
+
+    if _contains_python(content):
+        raise RuntimeError("AI 返回包含禁止的 Python 代码片段，已安全拦截且拒绝兜底生成假策略")
+
+    try:
+        parsed = json.loads(content)
+    except Exception as exc:
+        raise RuntimeError(f"AI 策略草案返回非合法 JSON：{exc}") from exc
+
+    if not isinstance(parsed, dict):
+        raise RuntimeError("AI 策略草案返回非 JSON 对象")
+
+    rule_dsl = normalize_ai_dsl(parsed, target_symbol, "1d")
 
     validator = DSLValidator()
     validation = validator.validate(rule_dsl)

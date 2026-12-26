@@ -278,22 +278,26 @@ async def execute_research_run_v2(
     config = run.runtime_config or {}
     svc = ResearchService(db, _get_llm_service(tenant_raw))
 
-    report = await svc.execute_research(
-        run=run,
-        symbol=run.symbol,
-        market=run.asset_type,
-        timeframe=config.get("timeframe", "1d"),
-        analysis_date=str(run.analysis_date),
-        selected_analysts=config.get("selected_analysts", ["market", "social", "news", "fundamentals"]),
-        user_prompt=config.get("user_prompt"),
-        llm_provider=config.get("llm_provider"),
-        max_debate_rounds=int(config.get("max_debate_rounds") or 1),
-        max_risk_rounds=int(config.get("max_risk_rounds") or 1),
-    )
+    try:
+        report = await svc.execute_research(
+            run=run,
+            symbol=run.symbol,
+            market=run.asset_type,
+            timeframe=config.get("timeframe", "1d"),
+            analysis_date=str(run.analysis_date),
+            selected_analysts=config.get("selected_analysts", ["market", "social", "news", "fundamentals"]),
+            user_prompt=config.get("user_prompt"),
+            llm_provider=config.get("llm_provider"),
+            max_debate_rounds=int(config.get("max_debate_rounds") or 1),
+            max_risk_rounds=int(config.get("max_risk_rounds") or 1),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "llm_execution_failed", "message": str(exc)},
+        )
     db.refresh(report)
     db.refresh(run)
-    if run.status == "degraded" or str(report.summary or "").startswith("Degraded report"):
-        raise HTTPException(status_code=503, detail=report.summary or "research produced no market facts")
     if not report.facts:
         raise HTTPException(status_code=503, detail="research report has no facts")
     return report
@@ -362,7 +366,13 @@ async def generate_draft_from_candidate(
 
     svc = ResearchService(db, _get_llm_service(tenant_raw))
     name_hint = body.name_hint if body else None
-    draft = await svc.generate_draft(candidate, report, name_hint)
+    try:
+        draft = await svc.generate_draft(candidate, report, name_hint)
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "llm_execution_failed", "message": str(exc)},
+        )
     db.refresh(draft)
     return draft
 

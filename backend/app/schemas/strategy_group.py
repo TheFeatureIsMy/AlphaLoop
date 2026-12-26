@@ -242,7 +242,7 @@ class StrategyGroupDispatchResponse(BaseModel):
 class EquityCompareRequest(BaseModel):
     bars: int = Field(default=260, ge=60, le=1500)
     fee_per_side: float = Field(default=0.0015, ge=0.0, le=0.02)
-    allow_offline_benchmark: bool = True
+    allow_offline_benchmark: bool = False
     seed: int = 42
     persist: bool = False
 

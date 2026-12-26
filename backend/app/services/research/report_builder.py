@@ -1,6 +1,6 @@
 """Build ResearchReport from LLM output.
 
-Handles JSON parsing, validation, and degraded fallback.
+Handles JSON parsing and validation. Never fabricates degraded/mock verdicts.
 """
 from __future__ import annotations
 
@@ -35,28 +35,6 @@ VALID_RISK_LEVELS = {"low", "medium", "high", "extreme"}
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:32]
-
-
-def _build_degraded_report(symbol: str, market: str, timeframe: str, error: str) -> ResearchReportData:
-    return ResearchReportData(
-        symbol=symbol,
-        market=market,
-        timeframe=timeframe,
-        rating="Hold",
-        direction="hold",
-        confidence=0.0,
-        uncertainty=1.0,
-        risk_level="high",
-        agent_opinions={},
-        summary=f"Degraded report: {error}",
-        facts=[],
-        model_interpretation="",
-        trading_implication="",
-        risk_warning="Report generation failed; do not use for trading decisions.",
-        strategy_impact="No impact assessment available due to degraded mode.",
-        evidence=[],
-        created_at=datetime.now(timezone.utc),
-    )
 
 
 def _extract_json_text(raw: str) -> str:
@@ -226,56 +204,6 @@ async def fetch_public_klines(symbol: str, timeframe: str) -> list:
             for b in bars
         ]
     raise RuntimeError("public klines returned no window")
-
-
-def report_from_klines(
-    symbol: str,
-    market: str,
-    timeframe: str,
-    rows: list,
-) -> ResearchReportData:
-    """A report whose facts are the exchange candles, not an LLM stub."""
-    first_close = float(rows[0][4])
-    last = rows[-1]
-    last_close = float(last[4])
-    change_pct = ((last_close - first_close) / first_close * 100.0) if first_close else 0.0
-    is_equity = _is_equity(symbol) or market != "crypto"
-    pair = symbol.upper() if is_equity else _spot_symbol(symbol)
-    facts = [
-        f"{pair} {timeframe} last close {last_close}",
-        f"{pair} window first close {first_close}",
-        f"{pair} change_pct {change_pct:.4f} over {len(rows)} bars",
-        f"{pair} last high {last[2]} low {last[3]} volume {last[5]}",
-    ]
-    summary = (
-        f"Public market {pair} ({market}) {timeframe} last close {last_close}, change {change_pct:.2f}% over {len(rows)} bars."
-        if is_equity
-        else f"Public Binance spot {pair} {timeframe} last close {last_close}, change {change_pct:.2f}% over {len(rows)} bars."
-    )
-    ev_source = (
-        f"Tencent Finance daily klines {pair} {len(rows)} bars"
-        if is_equity
-        else f"{LIVE_REST_BASE}/v3/klines {pair} {timeframe} {len(rows)} bars"
-    )
-    return ResearchReportData(
-        symbol=symbol,
-        market=market,
-        timeframe=timeframe,
-        rating="Hold",
-        direction="hold",
-        confidence=0.35,
-        uncertainty=0.8,
-        risk_level="medium",
-        agent_opinions={},
-        summary=summary,
-        facts=facts,
-        model_interpretation="Facts are the public kline print. No model wrote this report.",
-        trading_implication="No trade. Price history only.",
-        risk_warning="Public candles are not a recommendation.",
-        strategy_impact="No strategy change.",
-        evidence=[ev_source],
-        created_at=datetime.now(timezone.utc),
-    )
 
 
 def _compute_kline_metrics(symbol: str, timeframe: str, rows: list) -> dict[str, Any]:
@@ -582,19 +510,7 @@ async def build_research_report(
         )
     except Exception as exc:
         logger.warning("LLM research call failed (%s): %s", type(exc).__name__, exc)
-        if is_macro or is_sector:
-            report = _build_degraded_report(symbol, market, timeframe, f"LLM call failed: {exc}")
-            return report, None, input_hash, ""
-        try:
-            rows = prefetched_rows if prefetched_rows is not None else await fetch_public_klines(symbol, timeframe)
-            report = report_from_klines(symbol, market, timeframe, rows)
-            err_detail = str(exc).strip() or type(exc).__name__
-            report.model_interpretation = (
-                f"Public kline snapshot only (LLM fallback: {type(exc).__name__}: {err_detail[:180]})."
-            )
-        except Exception as market_exc:
-            report = _build_degraded_report(symbol, market, timeframe, f"{exc}; market: {market_exc}")
-        return report, None, input_hash, ""
+        raise RuntimeError(f"上游大模型调用失败（{type(exc).__name__}）：{str(exc)[:300]}") from exc
 
     output_hash = _sha256(llm_response.content)
 
@@ -608,6 +524,6 @@ async def build_research_report(
             len(llm_response.content or ""),
             (llm_response.content or "")[:300],
         )
-        report = _build_degraded_report(symbol, market, timeframe, f"JSON parse error: {exc}")
+        raise RuntimeError(f"大模型返回内容无法解析为结构化研报（{type(exc).__name__}）：{str(exc)[:200]}") from exc
 
     return report, llm_response, input_hash, output_hash

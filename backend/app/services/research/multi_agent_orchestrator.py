@@ -25,13 +25,19 @@ from app.schemas.research_v2 import ResearchReportData
 from app.services.llm_service import LLMResponse, LLMService
 from app.services.research import report_builder
 from app.services.research.report_builder import (
-    _build_degraded_report,
     _compute_kline_metrics,
     _fetch_macro_anchor_summary,
     _fetch_sector_anchor_summary,
     _parse_report_json,
-    report_from_klines,
 )
+
+
+class ResearchLLMError(RuntimeError):
+    """Raised when the upstream LLM fails — never fabricate fake verdicts."""
+
+    def __init__(self, message: str, *, trace: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.trace = trace or {}
 from app.services.research.spec_loader import (
     AgentSpec,
     load_agent_specs,
@@ -485,24 +491,20 @@ async def run_multi_agent_research(
                 evidence=ledger.to_citation_strings()[:12],
             )
     except Exception as exc:
-        cio_error = f"{type(exc).__name__}: {str(exc)[:260]}"
+        cio_error = f"{type(exc).__name__}: {str(exc)[:300]}"
         logger.warning("CIO judge synthesis failed (%s): %s", type(exc).__name__, exc)
-        output_hash = ""
-        if is_macro or is_sector:
-            report = _build_degraded_report(symbol, market, timeframe, f"LLM call failed: {exc}")
-        else:
-            try:
-                rows = (
-                    prefetched_rows
-                    if prefetched_rows is not None
-                    else await report_builder.fetch_public_klines(symbol, timeframe)
-                )
-                report = report_from_klines(symbol, market, timeframe, rows)
-                report.model_interpretation = (
-                    f"Public kline & tool snapshot fallback (LLM error: {cio_error})."
-                )
-            except Exception as market_exc:
-                report = _build_degraded_report(symbol, market, timeframe, f"{exc}; market: {market_exc}")
+        failed_trace = {
+            "engine": "tradingagents_v3_native",
+            "skills_applied": [s.name for s in skills],
+            "specialists": [sp.name for sp in active_specialists],
+            "tool_calls": ledger.to_trace_list(),
+            "specialist_briefs": specialist_briefs,
+            "debate_transcript": debate_transcript,
+            "llm_error": cio_error,
+            "total_tokens": total_tokens,
+            "total_latency_ms": int((time.monotonic() - run_start) * 1000),
+        }
+        raise ResearchLLMError(f"上游大模型推理失败：{cio_error}", trace=failed_trace) from exc
 
     # Guarantee ledger citations are always preserved in report.evidence
     ledger_cites = ledger.to_citation_strings()

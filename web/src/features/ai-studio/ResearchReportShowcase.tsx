@@ -416,9 +416,32 @@ export function ResearchReportShowcase({
                   <span>加载研报详情…</span>
                 </div>
               </div>
-            ) : !report ? (
-              <div className="rounded-2xl border border-border bg-card p-6 text-[13px] text-text-2 shadow-card">
-                {focusedRun?.error_message || focusedRun?.final_decision || "该研究暂无结构化 v2 研报内容，点击上方「追问 / 重跑」可重新生成。"}
+            ) : focusedRun?.status === "failed" || !report ? (
+              <div className="space-y-3 rounded-2xl border border-bear/35 bg-bear/8 p-6 shadow-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 font-display text-[15px] font-bold text-text">
+                    <ShieldAlert className="size-4 text-bear" />
+                    {focusedRun?.status === "failed"
+                      ? "推演失败 · 上游大模型调用异常（已拒绝输出任何假结论）"
+                      : "该研究暂无结构化研报内容"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      to="/settings?tab=connections&group=model"
+                      className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-popover px-3 py-1.5 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent-soft"
+                    >
+                      检查模型与分组配置 <ArrowRight className="size-3" />
+                    </Link>
+                  </div>
+                </div>
+                <p className="text-[13px] leading-relaxed text-text-2">
+                  系统已彻底关闭降级假报告兜底，避免在接口报错时混淆真实 AI 研判。请检查模型名称与令牌分组是否匹配、余额是否充足或线路是否可达，修复后点击上方「追问 / 重跑」。
+                </p>
+                {(focusedRun?.error_message || (typeof orchTrace?.llm_error === "string" && orchTrace.llm_error)) && (
+                  <div className="rounded-xl border border-bear/30 bg-popover px-3.5 py-2.5 font-mono text-[12px] break-all text-bear">
+                    真实报错回执：{focusedRun?.error_message || String(orchTrace?.llm_error)}
+                  </div>
+                )}
               </div>
             ) : (
               <>
