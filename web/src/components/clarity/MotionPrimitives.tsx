@@ -332,7 +332,7 @@ export function InlineParamChip({
                 exit={{ opacity: 0, y: 4, scale: 0.98 }}
                 transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                 style={{ left: pos.left, top: pos.top }}
-                className="fixed z-[90] w-56 rounded-2xl border border-border bg-card p-3 shadow-elevated"
+                className="fixed z-[90] w-56 rounded-2xl border border-border-hover bg-popover p-3 shadow-modal"
               >
                 <div className="text-[11.5px] font-semibold text-text-2">{label}</div>
                 <div className="mt-2 flex items-center justify-between gap-1 rounded-xl border border-border bg-surface p-1">

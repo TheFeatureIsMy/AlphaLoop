@@ -339,7 +339,7 @@ export default function AIResearchRoomPage() {
  externalDraft={externalDraft}
   background="var(--surface)"
   color="var(--text)"
-  menuBackground="var(--card)"
+  menuBackground="var(--popover)"
   sparkColor="var(--accent)"
  placeholder={`输入研究行业、全市场宏观或具体标的，如：「分析美股AI半导体板块轮动」「评估A股新能源行业」「@BTC/USDT 突破结构」（支持 @ 选行业/标的）`}
  sources={[

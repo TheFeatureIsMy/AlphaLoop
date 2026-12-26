@@ -250,7 +250,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onDictate,
   background = '#27272a',
   color = '#f5f5f5',
-  menuBackground = '#323236',
+  menuBackground = 'var(--popover)',
   sparkColor = '#b39dff',
   sparkBoost = 1,
   width = 400,
@@ -647,7 +647,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         {
           '--pb-bg': resolveThemeColor(background, 'var(--surface)'),
           '--pb-ink': resolveThemeColor(color, 'var(--text)'),
-          '--pb-menu': resolveThemeColor(menuBackground, 'var(--card)'),
+          '--pb-menu': resolveThemeColor(menuBackground, 'var(--popover)'),
           '--pb-w': width === 'full' ? '100%' : `${width}px`,
           '--pb-radius': `${radius}px`,
           '--pb-spark': sparkColor,
@@ -660,7 +660,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       <style>{STYLE}</style>
       {open ? (
         <div
-          className={`absolute inset-x-0 z-40 rounded-xl border border-border p-1 shadow-modal [animation:prompt-bar-pop_180ms_cubic-bezier(0.23,1,0.32,1)_both] [background:var(--pb-menu)] max-w-[calc(100vw-2.5rem)] data-[kind=model]:right-auto data-[kind=model]:w-[220px] data-[kind=effort]:right-auto data-[kind=effort]:w-[310px] data-[kind=effort]:px-3.5 data-[kind=effort]:pt-3 data-[kind=effort]:pb-3.5 motion-reduce:[animation:none] ${
+          className={`absolute inset-x-0 z-50 rounded-xl border border-border-hover p-1 shadow-modal [animation:prompt-bar-pop_180ms_cubic-bezier(0.23,1,0.32,1)_both] [background:var(--pb-menu)] max-w-[calc(100vw-2.5rem)] data-[kind=model]:right-auto data-[kind=model]:w-[220px] data-[kind=effort]:right-auto data-[kind=effort]:w-[310px] data-[kind=effort]:px-3.5 data-[kind=effort]:pt-3 data-[kind=effort]:pb-3.5 motion-reduce:[animation:none] ${
             placement === 'bottom'
               ? 'top-[calc(100%+8px)] origin-top data-[kind=model]:origin-top-left data-[kind=effort]:origin-top-left'
               : 'bottom-[calc(100%+8px)] origin-bottom data-[kind=model]:origin-bottom-left data-[kind=effort]:origin-bottom-left'
@@ -788,7 +788,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 className="mt-2.5 rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed transition-colors duration-300"
                 style={{
                   borderColor: `color-mix(in srgb, ${tierTheme.color} 28%, var(--border))`,
-                  backgroundColor: `color-mix(in srgb, ${tierTheme.color} 8%, var(--surface))`,
+                  backgroundColor: `color-mix(in srgb, ${tierTheme.color} 10%, var(--popover))`,
                   color: 'var(--text-2)',
                 }}
               >

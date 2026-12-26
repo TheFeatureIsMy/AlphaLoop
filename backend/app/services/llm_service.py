@@ -49,8 +49,14 @@ class LLMService:
         self._tenant_id = tenant_id
 
     async def list_available(self) -> list[dict[str, Any]]:
+        from sqlalchemy import text
         from app.database import SessionLocal
         with SessionLocal() as db:
+            if self._tenant_id is not None and db.get_bind().dialect.name == "postgresql":
+                db.execute(
+                    text("SELECT set_config('app.tenant_id', :tid, true)"),
+                    {"tid": str(self._tenant_id)},
+                )
             rows = self._config_service.list(
                 db, category=ProviderCategory.LLM.value, tenant_id=self._tenant_id,
             )
@@ -132,9 +138,15 @@ class LLMService:
     ) -> LLMResponse:
         """Send chat messages to the selected LLM provider with optional tools and automatic failover."""
         import inspect
+        from sqlalchemy import text
         from app.database import SessionLocal
 
         with SessionLocal() as db:
+            if self._tenant_id is not None and db.get_bind().dialect.name == "postgresql":
+                db.execute(
+                    text("SELECT set_config('app.tenant_id', :tid, true)"),
+                    {"tid": str(self._tenant_id)},
+                )
             candidates = self.select_candidates(
                 db, instance_name=instance_name, provider_name=provider_name, role=role,
             )

@@ -426,6 +426,7 @@ async def run_multi_agent_research(
     input_hash = _sha256(cio_user)
 
     final_llm_resp: LLMResponse | None = None
+    cio_error: str | None = None
     try:
         final_llm_resp = await llm_service.chat(
             [
@@ -441,8 +442,50 @@ async def run_multi_agent_research(
         final_llm_resp.tokens_used = total_tokens
         final_llm_resp.latency_ms = int((time.monotonic() - run_start) * 1000)
         output_hash = _sha256(final_llm_resp.content)
-        report = _parse_report_json(final_llm_resp.content, symbol, market, timeframe)
+        try:
+            report = _parse_report_json(final_llm_resp.content, symbol, market, timeframe)
+        except Exception as parse_exc:
+            # Salvage rich LLM prose + Bull/Bear transcript instead of throwing it away on a JSON format hiccup
+            logger.warning("CIO judge JSON parse fallback (%s): salvaging prose", parse_exc)
+            prose = (final_llm_resp.content or "").strip()
+            from app.schemas.research_v2 import AgentOpinion, ResearchDirection, RiskLevel
+
+            salvaged_opinions: dict[str, AgentOpinion] = {}
+            if prior_bull:
+                salvaged_opinions["bull"] = AgentOpinion(
+                    role="bull", stance="bullish", reasoning=prior_bull[:800], confidence=0.6
+                )
+            if prior_bear:
+                salvaged_opinions["bear"] = AgentOpinion(
+                    role="bear", stance="bearish", reasoning=prior_bear[:800], confidence=0.6
+                )
+            for sp_key, sp_info in specialist_briefs.items():
+                salvaged_opinions[sp_key] = AgentOpinion(
+                    role=sp_key,
+                    stance="neutral",
+                    reasoning=str(sp_info.get("content") or "")[:600],
+                    confidence=0.55,
+                )
+            report = ResearchReportData(
+                symbol=symbol,
+                market=market,
+                timeframe=timeframe,
+                rating="Hold",
+                direction=ResearchDirection.HOLD,
+                confidence=0.55,
+                uncertainty=0.45,
+                risk_level=RiskLevel.MEDIUM,
+                agent_opinions=salvaged_opinions,
+                summary=prose[:1200] if prose else "已完成多智体研判（非标准 JSON 自由文本已保留）。",
+                facts=ledger.to_citation_strings()[:8] or [f"{symbol} 多智体研判已完成"],
+                model_interpretation=f"模型返回了非严格 JSON 格式文本，已保留完整推演结论（{final_llm_resp.provider}/{final_llm_resp.model}）。",
+                trading_implication="请结合上方多空对抗实录与证据账本综合评估入场与止损纪律。",
+                risk_warning=prior_bear[:400] if prior_bear else "严格控制单笔仓位与回撤止损。",
+                strategy_impact="可基于本次辩论结论在策略工坊进行回测验证。",
+                evidence=ledger.to_citation_strings()[:12],
+            )
     except Exception as exc:
+        cio_error = f"{type(exc).__name__}: {str(exc)[:260]}"
         logger.warning("CIO judge synthesis failed (%s): %s", type(exc).__name__, exc)
         output_hash = ""
         if is_macro or is_sector:
@@ -456,7 +499,7 @@ async def run_multi_agent_research(
                 )
                 report = report_from_klines(symbol, market, timeframe, rows)
                 report.model_interpretation = (
-                    f"Public kline & tool snapshot fallback (LLM error: {type(exc).__name__}: {str(exc)[:140]})."
+                    f"Public kline & tool snapshot fallback (LLM error: {cio_error})."
                 )
             except Exception as market_exc:
                 report = _build_degraded_report(symbol, market, timeframe, f"{exc}; market: {market_exc}")
@@ -477,6 +520,7 @@ async def run_multi_agent_research(
         "tool_calls": ledger.to_trace_list(),
         "specialist_briefs": specialist_briefs,
         "debate_transcript": debate_transcript,
+        "llm_error": cio_error,
         "total_tokens": total_tokens,
         "total_latency_ms": int((time.monotonic() - run_start) * 1000),
     }

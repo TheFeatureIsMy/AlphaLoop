@@ -146,7 +146,7 @@ function SignalFlowEdge({
  style={{
  transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
             }}
- className="pointer-events-none absolute rounded-full border border-border bg-card/95 px-2 py-0.5 font-mono text-[11px] font-medium text-text shadow-card"
+ className="pointer-events-none absolute rounded-full border border-border-hover bg-popover px-2 py-0.5 font-mono text-[11px] font-medium text-text shadow-card"
           >
             {data.signalLabel}
           </div>

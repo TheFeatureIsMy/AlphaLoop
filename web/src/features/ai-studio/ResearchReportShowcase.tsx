@@ -184,6 +184,7 @@ export function ResearchReportShowcase({
     if (!raw || typeof raw !== "object") return null;
     return raw as {
       engine?: string;
+      llm_error?: string | null;
       skills_applied?: string[];
       tool_calls?: Array<{
         evidence_id: string;
@@ -468,27 +469,38 @@ export function ResearchReportShowcase({
 
                     {(() => {
  const rawSummary = report.summary || "";
+ const rawInterp = report.model_interpretation || "";
+ const traceLlmErr = typeof orchTrace?.llm_error === "string" ? orchTrace.llm_error : "";
  const isDegraded =
  focusedRun?.status === "degraded" ||
-                        /degraded report|llm call failed|api key/i.test(rawSummary);
+                        Boolean(traceLlmErr) ||
+                        /degraded report|llm call failed|api key/i.test(rawSummary) ||
+                        /public kline.*fallback|llm error:/i.test(rawInterp) ||
+                        report.trading_implication === "No trade. Price history only.";
  if (isDegraded) {
+ const errDetail = traceLlmErr || rawInterp || rawSummary;
  return (
-                          <div className="space-y-3 rounded-xl border border-warn/35 bg-warn/10 p-4">
+                          <div className="space-y-3 rounded-xl border border-warn/40 bg-warn/10 p-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="inline-flex items-center gap-1.5 font-display text-[14.5px] font-bold text-text">
                                 <ShieldAlert className="size-4 text-warn" />
-                                模型深度推演待联机 · 已保留本地量化结构快照
+                                上游大模型调用失败 · 已自动降级为公开 K 线快照
                               </span>
                               <Link
- to="/settings?tab=connections"
- className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-card px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent-soft"
+ to="/settings?tab=connections&group=model"
+ className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-popover px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent-soft"
                               >
-                                配置大模型密钥 <ArrowRight className="size-3" />
+                                检查模型与分组配置 <ArrowRight className="size-3" />
                               </Link>
                             </div>
                             <p className="max-w-[68ch] text-[13px] leading-relaxed text-text-2">
-                              当前环境未配置可用的上游 LLM 推理密钥（或网络无法访问模型网关），系统已自动降级为保守中立裁决并锁定行情/行业基础锚点；配置模型后点击上方「追问 / 重跑」即可生成完整多空交叉辩论报告。
+                              本次推演未成功收到上游大模型返回，因此速度极快且仅输出了基础 K 线涨跌摘要。请核对所选模型的名称与令牌分组是否匹配、余额是否充足，或切换 PackyAPI 线路（如 <code className="font-mono text-text">api-slb.packyapi.com/v1</code>）后点击「追问 / 重跑」。
                             </p>
+                            {errDetail && (
+                              <div className="rounded-lg border border-warn/30 bg-popover px-3 py-2 font-mono text-[11.5px] break-all text-warn">
+                                上游报错回执：{errDetail}
+                              </div>
+                            )}
                           </div>
                         );
                       }

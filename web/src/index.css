@@ -26,6 +26,7 @@
   --surface: #17171c;
   --surface-2: #1f1f26;
   --surface-elevated: #1b1b21;
+  --popover: #16161c;
   --surface-hover: #1e1e25;
   --surface-active: #22260f;
 
@@ -93,6 +94,7 @@
   --surface: rgba(255, 255, 255, 0.035);
   --surface-2: rgba(255, 255, 255, 0.065);
   --surface-elevated: #111111;
+  --popover: #111318;
   --surface-hover: rgba(255, 255, 255, 0.065);
   --surface-active: rgba(0, 255, 157, 0.08);
 
@@ -171,6 +173,7 @@
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-surface-elevated: var(--surface-elevated);
+  --color-popover: var(--popover);
   --color-surface-hover: var(--surface-hover);
   --color-surface-active: var(--surface-active);
   --color-text: var(--text);

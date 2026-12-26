@@ -551,7 +551,7 @@ export function StrategyCatalogView({
                         {openRowMenuId === r.strategy.id && (
                           <div
                             role="menu"
-                            className="absolute right-0 top-full z-40 mt-1 w-36 overflow-hidden rounded-xl border border-border bg-card p-1 text-left shadow-elevated"
+                            className="absolute right-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-xl border border-border-hover bg-popover p-1 text-left shadow-modal"
                           >
                             <button
                               type="button"

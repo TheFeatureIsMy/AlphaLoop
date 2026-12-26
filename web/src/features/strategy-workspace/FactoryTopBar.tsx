@@ -346,7 +346,7 @@ export function FactoryTopBar({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 4, scale: 0.98 }}
                 transition={{ duration: 0.14 }}
-                className="absolute left-0 top-full z-50 mt-2 w-[420px] max-w-[92vw] overflow-hidden rounded-2xl border border-border bg-card shadow-elevated"
+                className="absolute left-0 top-full z-50 mt-2 w-[420px] max-w-[92vw] overflow-hidden rounded-2xl border border-border-hover bg-popover shadow-modal"
               >
                 <div className="space-y-2 border-b border-border p-2.5">
                   <div className="relative">
@@ -563,7 +563,7 @@ export function FactoryTopBar({
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 4, scale: 0.98 }}
                   transition={{ duration: 0.12 }}
-                  className="absolute right-0 top-full z-50 mt-1.5 w-44 overflow-hidden rounded-xl border border-border bg-card p-1 shadow-elevated"
+                  className="absolute right-0 top-full z-50 mt-1.5 w-44 overflow-hidden rounded-xl border border-border-hover bg-popover p-1 shadow-modal"
                 >
                   <button
                     type="button"

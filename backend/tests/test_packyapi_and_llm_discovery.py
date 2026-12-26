@@ -341,3 +341,51 @@ class TestPackyAPILoginAndDiscovery:
         assert len(msgs[-1]["content"]) == 2
         assert msgs[-1]["content"][0]["tool_use_id"] == "t1"
         assert msgs[-1]["content"][1]["tool_use_id"] == "t2"
+
+    @pytest.mark.asyncio
+    async def test_openai_compat_adapts_reasoning_models_and_retries_400(self):
+        from app.services.providers.categories.llm._openai_compat import openai_compatible_chat
+
+        sent_payloads: list[dict] = []
+        sent_headers: list[dict] = []
+
+        class _ChatSession:
+            def post(self, url, headers=None, json=None):
+                sent_payloads.append(dict(json or {}))
+                sent_headers.append(dict(headers or {}))
+                if len(sent_payloads) == 1:
+                    return _FakeResp(
+                        400,
+                        '{"error":{"message":"Unsupported parameter: temperature is not supported"}}',
+                    )
+                return _FakeResp(
+                    200,
+                    {
+                        "model": "claude-sonnet-4-20250514",
+                        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                        "usage": {"total_tokens": 42},
+                    },
+                )
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        with patch("app.services.providers.categories.llm._openai_compat.aiohttp.ClientSession", return_value=_ChatSession()):
+            res = await openai_compatible_chat(
+                provider_label="PACKYAPI",
+                base_url="https://www.packyapi.com",
+                model="claude-sonnet-4-20250514",
+                timeout_s=30.0,
+                messages=[{"role": "user", "content": "hi"}],
+                api_key="sk-test",
+                temperature=0.3,
+                max_tokens=1000,
+            )
+        assert res["content"] == "ok"
+        assert len(sent_payloads) == 2
+        assert "temperature" in sent_payloads[0]
+        assert "temperature" not in sent_payloads[1]
+        assert "OpenAI/Python" in sent_headers[0]["User-Agent"]

@@ -241,7 +241,7 @@ export function RadarTopBar({
         {menuOpen && (
           <div
             role="menu"
-            className="absolute right-0 top-10 z-40 w-64 space-y-1.5 rounded-2xl border border-border bg-card p-2.5 shadow-elevated"
+            className="absolute right-0 top-10 z-50 w-64 space-y-1.5 rounded-2xl border border-border-hover bg-popover p-2.5 shadow-modal"
           >
             <div className="flex items-center justify-between px-2 py-1 text-[11px] text-text-2">
               <span>异动推送通道</span>

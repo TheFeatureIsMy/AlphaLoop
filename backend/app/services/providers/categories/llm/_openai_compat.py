@@ -13,6 +13,22 @@ from app.services.system_trust import client_ssl_context
 logger = logging.getLogger(__name__)
 
 
+def _is_reasoning_model(model: str) -> bool:
+    low = (model or "").strip().lower()
+    base = low.split("/")[-1]
+    return base.startswith(("o1", "o3", "o4", "gpt-5", "codex"))
+
+
+def _normalize_compat_base_url(provider_label: str, base_url: str) -> str:
+    clean = (base_url or "").strip().rstrip("/")
+    if provider_label.upper() == "PACKYAPI" and clean and not clean.endswith("/v1"):
+        from urllib.parse import urlparse
+        parsed = urlparse(clean)
+        if parsed.path in ("", "/"):
+            clean = f"{clean}/v1"
+    return clean
+
+
 async def openai_compatible_chat(
     *,
     provider_label: str,
@@ -27,81 +43,117 @@ async def openai_compatible_chat(
     tool_choice: str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Send an OpenAI-compatible /chat/completions request with optional native tool-calling."""
-    url = f"{base_url.rstrip('/')}/chat/completions"
-    headers = {"Content-Type": "application/json"}
+    clean_base = _normalize_compat_base_url(provider_label, base_url)
+    url = f"{clean_base}/chat/completions"
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "OpenAI/Python 1.65.0",
+    }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+
+    reasoning_model = _is_reasoning_model(model)
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
     }
+    if reasoning_model:
+        payload["max_completion_tokens"] = max_tokens
+    else:
+        payload["temperature"] = temperature
+        payload["max_tokens"] = max_tokens
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice or "auto"
+
     timeout = aiohttp.ClientTimeout(total=max(float(timeout_s or 0), 180.0))
     connector = aiohttp.TCPConnector(ssl=client_ssl_context())
     start = time.monotonic()
     async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-        async with session.post(url, headers=headers, json=payload) as resp:
-            latency_ms = int((time.monotonic() - start) * 1000)
-            body = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError(f"{provider_label} API error {resp.status}: {body[:200]}")
-            data = _json.loads(body)
-            choice = (data.get("choices") or [{}])[0]
-            msg = choice.get("message") or {}
-            content = (msg.get("content") or "").strip()
-            reasoning = (msg.get("reasoning_content") or "").strip()
-            raw_tool_calls = msg.get("tool_calls") or []
-            normalized_calls: list[dict[str, Any]] = []
-            for idx, tc in enumerate(raw_tool_calls):
-                if not isinstance(tc, dict):
-                    continue
-                fn = tc.get("function") or {}
-                raw_args = fn.get("arguments")
-                if isinstance(raw_args, str):
-                    try:
-                        parsed_args = _json.loads(raw_args) if raw_args.strip() else {}
-                    except Exception:
-                        parsed_args = {}
-                elif isinstance(raw_args, dict):
-                    parsed_args = raw_args
-                else:
-                    parsed_args = {}
-                normalized_calls.append({
-                    "id": str(tc.get("id") or f"call_{idx}"),
-                    "name": str(fn.get("name") or ""),
-                    "arguments": parsed_args,
-                })
+        async def _post(req_payload: dict[str, Any]) -> tuple[int, str]:
+            async with session.post(url, headers=headers, json=req_payload) as resp:
+                return resp.status, await resp.text()
 
-            finish_reason = choice.get("finish_reason")
-            tokens_used = data.get("usage", {}).get("total_tokens", 0)
-            logger.info(
-                "%s chat model=%s latency=%dms tokens=%s finish=%s content_len=%d tool_calls=%d",
-                provider_label,
-                data.get("model", model),
-                latency_ms,
-                tokens_used,
-                finish_reason,
-                len(content),
-                len(normalized_calls),
-            )
-            if not content and not normalized_calls and reasoning:
-                if "{" in reasoning and "}" in reasoning:
-                    content = reasoning
-                else:
-                    raise RuntimeError(
-                        f"{provider_label} returned empty content (finish_reason={finish_reason}, reasoning_len={len(reasoning)}, max_tokens={max_tokens})"
-                    )
-            return {
-                "content": content,
-                "tool_calls": normalized_calls,
-                "model": data.get("model", model),
-                "latency_ms": latency_ms,
-                "tokens_used": tokens_used,
-            }
+        status, body = await _post(payload)
+        # Smart 400 adaptation retry for reasoning models / relay parameter quirks (e.g. PackyAPI / OpenRouter)
+        if status == 400:
+            low_body = body.lower()
+            retry_payload = dict(payload)
+            changed = False
+            if "max_completion_tokens" in low_body and "max_tokens" in retry_payload:
+                retry_payload["max_completion_tokens"] = retry_payload.pop("max_tokens")
+                changed = True
+            elif "max_tokens" in low_body and "max_completion_tokens" in retry_payload:
+                retry_payload["max_tokens"] = retry_payload.pop("max_completion_tokens")
+                changed = True
+            if "temperature" in low_body and "temperature" in retry_payload:
+                retry_payload.pop("temperature", None)
+                changed = True
+            if ("tool" in low_body or "function" in low_body) and "tools" in retry_payload:
+                retry_payload.pop("tools", None)
+                retry_payload.pop("tool_choice", None)
+                changed = True
+            if changed:
+                logger.info("%s retrying /chat/completions with adapted parameters for model=%s", provider_label, model)
+                status, body = await _post(retry_payload)
+
+        latency_ms = int((time.monotonic() - start) * 1000)
+        if status != 200:
+            raise RuntimeError(f"{provider_label} API error {status}: {body[:260]}")
+        data = _json.loads(body)
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        content = (msg.get("content") or "").strip()
+        reasoning = (msg.get("reasoning_content") or "").strip()
+        raw_tool_calls = msg.get("tool_calls") or []
+        normalized_calls: list[dict[str, Any]] = []
+        for idx, tc in enumerate(raw_tool_calls):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") or {}
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, str):
+                try:
+                    parsed_args = _json.loads(raw_args) if raw_args.strip() else {}
+                except Exception:
+                    parsed_args = {}
+            elif isinstance(raw_args, dict):
+                parsed_args = raw_args
+            else:
+                parsed_args = {}
+            normalized_calls.append({
+                "id": str(tc.get("id") or f"call_{idx}"),
+                "name": str(fn.get("name") or ""),
+                "arguments": parsed_args,
+            })
+
+        finish_reason = choice.get("finish_reason")
+        tokens_used = data.get("usage", {}).get("total_tokens", 0)
+        logger.info(
+            "%s chat model=%s latency=%dms tokens=%s finish=%s content_len=%d tool_calls=%d",
+            provider_label,
+            data.get("model", model),
+            latency_ms,
+            tokens_used,
+            finish_reason,
+            len(content),
+            len(normalized_calls),
+        )
+        if not content and not normalized_calls and reasoning:
+            if "{" in reasoning and "}" in reasoning:
+                content = reasoning
+            else:
+                raise RuntimeError(
+                    f"{provider_label} returned empty content (finish_reason={finish_reason}, reasoning_len={len(reasoning)}, max_tokens={max_tokens})"
+                )
+        return {
+            "content": content,
+            "tool_calls": normalized_calls,
+            "model": data.get("model", model),
+            "latency_ms": latency_ms,
+            "tokens_used": tokens_used,
+        }
 
 
 class OpenAICompatibleChatMixin:
@@ -154,8 +206,14 @@ class OpenAICompatibleProviderBase(OpenAICompatibleChatMixin):
                 rate_limit=None,
             )
         cfg = self.config_schema.model_validate(config or {})
-        url = f"{cfg.base_url.rstrip('/')}/models"
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        clean_base = _normalize_compat_base_url(getattr(self, "provider_name", ""), cfg.base_url)
+        url = f"{clean_base}/models"
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "OpenAI/Python 1.65.0",
+        }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         timeout = aiohttp.ClientTimeout(total=float(getattr(cfg, "timeout_s", 10.0) or 10.0))
         connector = aiohttp.TCPConnector(ssl=client_ssl_context())
         start = time.monotonic()

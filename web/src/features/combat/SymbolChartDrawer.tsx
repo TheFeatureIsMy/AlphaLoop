@@ -475,7 +475,7 @@ export function SymbolChartDrawer({
                 <>
                   <DeskChart candles={candles} priceLines={priceLines} markers={markers} volume />
                   {lastBar && (
-                    <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card/90 px-2.5 py-1 font-mono text-[11px] text-text-2 shadow-card backdrop-blur-md">
+                    <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-popover/95 px-2.5 py-1 font-mono text-[11px] text-text-2 shadow-card backdrop-blur-md">
                       <span>
                         开 <strong className="tnum text-text">{formatPrice(lastBar.open, symbol, { withPrefix: false })}</strong>
                       </span>

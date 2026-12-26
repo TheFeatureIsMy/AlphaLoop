@@ -80,7 +80,7 @@ export function ObsidianModal({
             className={cn("w-full outline-none", maxWidth)}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className={cn("w-full overflow-hidden rounded-[14px] border bg-card text-text shadow-modal", accentBorder)}>
+            <div className={cn("w-full overflow-hidden rounded-[14px] border bg-popover text-text shadow-modal", accentBorder)}>
               {(title || eyebrow) && (
                 <div className="flex items-start justify-between gap-3 border-b border-border px-6 py-4">
                   <div className="min-w-0">

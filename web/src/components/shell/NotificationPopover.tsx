@@ -22,7 +22,7 @@ export function NotificationPopover({ onClose }: { onClose: () => void }) {
     <div className="fixed inset-0 z-40" onClick={onClose}>
       <div className="absolute right-6 top-16 w-[340px]" onClick={(e) => e.stopPropagation()}>
         <AnimatedContent trigger="mount" distance={6} duration={0.18} blur={0}>
-          <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-modal">
+          <div className="overflow-hidden rounded-2xl border border-border-hover bg-popover shadow-modal">
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
               <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text">
                 实时系统事件流

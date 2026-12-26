@@ -219,7 +219,7 @@ export function CombatTopBar({
           </button>
 
           {feedMenuOpen && (
-            <div className="absolute left-0 top-full z-50 mt-2 w-64 rounded-2xl border border-border bg-card p-3 shadow-elevated">
+            <div className="absolute left-0 top-full z-50 mt-2 w-64 rounded-2xl border border-border-hover bg-popover p-3 shadow-modal">
               <div className="text-[12px] font-semibold text-text">
                 {isDemo ? "当前处于离线演练模式" : "当前处于实时行情模式"}
               </div>
