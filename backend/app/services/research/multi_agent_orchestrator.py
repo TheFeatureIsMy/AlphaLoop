@@ -463,7 +463,7 @@ async def run_multi_agent_research(
             # Salvage rich LLM prose + Bull/Bear transcript instead of throwing it away on a JSON format hiccup
             logger.warning("CIO judge JSON parse fallback (%s): salvaging prose", parse_exc)
             prose = (final_llm_resp.content or "").strip()
-            from app.schemas.research_v2 import AgentOpinion, ResearchDirection, RiskLevel
+            from app.schemas.research_v2 import AgentOpinion
 
             salvaged_opinions: dict[str, AgentOpinion] = {}
             if prior_bull:
@@ -486,10 +486,10 @@ async def run_multi_agent_research(
                 market=market,
                 timeframe=timeframe,
                 rating="Hold",
-                direction=ResearchDirection.HOLD,
+                direction="hold",
                 confidence=0.55,
                 uncertainty=0.45,
-                risk_level=RiskLevel.MEDIUM,
+                risk_level="medium",
                 agent_opinions=salvaged_opinions,
                 summary=prose[:1200] if prose else "已完成多智体研判（非标准 JSON 自由文本已保留）。",
                 facts=ledger.to_citation_strings()[:8] or [f"{symbol} 多智体研判已完成"],

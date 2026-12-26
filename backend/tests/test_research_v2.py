@@ -738,3 +738,16 @@ class TestSecurityBoundary:
         for rule in dsl.get("exit", {}).get("rules", []):
             if "operator" in rule:
                 assert rule["operator"] in allowed
+
+    def test_parse_report_json_handles_leading_and_trailing_braces(self):
+        raw = (
+            '思考片段：参考 {"note":"ignore"} 后输出正式报告：\n'
+            '{"rating":"Overweight","direction":"long","confidence":0.72,"uncertainty":0.28,'
+            '"risk_level":"medium","summary":"基本面与技术面共振 [E1]","facts":["[E1] PE=10.9"]}\n'
+            '附注：{"tail":"extra"}'
+        )
+        rpt = _parse_report_json(raw, "300750.SZ", "a_share", "1d")
+        assert rpt.rating == "Overweight"
+        assert rpt.direction == "long"
+        assert rpt.confidence == 0.72
+        assert "基本面" in rpt.summary

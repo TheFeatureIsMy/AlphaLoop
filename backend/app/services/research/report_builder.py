@@ -51,8 +51,48 @@ def _extract_json_text(raw: str) -> str:
     return cleaned
 
 
+def _decode_report_dict(raw: str) -> dict[str, Any]:
+    """Robustly extract the CIO report JSON object even when reasoning models emit extra braces or prose."""
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw or "", flags=re.IGNORECASE).strip()
+    candidates: list[dict[str, Any]] = []
+    # 1. Fast path on fence-stripped text
+    extracted = _extract_json_text(cleaned)
+    try:
+        parsed = json.loads(extracted)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    # 2. Scan every '{' with raw_decode to tolerate leading snippets or trailing notes
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = cleaned.find("{", pos)
+        if idx == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(cleaned, idx)
+            if isinstance(obj, dict):
+                candidates.append(obj)
+            pos = max(end, idx + 1)
+        except json.JSONDecodeError:
+            pos = idx + 1
+
+    if not candidates:
+        raise json.JSONDecodeError("No valid JSON object found in LLM output", cleaned, 0)
+
+    # Prefer the object containing core report keys ('rating' / 'summary'), else the largest dict
+    def _rank(d: dict[str, Any]) -> tuple[int, int]:
+        score = sum(1 for k in ("rating", "summary", "direction", "agent_opinions", "facts") if k in d)
+        return (score, len(d))
+
+    candidates.sort(key=_rank, reverse=True)
+    return candidates[0]
+
+
 def _parse_report_json(raw: str, symbol: str, market: str, timeframe: str) -> ResearchReportData:
-    data = json.loads(_extract_json_text(raw))
+    data = _decode_report_dict(raw)
 
     rating = data.get("rating", "Hold")
     if rating not in VALID_RATINGS:
