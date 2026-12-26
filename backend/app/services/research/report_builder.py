@@ -80,6 +80,22 @@ def _decode_report_dict(raw: str) -> dict[str, Any]:
             pos = idx + 1
 
     if not candidates:
+        # 3. Last-resort salvage for JSON truncated mid-stream (e.g. reasoning model hit max_output_tokens):
+        #    extract any completed top-level scalar/array fields rather than failing on a missing closing '}'.
+        salvaged: dict[str, Any] = {}
+        for key in ("rating", "direction", "risk_level", "summary", "model_interpretation", "trading_implication", "risk_warning", "strategy_impact"):
+            m = re.search(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"', cleaned)
+            if m:
+                try:
+                    salvaged[key] = json.loads(f'"{m.group(1)}"')
+                except Exception:
+                    salvaged[key] = m.group(1)
+        for num_key in ("confidence", "uncertainty"):
+            m = re.search(rf'"{num_key}"\s*:\s*([0-9]+(?:\.[0-9]+)?)', cleaned)
+            if m:
+                salvaged[num_key] = float(m.group(1))
+        if salvaged.get("summary") and salvaged.get("rating"):
+            return salvaged
         raise json.JSONDecodeError("No valid JSON object found in LLM output", cleaned, 0)
 
     # Prefer the object containing core report keys ('rating' / 'summary'), else the largest dict

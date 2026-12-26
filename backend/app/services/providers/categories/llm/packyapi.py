@@ -374,10 +374,19 @@ async def _packy_responses_chat(
 ) -> dict[str, Any]:
     url = f"{clean_base}/responses"
     instructions, input_items = _to_responses_input(messages)
+    # Reasoning models on /v1/responses count hidden thinking tokens inside max_output_tokens;
+    # ensure synthesis calls have headroom so long JSON reports are never truncated mid-object.
+    requested_tokens = max(int(max_tokens or 4096), 64)
+    if requested_tokens >= 2048:
+        output_budget = max(requested_tokens, 8192)
+    elif requested_tokens >= 512:
+        output_budget = max(requested_tokens * 2, 2048)
+    else:
+        output_budget = requested_tokens
     payload: dict[str, Any] = {
         "model": model,
         "input": input_items,
-        "max_output_tokens": max(int(max_tokens or 4096), 64),
+        "max_output_tokens": output_budget,
     }
     if instructions:
         payload["instructions"] = instructions

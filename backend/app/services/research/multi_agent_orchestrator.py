@@ -449,7 +449,7 @@ async def run_multi_agent_research(
                 {"role": "user", "content": cio_user},
             ],
             temperature=0.25,
-            max_tokens=4096,
+            max_tokens=8192,
             provider_name=llm_provider,
             role="default",
         )
