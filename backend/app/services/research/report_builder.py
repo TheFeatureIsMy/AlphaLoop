@@ -155,11 +155,11 @@ def _gtimg_code(symbol: str) -> str:
     return tencent_codes(symbol)[-1]
 
 
-async def _fetch_equity_gtimg_klines(symbol: str) -> list:
-    """Fetch last 30 OHLCV bars via unified equity market data client."""
+async def _fetch_equity_gtimg_klines(symbol: str, limit: int = 120) -> list:
+    """Fetch last ``limit`` OHLCV bars via unified equity market data client (default 120 for valid EMA60 & Hurst)."""
     from app.services.equity_market_data import fetch_equity_klines
 
-    bars = await asyncio.to_thread(fetch_equity_klines, symbol, timeframe="1d", limit=30)
+    bars = await asyncio.to_thread(fetch_equity_klines, symbol, timeframe="1d", limit=limit)
     if len(bars) < 2:
         raise RuntimeError(f"equity klines unavailable for {symbol}")
     return [
@@ -171,17 +171,17 @@ async def _fetch_equity_gtimg_klines(symbol: str) -> list:
             b["close"],
             b["volume"],
         ]
-        for b in bars[-30:]
+        for b in bars[-limit:]
     ]
 
 
-async def fetch_public_klines(symbol: str, timeframe: str) -> list:
+async def fetch_public_klines(symbol: str, timeframe: str, limit: int = 120) -> list:
     """Fetch public live klines across Crypto (Binance/Bitget) and Equities (Eastmoney/Tencent)."""
     if _is_equity(symbol):
-        return await _fetch_equity_gtimg_klines(symbol)
+        return await _fetch_equity_gtimg_klines(symbol, limit=limit)
     pair = _spot_symbol(symbol)
     interval = _kline_interval(timeframe)
-    url = f"{LIVE_REST_BASE}/v3/klines?symbol={pair}&interval={interval}&limit=30"
+    url = f"{LIVE_REST_BASE}/v3/klines?symbol={pair}&interval={interval}&limit={limit}"
     timeout = aiohttp.ClientTimeout(total=12)
     connector = aiohttp.TCPConnector(ssl=client_ssl_context())
     try:
@@ -197,7 +197,7 @@ async def fetch_public_klines(symbol: str, timeframe: str) -> list:
     # Fallback via MarketDataService (OKX / Bitget / SQLite cache)
     from app.services.market_data import market_data_service
 
-    bars = await market_data_service.get_ohlcv(symbol, timeframe=interval, limit=30)
+    bars = await market_data_service.get_ohlcv(symbol, timeframe=interval, limit=limit)
     if len(bars) >= 2:
         return [
             [b["timestamp"], b["open"], b["high"], b["low"], b["close"], b["volume"]]

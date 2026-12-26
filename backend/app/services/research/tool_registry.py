@@ -313,6 +313,105 @@ class ResearchToolRegistry:
         self._kline_cache[key] = rows or []
         return self._kline_cache[key]
 
+    async def _fetch_equity_fundamentals(self, symbol: str) -> dict[str, Any]:
+        """Fetch live equity quote & valuation fundamentals (Eastmoney primary, Tencent fallback)."""
+        import aiohttp
+        from app.services.equity_market_data import eastmoney_secids, is_equity_symbol, tencent_codes
+        from app.services.system_trust import client_ssl_context
+
+        if not is_equity_symbol(symbol):
+            return {}
+        cache_key = symbol.strip().upper()
+        if not hasattr(self, "_equity_meta_cache"):
+            self._equity_meta_cache: dict[str, dict[str, Any]] = {}
+        if cache_key in self._equity_meta_cache:
+            return self._equity_meta_cache[cache_key]
+
+        meta: dict[str, Any] = {}
+        timeout = aiohttp.ClientTimeout(total=6)
+        hdrs = {"User-Agent": "Mozilla/5.0 AlphaLoop/2.5", "Referer": "https://quote.eastmoney.com/"}
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            # 1. Eastmoney stock fundamentals & live quote
+            for secid in eastmoney_secids(cache_key)[:2]:
+                try:
+                    url = (
+                        "https://push2.eastmoney.com/api/qt/stock/get?"
+                        f"secid={secid}&fltt=2&fields=f57,f58,f43,f170,f162,f167,f116,f117,f168,f127,f128,f173,f183,f184"
+                    )
+                    async with session.get(url, headers=hdrs) as resp:
+                        if resp.status != 200:
+                            continue
+                        payload = await resp.json(content_type=None)
+                        d = (payload or {}).get("data")
+                        if not isinstance(d, dict) or not d.get("f58"):
+                            continue
+                        def _f(k: str) -> float | None:
+                            v = d.get(k)
+                            if v in (None, "", "-"):
+                                return None
+                            try:
+                                return float(v)
+                            except (TypeError, ValueError):
+                                return None
+                        meta = {
+                            "name": str(d.get("f58") or "").strip(),
+                            "industry": str(d.get("f127") or "").strip(),
+                            "region": str(d.get("f128") or "").strip(),
+                            "live_price": _f("f43"),
+                            "daily_change_pct": _f("f170"),
+                            "pe_dynamic": _f("f162"),
+                            "pb": _f("f167"),
+                            "roe_pct": _f("f173"),
+                            "turnover_rate_pct": _f("f168"),
+                            "market_cap_yi": round(_f("f116") / 1e8, 2) if _f("f116") else None,
+                            "float_cap_yi": round(_f("f117") / 1e8, 2) if _f("f117") else None,
+                            "revenue_yi": round(_f("f183") / 1e8, 2) if _f("f183") else None,
+                            "net_profit_yoy_pct": round(_f("f184"), 2) if _f("f184") is not None else None,
+                        }
+                        break
+                except Exception:
+                    continue
+
+            # 2. Tencent qt quote for limit-up/limit-down & PE(TTM) enrichment or fallback
+            for code in tencent_codes(cache_key)[:1]:
+                try:
+                    async with session.get(f"https://qt.gtimg.cn/q={code}", headers=hdrs) as resp:
+                        if resp.status != 200:
+                            continue
+                        raw = (await resp.read()).decode("gbk", errors="replace")
+                        parts = raw.split("~")
+                        if len(parts) < 49:
+                            continue
+                        def _p(idx: int) -> float | None:
+                            try:
+                                val = parts[idx].strip()
+                                return float(val) if val else None
+                            except Exception:
+                                return None
+                        if not meta.get("name") and parts[1].strip():
+                            meta["name"] = parts[1].strip()
+                        if meta.get("live_price") is None:
+                            meta["live_price"] = _p(3)
+                        if meta.get("daily_change_pct") is None:
+                            meta["daily_change_pct"] = _p(32)
+                        if _p(39) is not None:
+                            meta["pe_ttm"] = _p(39)
+                        if meta.get("pb") is None:
+                            meta["pb"] = _p(46)
+                        if meta.get("market_cap_yi") is None:
+                            meta["market_cap_yi"] = _p(45)
+                        if _p(47) is not None:
+                            meta["limit_up_price"] = _p(47)
+                        if _p(48) is not None:
+                            meta["limit_down_price"] = _p(48)
+                        break
+                except Exception:
+                    continue
+
+        self._equity_meta_cache[cache_key] = meta
+        return meta
+
     async def _tool_get_price_and_technicals(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         symbol = str(args.get("symbol") or "BTC/USDT").strip()
         timeframe = str(args.get("timeframe") or "1d").strip()
@@ -325,6 +424,7 @@ class ResearchToolRegistry:
             return {"symbol": symbol, "timeframe": timeframe, "bars": 0}, f"{symbol} ({timeframe}) K 线格式为空"
 
         last_close = float(closes.iloc[-1])
+        ret_1 = float((closes.iloc[-1] / closes.iloc[-2] - 1.0) * 100.0) if len(closes) >= 2 else 0.0
         ret_5 = float((closes.iloc[-1] / closes.iloc[-min(6, len(closes))] - 1.0) * 100.0) if len(closes) >= 2 else 0.0
         ret_20 = float((closes.iloc[-1] / closes.iloc[-min(21, len(closes))] - 1.0) * 100.0) if len(closes) >= 2 else 0.0
         ret_win = float((closes.iloc[-1] / closes.iloc[0] - 1.0) * 100.0) if closes.iloc[0] > 0 else 0.0
@@ -356,11 +456,15 @@ class ResearchToolRegistry:
         vol_ma = float(vols.tail(20).mean()) if len(vols) else 0.0
         vol_ratio = float(vols.iloc[-1] / vol_ma) if vol_ma > 0 else 1.0
 
-        data = {
+        eq_meta = await self._fetch_equity_fundamentals(symbol)
+        daily_chg = eq_meta.get("daily_change_pct") if eq_meta.get("daily_change_pct") is not None else round(ret_1, 2)
+
+        data: dict[str, Any] = {
             "symbol": symbol,
             "timeframe": timeframe,
             "bars": len(rows),
             "last_close": round(last_close, 6 if last_close < 1 else 2),
+            "daily_change_pct": round(float(daily_chg), 2),
             "window_high": round(float(highs.max()), 6 if last_close < 1 else 2),
             "window_low": round(float(lows.min()), 6 if last_close < 1 else 2),
             "ret_5_pct": round(ret_5, 2),
@@ -377,94 +481,197 @@ class ResearchToolRegistry:
             "macd_hist": round(macd_hist, 6 if last_close < 1 else 4),
             "volume_ratio": round(vol_ratio, 2),
         }
+        fund_parts: list[str] = []
+        if eq_meta:
+            data["fundamentals"] = eq_meta
+            if eq_meta.get("name"):
+                fund_parts.append(f"{eq_meta['name']}" + (f"({eq_meta['industry']})" if eq_meta.get("industry") else ""))
+            if eq_meta.get("pe_ttm") is not None or eq_meta.get("pe_dynamic") is not None:
+                pe = eq_meta.get("pe_ttm") if eq_meta.get("pe_ttm") is not None else eq_meta.get("pe_dynamic")
+                fund_parts.append(f"PE={pe:.1f}")
+            if eq_meta.get("pb") is not None:
+                fund_parts.append(f"PB={eq_meta['pb']:.2f}")
+            if eq_meta.get("roe_pct") is not None:
+                fund_parts.append(f"ROE={eq_meta['roe_pct']:.1f}%")
+            if eq_meta.get("market_cap_yi") is not None:
+                fund_parts.append(f"总市值={eq_meta['market_cap_yi']:.0f}亿")
+            if eq_meta.get("net_profit_yoy_pct") is not None:
+                fund_parts.append(f"净利同比={eq_meta['net_profit_yoy_pct']:+.1f}%")
+            if eq_meta.get("limit_up_price") is not None and eq_meta.get("limit_down_price") is not None:
+                fund_parts.append(f"涨跌停={eq_meta['limit_up_price']}/{eq_meta['limit_down_price']}")
+
+        fund_str = ("；基本面：" + "、".join(fund_parts)) if fund_parts else ""
         summary = (
-            f"{symbol}({timeframe}, {len(rows)}根) 现价 {data['last_close']}，"
-            f"近5/20期涨跌 {ret_5:+.2f}%/{ret_20:+.2f}%，RSI14={rsi14:.1f}，"
-            f"EMA7/20/60={data['ema7']}/{data['ema20']}/{data['ema60']}，"
-            f"年化波动率 {ann_vol:.1f}%，最大回撤 {max_dd_pct:.1f}%，量比 {vol_ratio:.2f}x"
+            f"{symbol}({timeframe}, {len(rows)}根) 现价 {data['last_close']}（当日 {data['daily_change_pct']:+.2f}%），"
+            f"近5/20期涨跌 {ret_5:+.2f}%/{ret_20:+.2f}%，窗口高低 {data['window_high']}/{data['window_low']}，"
+            f"RSI14={rsi14:.1f}，EMA7/20/60={data['ema7']}/{data['ema20']}/{data['ema60']}，"
+            f"年化波动率 {ann_vol:.1f}%，最大回撤 {max_dd_pct:.1f}%，量比 {vol_ratio:.2f}x{fund_str}"
         )
         return data, summary
 
     async def _tool_get_realtime_news(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
         symbol = str(args.get("symbol") or "").strip().upper()
         market = str(args.get("market") or "crypto").strip().lower()
         limit = max(3, min(int(args.get("limit") or 8), 15))
         items: list[dict[str, Any]] = []
+        base_token = symbol.split("/")[0].split(".")[0]
+        eq_meta = await self._fetch_equity_fundamentals(symbol)
+        cn_name = str(eq_meta.get("name") or "").strip()
+        cn_industry = str(eq_meta.get("industry") or "").strip()
 
+        # 1. Stock-specific official announcements for A-shares (Eastmoney)
+        if market in ("a_share", "all") and base_token.isdigit() and len(base_token) == 6:
+            try:
+                aurl = (
+                    "https://np-anotice-stock.eastmoney.com/api/security/ann"
+                    f"?page_size=6&page_index=1&ann_type=A&client_source=web&stock_list={base_token}&f_node=0&s_node=0"
+                )
+                timeout = aiohttp.ClientTimeout(total=6)
+                connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+                async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                    async with session.get(aurl, headers={"User-Agent": "Mozilla/5.0 AlphaLoop/2.5"}) as resp:
+                        if resp.status == 200:
+                            adata = await resp.json(content_type=None)
+                            for row in ((adata or {}).get("data") or {}).get("list") or []:
+                                title = str(row.get("title") or "").strip()
+                                if title:
+                                    items.append({
+                                        "source": "上市公司公告",
+                                        "title": title[:140],
+                                        "published_at": str(row.get("notice_date") or row.get("display_time") or "")[:19],
+                                        "direct": True,
+                                    })
+            except Exception as exc:
+                logger.debug("Eastmoney announcements fetch skipped for %s: %s", symbol, exc)
+
+        # 2. EastMoney 7x24 Chinese breaking financial telegraph
         if market in ("a_share", "hk_stock", "macro", "all"):
             try:
-                from app.services.providers.categories.news.cls_cn import fetch_cls_cn_news
+                from app.services.providers.categories.news.cls_cn import CLSNewsProvider
 
-                cn_items = await fetch_cls_cn_news(limit=12)
-                for it in cn_items:
-                    items.append({
-                        "source": "东方财富7×24",
-                        "title": str(it.get("title") or it.get("summary") or "")[:140],
-                        "published_at": it.get("published_at") or "",
-                    })
-            except Exception:
-                pass
+                cls_res = await CLSNewsProvider().fetch_symbol_sentiment_feed({}, {"limit": 15}, symbol)
+                for it in (cls_res or {}).get("items") or []:
+                    title = str(it.get("title") or "").strip()
+                    if title:
+                        items.append({
+                            "source": "东方财富7×24",
+                            "title": title[:140],
+                            "published_at": str(it.get("published_at") or ""),
+                            "direct": False,
+                        })
+            except Exception as exc:
+                logger.debug("CLSNewsProvider fetch skipped: %s", exc)
 
+        # 3. CoinTelegraph RSS for Crypto / Global / US
         if market in ("crypto", "all", "macro", "us_stock"):
             try:
-                from app.services.providers.categories.news.crypto_rss import fetch_crypto_rss_news
+                from app.services.providers.categories.news.crypto_rss import CryptoRSSProvider
 
-                rss_items = await fetch_crypto_rss_news(limit=10)
-                for it in rss_items:
-                    items.append({
-                        "source": "CoinTelegraph",
-                        "title": str(it.get("title") or "")[:140],
-                        "published_at": it.get("published_at") or "",
-                    })
-            except Exception:
-                pass
+                rss_res = await CryptoRSSProvider().fetch_symbol_sentiment_feed({}, {"limit": 10}, symbol)
+                for it in (rss_res or {}).get("items") or []:
+                    title = str(it.get("title") or "").strip()
+                    if title:
+                        items.append({
+                            "source": "CoinTelegraph",
+                            "title": title[:140],
+                            "published_at": str(it.get("published_at") or ""),
+                            "direct": False,
+                        })
+            except Exception as exc:
+                logger.debug("CryptoRSSProvider fetch skipped: %s", exc)
 
-        base_token = symbol.split("/")[0].split(".")[0].lower()
-        matched = [i for i in items if base_token and base_token in i["title"].lower()]
+        match_tokens = [t.lower() for t in (base_token, cn_name, cn_industry) if t and len(t) >= 2]
+        matched = [
+            i for i in items
+            if i.get("direct") or any(tok in i["title"].lower() for tok in match_tokens)
+        ]
         selected = (matched + [i for i in items if i not in matched])[:limit]
+        clean_selected = [{k: v for k, v in i.items() if k != "direct"} for i in selected]
         data = {
             "symbol": symbol,
+            "name": cn_name,
             "market": market,
             "direct_mentions": len(matched),
-            "headlines": selected,
+            "headlines": clean_selected,
         }
-        top_title = selected[0]["title"][:60] if selected else "暂无匹配快讯"
-        summary = f"拉取 {len(selected)} 条实时快讯（直接提及 {symbol} {len(matched)} 条）；最新：{top_title}"
+        top_title = clean_selected[0]["title"][:60] if clean_selected else "暂无匹配快讯"
+        summary = f"拉取 {len(clean_selected)} 条实时快讯与公告（直接相关 {len(matched)} 条）；最新：{top_title}"
         return data, summary
 
     async def _tool_get_sentiment_and_onchain(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        symbol = str(args.get("symbol") or "").strip()
         market = str(args.get("market") or "crypto").strip().lower()
         out: dict[str, Any] = {"market": market}
         parts: list[str] = []
 
-        try:
-            from app.services.providers.categories.social.fear_greed import fetch_fear_greed_index
+        # 1. Equity benchmark breadth & index sentiment for A-Share / HK / US
+        if market in ("a_share", "hk_stock", "us_stock", "macro", "all"):
+            bench_codes = (
+                "sh000001,sz399006,sz399001"
+                if market == "a_share"
+                else "hkHSI,hkHSTECH"
+                if market == "hk_stock"
+                else "usSPY,usQQQ"
+                if market == "us_stock"
+                else "sh000001,sz399006,usSPY"
+            )
+            try:
+                timeout = aiohttp.ClientTimeout(total=5)
+                connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+                async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                    async with session.get(f"https://qt.gtimg.cn/q={bench_codes}") as resp:
+                        if resp.status == 200:
+                            raw = (await resp.read()).decode("gbk", errors="replace")
+                            indices: list[dict[str, Any]] = []
+                            for line in raw.splitlines():
+                                p = line.split("~")
+                                if len(p) > 32 and p[1].strip():
+                                    indices.append({
+                                        "name": p[1].strip(),
+                                        "price": p[3].strip(),
+                                        "change_pct": p[32].strip(),
+                                    })
+                            if indices:
+                                out["market_indices"] = indices
+                                idx_str = " / ".join(f"{x['name']} {x['price']}({x['change_pct']}%)" for x in indices)
+                                parts.append(f"大盘情绪：{idx_str}")
+            except Exception as exc:
+                logger.debug("Benchmark index snapshot skipped: %s", exc)
 
-            fg = await fetch_fear_greed_index(limit=3)
-            if fg:
-                out["fear_greed"] = fg
-                val = fg.get("value") if isinstance(fg, dict) else None
-                cls = fg.get("classification") if isinstance(fg, dict) else ""
-                if val is not None:
-                    parts.append(f"恐慌贪婪指数 {val}({cls})")
-        except Exception:
-            pass
+        # 2. Alternative.me Crypto Fear & Greed Index
+        if market in ("crypto", "all", "macro"):
+            try:
+                from app.services.providers.categories.social.fear_greed import FearGreedProvider
 
+                fg = await FearGreedProvider().fetch_symbol_sentiment_feed({}, {"limit": 3}, symbol)
+                if fg and fg.get("texts"):
+                    out["fear_greed"] = fg
+                    parts.append(str(fg["texts"][0]))
+            except Exception as exc:
+                logger.debug("FearGreedProvider fetch skipped: %s", exc)
+
+        # 3. DefiLlama TVL & Mempool BTC fees
         if market in ("crypto", "all"):
             try:
-                from app.services.providers.categories.onchain.defillama import fetch_defillama_snapshot
+                from app.services.providers.categories.onchain.defillama import DefiLlamaOnchainProvider
 
-                dl = await fetch_defillama_snapshot()
+                dl = await DefiLlamaOnchainProvider().fetch_onchain_metrics({}, {}, symbol)
                 if dl:
                     out["onchain"] = dl
-                    tvl = dl.get("total_tvl_usd") if isinstance(dl, dict) else None
-                    fee = dl.get("btc_fastest_fee_sat_vb") if isinstance(dl, dict) else None
+                    tvl = dl.get("total_defi_tvl_usd")
+                    fee = dl.get("btc_fastest_fee_sat_vb")
                     if tvl:
                         parts.append(f"全链TVL ${tvl / 1e9:.1f}B")
                     if fee is not None:
                         parts.append(f"BTC链上费率 {fee} sat/vB")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("DefiLlamaOnchainProvider fetch skipped: %s", exc)
 
         summary = "；".join(parts) if parts else "已探测情绪与链上公开源，当前无显著异动读数"
         return out, summary
