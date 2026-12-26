@@ -26,15 +26,22 @@ from app.services.providers.registry import registry
 
 
 class _FakeResp:
-    def __init__(self, status: int, data: dict):
+    def __init__(self, status: int, data: dict | str, headers: dict | None = None):
         self.status = status
         self._data = data
+        self.headers = headers or {}
 
     async def json(self, content_type=None):
+        if isinstance(self._data, str):
+            import json
+            return json.loads(self._data)
         return self._data
 
     async def text(self):
-        return str(self._data)
+        if isinstance(self._data, str):
+            return self._data
+        import json
+        return json.dumps(self._data)
 
     async def __aenter__(self):
         return self
@@ -165,10 +172,10 @@ class TestPackyAPILoginAndDiscovery:
     async def test_packyapi_login_auto_creates_token_when_none_exists(self):
         fake = _FakeSession(
             {
-                ("POST", "https://www.packyapi.ai/api/user/login"): [
+                ("POST", "https://www.packyapi.com/api/user/login"): [
                     _FakeResp(200, {"success": True, "data": {"id": 88, "username": "alice"}})
                 ],
-                ("GET", "https://www.packyapi.ai/api/token/?p=0&size=20"): [
+                ("GET", "https://www.packyapi.com/api/token/?p=0&size=20"): [
                     _FakeResp(200, {"success": True, "data": []}),
                     _FakeResp(
                         200,
@@ -186,7 +193,7 @@ class TestPackyAPILoginAndDiscovery:
                         },
                     ),
                 ],
-                ("POST", "https://www.packyapi.ai/api/token/"): [
+                ("POST", "https://www.packyapi.com/api/token/"): [
                     _FakeResp(200, {"success": True, "message": ""})
                 ],
                 ("GET", "https://www.packyapi.ai/v1/models"): [
@@ -208,6 +215,25 @@ class TestPackyAPILoginAndDiscovery:
         assert res["created_new_token"] is True
         assert res["total_models"] == 2
         assert res["recommended_default"] == "claude-sonnet-4-20250514"
+
+    @pytest.mark.asyncio
+    async def test_packyapi_login_handles_redirect_and_html_challenge_cleanly(self):
+        fake_cf = _FakeSession(
+            {
+                ("POST", "https://www.packyapi.com/api/user/login"): [
+                    _FakeResp(403, "<html><title>Just a moment...</title>Cloudflare Turnstile</html>")
+                ]
+            }
+        )
+        with patch("app.services.providers.llm_discovery.aiohttp.ClientSession", return_value=fake_cf):
+            with pytest.raises(ValueError) as exc_info:
+                await packyapi_login_and_provision(
+                    username="alice",
+                    password="pw",
+                    base_url="https://www.packyapi.com/v1",
+                )
+        assert "人机验证" in str(exc_info.value)
+        assert "Expecting value" not in str(exc_info.value)
 
     def test_packyapi_login_and_models_endpoints(self):
         client, _ = _build_test_app()

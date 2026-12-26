@@ -9,9 +9,10 @@ Supports:
 from __future__ import annotations
 
 import ipaddress
+import json as _json
 import logging
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
@@ -232,8 +233,11 @@ async def fetch_llm_models(
         try:
             async with session.get(f"{resolved_base}/models", headers=headers) as resp:
                 if resp.status < 400:
-                    data = await resp.json(content_type=None)
-                    models = _parse_models_payload(data)
+                    data, _ = await _read_json_safe(resp)
+                    if data is not None:
+                        models = _parse_models_payload(data)
+                    else:
+                        last_err = f"HTTP {resp.status}: 上游 /models 返回非 JSON"
                 else:
                     body = (await resp.text())[:180]
                     last_err = f"HTTP {resp.status}: {body}"
@@ -242,12 +246,17 @@ async def fetch_llm_models(
 
         # 2. For PackyAPI (New-API), fetch /api/pricing to enrich groups or fallback if key not entered yet
         if pname == "packyapi":
-            try:
-                async with session.get(f"{origin}/api/pricing", headers=headers) as resp:
-                    if resp.status < 400:
-                        pdata = await resp.json(content_type=None)
-                        raw_data = pdata.get("data") if isinstance(pdata, dict) else None
-                        if isinstance(pdata, dict) and isinstance(pdata.get("group_ratio"), dict):
+            pricing_origins = list(dict.fromkeys([origin, _PACKYAPI_CONSOLE_ORIGIN]))
+            for p_origin in pricing_origins:
+                try:
+                    async with session.get(f"{p_origin}/api/pricing", headers=headers) as resp:
+                        if resp.status >= 400:
+                            continue
+                        pdata, _ = await _read_json_safe(resp)
+                        if not isinstance(pdata, dict):
+                            continue
+                        raw_data = pdata.get("data")
+                        if isinstance(pdata.get("group_ratio"), dict):
                             groups_found = list(pdata["group_ratio"].keys())
                         elif isinstance(raw_data, dict) and isinstance(raw_data.get("group_ratio"), dict):
                             groups_found = list(raw_data["group_ratio"].keys())
@@ -269,8 +278,9 @@ async def fetch_llm_models(
                                 enriched = by_id.get(m["id"])
                                 if enriched and enriched.get("groups") and not m.get("groups"):
                                     m["groups"] = enriched["groups"]
-            except Exception as exc:
-                logger.debug("PackyAPI /api/pricing probe skipped: %s", exc)
+                        break
+                except Exception as exc:
+                    logger.debug("PackyAPI /api/pricing probe skipped for %s: %s", p_origin, exc)
 
     models.sort(key=lambda m: (m["_rank"], m["id"].lower()))
     clean_models = [{k: v for k, v in m.items() if k != "_rank"} for m in models]
@@ -286,6 +296,50 @@ async def fetch_llm_models(
         "source": source,
         "warning": "" if clean_models else (last_err or "未能从上游拉取到模型列表，请检查 Base URL 或 API Key"),
     }
+
+
+_PACKYAPI_CONSOLE_ORIGIN = "https://www.packyapi.com"
+
+
+async def _read_json_safe(resp: aiohttp.ClientResponse) -> tuple[Any, str]:
+    """Read response text and parse JSON without leaking raw JSONDecodeError."""
+    raw = await resp.text()
+    stripped = (raw or "").strip()
+    if not stripped:
+        return None, ""
+    try:
+        return _json.loads(stripped), stripped
+    except ValueError:
+        return None, stripped
+
+
+async def _post_packyapi_json(
+    session: aiohttp.ClientSession,
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    *,
+    max_redirects: int = 2,
+) -> tuple[int, Any, str, str]:
+    """POST JSON to PackyAPI, following redirects ONLY to validated official PackyAPI domains."""
+    current_url = url
+    for _ in range(max_redirects + 1):
+        async with session.post(
+            current_url,
+            json=payload,
+            headers=headers,
+            allow_redirects=False,
+        ) as resp:
+            status = resp.status
+            location = resp.headers.get("Location") or ""
+            if status in (301, 302, 303, 307, 308) and location:
+                next_url = urljoin(current_url, location)
+                validate_external_base_url(next_url, "packyapi", require_packyapi_domain=True)
+                current_url = next_url
+                continue
+            parsed, raw = await _read_json_safe(resp)
+            return status, parsed, raw, current_url
+    return 310, None, "Too many redirects", current_url
 
 
 async def packyapi_login_and_provision(
@@ -306,7 +360,15 @@ async def packyapi_login_and_provision(
         "packyapi",
         require_packyapi_domain=True,
     )
-    origin = normalize_origin(resolved_base)
+    inferred_origin = normalize_origin(resolved_base)
+    # api-slb.packyapi.com is an inference-only SLB node; www.packyapi.ai may redirect/serve landing HTML.
+    # Always route console account auth through www.packyapi.com when an SLB/brand host is selected.
+    inferred_host = (urlparse(inferred_origin).hostname or "").lower()
+    console_origin = (
+        _PACKYAPI_CONSOLE_ORIGIN
+        if inferred_host.startswith("api-slb.") or inferred_host.endswith("packyapi.ai")
+        else inferred_origin
+    )
     clean_group = (group or "default").strip() or "default"
 
     timeout = aiohttp.ClientTimeout(total=timeout_s)
@@ -314,39 +376,64 @@ async def packyapi_login_and_provision(
     jar = aiohttp.CookieJar(unsafe=True)
 
     async with aiohttp.ClientSession(timeout=timeout, connector=connector, cookie_jar=jar) as session:
-        # Step 1: Login to PackyAPI New-API session (no cross-host redirects)
-        async with session.post(
-            f"{origin}/api/user/login",
-            json={"username": username.strip(), "password": password},
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            allow_redirects=False,
-        ) as login_resp:
-            login_data = await login_resp.json(content_type=None)
-            if login_resp.status >= 400 or not isinstance(login_data, dict) or not login_data.get("success"):
-                msg = (
-                    login_data.get("message")
-                    if isinstance(login_data, dict) and login_data.get("message")
-                    else f"HTTP {login_resp.status}"
-                )
+        # Step 1: Login to PackyAPI New-API session (follows redirects only across official PackyAPI domains)
+        login_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AlphaLoop/2.5 (PackyAPI Client)",
+        }
+        status, login_data, raw_body, final_login_url = await _post_packyapi_json(
+            session,
+            f"{console_origin}/api/user/login",
+            {"username": username.strip(), "password": password},
+            login_headers,
+        )
+        console_origin = normalize_origin(final_login_url)
+
+        if not isinstance(login_data, dict):
+            snippet_low = raw_body[:400].lower()
+            if (
+                status in (403, 503)
+                or "cloudflare" in snippet_low
+                or "turnstile" in snippet_low
+                or "just a moment" in snippet_low
+                or "<html" in snippet_low
+            ):
                 raise ValueError(
-                    f"PackyAPI 账号登录失败：{msg}（若你是 GitHub/第三方免密登录账号，请先在 PackyAPI 控制台设置密码或直接复制令牌粘贴）"
+                    f"PackyAPI 控制台启用了人机验证或防火墙保护（HTTP {status}），暂不支持服务端代登。"
+                    "请点击右上角「打开控制台」复制一个 sk-... 令牌填入下方 API Key，填完即可一键自动拉取全部可用模型与分组。"
                 )
-            user_obj = login_data.get("data") or {}
-            user_id = user_obj.get("id")
-            if user_id is None:
-                raise ValueError("PackyAPI 登录返回缺少用户 ID，请改用 API Key 接入")
+            raise ValueError(
+                f"PackyAPI 登录接口返回非 JSON 响应（HTTP {status}），请改用控制台复制的 sk-... 令牌填入下方 API Key。"
+            )
+
+        if status >= 400 or not login_data.get("success"):
+            msg = str(login_data.get("message") or f"HTTP {status}")
+            if "turnstile" in msg.lower() or "验证码" in msg or "captcha" in msg.lower():
+                raise ValueError(
+                    f"PackyAPI 登录需要完成人机验证码（{msg}）。请点击右上角「打开控制台」复制 sk-... 令牌填入下方 API Key，填完即可自动拉取全部模型。"
+                )
+            raise ValueError(
+                f"PackyAPI 账号登录失败：{msg}（若你是 GitHub/第三方免密登录账号，请直接复制控制台令牌粘贴到下方 API Key）"
+            )
+
+        user_obj = login_data.get("data") or {}
+        user_id = user_obj.get("id")
+        if user_id is None:
+            raise ValueError("PackyAPI 登录返回缺少用户 ID，请改用 API Key 接入")
 
         auth_headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
             "New-Api-User": str(user_id),
+            "User-Agent": "AlphaLoop/2.5 (PackyAPI Client)",
         }
 
         async def _list_tokens() -> list[dict[str, Any]]:
-            async with session.get(f"{origin}/api/token/?p=0&size=20", headers=auth_headers) as tok_resp:
+            async with session.get(f"{console_origin}/api/token/?p=0&size=20", headers=auth_headers) as tok_resp:
                 if tok_resp.status >= 400:
                     return []
-                tdata = await tok_resp.json(content_type=None)
+                tdata, _ = await _read_json_safe(tok_resp)
                 if not isinstance(tdata, dict) or not tdata.get("success"):
                     return []
                 inner = tdata.get("data")
@@ -385,11 +472,15 @@ async def packyapi_login_and_provision(
                 "model_limits": "",
                 "allow_ips": "",
             }
-            async with session.post(f"{origin}/api/token/", json=payload, headers=auth_headers) as create_resp:
-                cdata = await create_resp.json(content_type=None)
-                if create_resp.status >= 400 or not isinstance(cdata, dict) or not cdata.get("success"):
-                    msg = cdata.get("message") if isinstance(cdata, dict) else f"HTTP {create_resp.status}"
-                    raise ValueError(f"PackyAPI 自动创建令牌失败：{msg}")
+            c_status, cdata, _, _ = await _post_packyapi_json(
+                session,
+                f"{console_origin}/api/token/",
+                payload,
+                auth_headers,
+            )
+            if c_status >= 400 or not isinstance(cdata, dict) or not cdata.get("success"):
+                msg = cdata.get("message") if isinstance(cdata, dict) else f"HTTP {c_status}"
+                raise ValueError(f"PackyAPI 自动创建令牌失败：{msg}")
             created_new = True
             tokens = await _list_tokens()
             chosen = _pick_token(tokens)
