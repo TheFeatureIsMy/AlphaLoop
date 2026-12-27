@@ -102,12 +102,15 @@ def normalize_market_id(market: str | None, symbol: str = "") -> str:
         return "hk_stock"
     if raw in ("us_stock", "us", "nasdaq", "nyse"):
         return "us_stock"
+    if raw in ("crypto", "spot", "perp", "futures"):
+        return "crypto"
     if symbol:
+        su = symbol.strip().upper()
+        if "/" in su or su.endswith(("USDT", "USDC", "BUSD", "FDUSD", "-PERP")):
+            return "crypto"
         eq = infer_equity_market(symbol)
         if eq:
             return eq
-    if raw in ("crypto", "spot", "perp", "futures"):
-        return "crypto"
     return "crypto"
 
 

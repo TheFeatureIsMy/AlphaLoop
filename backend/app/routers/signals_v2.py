@@ -113,6 +113,10 @@ async def auto_discover_signals(
             return
         sig = svc.create_signal(payload)
         existing_keys.add((sym, src))
+        try:
+            svc.transition_status(sig.id, "active", "auto-discovered")
+        except Exception:
+            pass
         opened = False
         if req.open_paper and payload.get("direction") in ("long", "short"):
             try:
@@ -142,18 +146,20 @@ async def auto_discover_signals(
         direction = "long" if rating in ("buy", "overweight") else "short" if rating in ("sell", "underweight") else None
         if not direction:
             continue
+        summary_text = (rep.summary or f"AI 多智体投研给出 {rep.rating}")[:360]
         _try_create(
             {
                 "source_type": "ai_research",
                 "source_id": str(rep.run_id),
+                "source_name": f"AI投研 #{rep.run_id}",
                 "symbol": sym,
                 "direction": direction,
                 "confidence": max(0.55, min(0.95, float(rep.confidence or 0.68))),
                 "score": round(float(rep.confidence or 0.68) * 100.0, 1),
                 "risk_level": (rep.risk_level or "medium").lower(),
-                "thesis": (rep.summary or f"AI 多智体投研给出 {rep.rating}")[:360],
-                "time_horizon": rep.timeframe or "1d",
-                "metadata": {"run_id": rep.run_id, "rating": rep.rating},
+                "timeframe": rep.timeframe or "1d",
+                "reasoning": summary_text,
+                "structured_output": {"run_id": rep.run_id, "rating": rep.rating},
             }
         )
 
@@ -207,19 +213,24 @@ async def auto_discover_signals(
         _try_create(
             {
                 "source_type": "market_scanner",
+                "source_name": "多市场动量雷达",
                 "symbol": item["symbol"],
                 "direction": item["direction"],
                 "confidence": round(min(0.88, item["score"] / 100.0), 2),
                 "score": item["score"],
                 "risk_level": "medium",
-                "thesis": (
+                "timeframe": "1d",
+                "reasoning": (
                     f"实时动量扫描命中：{item['symbol']} 现价 {px}，近5日 {item['ret5']:+.2f}%，"
                     f"量比 {item['vratio']:.2f}x，EMA7/20 结构{'多头排列' if item['direction'] == 'long' else '空头承压'}。"
                 ),
-                "time_horizon": "1d",
-                "entry_price": px,
-                "stop_loss": sl,
-                "take_profit": tp,
+                "structured_output": {
+                    "entry_price": px,
+                    "stop_loss": sl,
+                    "take_profit": tp,
+                    "ret5_pct": item["ret5"],
+                    "volume_ratio": item["vratio"],
+                },
             },
             entry_px=px,
         )

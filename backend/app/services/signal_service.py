@@ -40,6 +40,18 @@ class SignalService:
         from app.services.order_ticket_notifier import normalize_market_id
 
         resolved_market = data.get("market") or normalize_market_id(None, data["symbol"])
+        raw_source_id = data.get("source_id")
+        resolved_source_id: uuid.UUID | None = None
+        if isinstance(raw_source_id, uuid.UUID):
+            resolved_source_id = raw_source_id
+        elif raw_source_id is not None and str(raw_source_id).strip():
+            try:
+                resolved_source_id = uuid.UUID(str(raw_source_id).strip())
+            except ValueError:
+                resolved_source_id = uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"alphaloop:{data.get('source_type', 'signal')}:{str(raw_source_id).strip()}",
+                )
         sig = self._repo.create_signal(
             signal_id=signal_id,
             source_type=data["source_type"],
@@ -52,7 +64,7 @@ class SignalService:
             score=data.get("score"),
             risk_level=data.get("risk_level", "medium"),
             timeframe=data.get("timeframe"),
-            source_id=data.get("source_id"),
+            source_id=resolved_source_id,
             source_name=data.get("source_name"),
             expires_at=data.get("expires_at") or (now + timedelta(hours=24)),
             permission={"can_live_trade": data.get("can_live_trade", False)},
