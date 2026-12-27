@@ -2,1344 +2,1202 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
- Activity,
- ArrowRight,
- ArrowUpRight,
- BookPlus,
- CheckCircle2,
- ChevronDown,
- ChevronRight,
- Code2,
- Network,
- Newspaper,
- Radio,
- RotateCcw,
- Scale,
- ShieldAlert,
- Sparkles,
- Trash2,
- TrendingDown,
- TrendingUp,
+  Activity,
+  ArrowRight,
+  BookPlus,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Code2,
+  Database,
+  Loader2,
+  Network,
+  Radio,
+  RotateCcw,
+  Scale,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
 } from "lucide-react";
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import {
- useConfirmStrategyDraft,
- useGenerateStrategyDraft,
- usePublishResearchSignal,
- useResearchCandidates,
- useResearchReport,
- useSaveResearchToRag,
+  useConfirmStrategyDraft,
+  useGenerateStrategyDraft,
+  usePublishResearchSignal,
+  useResearchCandidates,
+  useResearchReport,
+  useSaveResearchToRag,
 } from "@/lib/hooks";
 import { inferMarketFromSymbol, MARKET_METAS, type MarketScopeId } from "@/lib/market";
 import { useToast } from "@/lib/toast";
-import { useTheme } from "@/theme/ThemeProvider";
 import type { AIResearchRun, AgentOpinion, StrategyDraftResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { AIReasoningTheater } from "./AIReasoningTheater";
-import { LiveReasoningPipeline, ReasoningReplayTimeline } from "./ReasoningProcessPanel";
+import {
+  extractLiveStage,
+  extractMarketSnapshot,
+  extractOrchestrationTrace,
+  mapBackendStageToStep,
+  type LiveDebateTurn,
+  type LiveToolCallItem,
+} from "./ReasoningProcessPanel";
 
-interface ResearchReportShowcaseProps {
- runs: AIResearchRun[];
- focusedRun: AIResearchRun | null;
- busy: boolean;
- effort: string;
- debateRounds: number;
- riskRounds: number;
- analysts: string[];
- activePrompt: string;
- activeModel: string;
- onRefillPrompt: (promptText: string) => void;
- onTriggerRun: (symbol: string, promptText?: string) => void;
- onDeleteRun?: (runId: number) => void;
- onOpenRag?: () => void;
+export interface ResearchReportShowcaseProps {
+  runs: AIResearchRun[];
+  focusedRun: AIResearchRun | null;
+  busy: boolean;
+  effort: string;
+  debateRounds: number;
+  riskRounds: number;
+  analysts: string[];
+  activePrompt: string;
+  activeModel: string;
+  onRefillPrompt: (promptText: string) => void;
+  onTriggerRun: (symbol: string, promptText?: string) => void;
+  onDeleteRun?: (runId: number) => void;
+  onOpenRag?: () => void;
 }
 
-const SEAT_ROLE_LABELS: Record<string, string> = {
- quant: "量化结构",
- market: "行情结构",
- news_macro: "宏观新闻",
- news: "宏观催化",
- radar_risk: "雷达风控",
- social: "社媒情绪",
- fundamentals: "基本面",
- bull: "多头立论",
- bull_researcher: "多头立论",
- bear: "空头反证",
- bear_devil_advocate: "空头反证",
- risk: "风控仲裁",
- cio_judge: "CIO 终裁",
-};
-
 const RATING_LABEL: Record<string, { zh: string; tone: "bull" | "bear" | "warn" }> = {
- buy: { zh: "买入做多", tone: "bull" },
- overweight: { zh: "偏多增持", tone: "bull" },
- hold: { zh: "观望持有", tone: "warn" },
- underweight: { zh: "偏空减持", tone: "bear" },
- sell: { zh: "卖出避险", tone: "bear" },
+  buy: { zh: "买入做多", tone: "bull" },
+  overweight: { zh: "偏多增持", tone: "bull" },
+  hold: { zh: "观望持有", tone: "warn" },
+  underweight: { zh: "偏空减持", tone: "bear" },
+  sell: { zh: "卖出避险", tone: "bear" },
 };
 
-const STANCE_BADGE: Record<string, { label: string; cls: string }> = {
- bullish: { label: "看多", cls: "border-bull/35 bg-bull-soft text-bull" },
- buy: { label: "看多", cls: "border-bull/35 bg-bull-soft text-bull" },
- long: { label: "看多", cls: "border-bull/35 bg-bull-soft text-bull" },
- bearish: { label: "看空", cls: "border-bear/35 bg-bear-soft text-bear" },
- sell: { label: "看空", cls: "border-bear/35 bg-bear-soft text-bear" },
- short: { label: "看空", cls: "border-bear/35 bg-bear-soft text-bear" },
- cautious: { label: "谨慎", cls: "border-accent/35 bg-accent-soft text-accent-text" },
- neutral: { label: "中性", cls: "border-border bg-surface text-text-2" },
+const RISK_LABEL: Record<string, { zh: string; cls: string }> = {
+  low: { zh: "低风险", cls: "text-bull" },
+  medium: { zh: "中风险", cls: "text-warn" },
+  high: { zh: "高风险", cls: "text-bear" },
+  extreme: { zh: "极高风险", cls: "text-bear" },
 };
 
-function getStanceMeta(stance: string) {
- const k = (stance || "neutral").toLowerCase();
- for (const [key, val] of Object.entries(STANCE_BADGE)) {
- if (k.includes(key)) return val;
+const STANCE_LABEL: Record<string, { label: string; cls: string }> = {
+  bullish: { label: "看多", cls: "text-bull" },
+  buy: { label: "看多", cls: "text-bull" },
+  long: { label: "看多", cls: "text-bull" },
+  bearish: { label: "看空", cls: "text-bear" },
+  sell: { label: "看空", cls: "text-bear" },
+  short: { label: "看空", cls: "text-bear" },
+  cautious: { label: "谨慎", cls: "text-warn" },
+  neutral: { label: "中性", cls: "text-text-2" },
+};
+
+function getStanceMeta(stance?: string) {
+  const k = (stance || "neutral").toLowerCase();
+  for (const [key, val] of Object.entries(STANCE_LABEL)) {
+    if (k.includes(key)) return val;
   }
- return STANCE_BADGE.neutral;
+  return STANCE_LABEL.neutral;
+}
+
+function parseUtcMs(raw?: string | null): number {
+  if (!raw) return Date.now();
+  const s = raw.trim();
+  const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) ? s : `${s.replace(" ", "T")}Z`;
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+/** Extract clean valuation / price KPIs from live tool_calls summary when available. */
+function extractFundKpis(toolCalls: LiveToolCallItem[]): Array<{ label: string; value: string }> {
+  const priceTool = toolCalls.find((t) => t.tool === "get_price_and_technicals");
+  if (!priceTool?.summary) return [];
+  const txt = priceTool.summary;
+  const kpis: Array<{ label: string; value: string }> = [];
+  const patterns: Array<[string, RegExp]> = [
+    ["PE", /PE=([0-9.]+)/],
+    ["PB", /PB=([0-9.]+)/],
+    ["ROE", /ROE=([0-9.]+%)/],
+    ["总市值", /总市值=([0-9.]+亿)/],
+    ["净利同比", /净利同比=([+-]?[0-9.]+%)/],
+    ["Hurst", /Hurst=([0-9.]+)/],
+  ];
+  const factorTool = toolCalls.find((t) => t.tool === "get_factor_lab_scores");
+  const combined = `${txt} ${factorTool?.summary ?? ""}`;
+  for (const [label, rx] of patterns) {
+    const m = combined.match(rx);
+    if (m?.[1]) kpis.push({ label, value: m[1] });
+  }
+  return kpis;
+}
+
+/** Render inline [E#] citations as interactive subtle pill badges. */
+function CitedText({
+  text,
+  onCiteClick,
+}: {
+  text: string;
+  onCiteClick?: (eid: string) => void;
+}) {
+  if (!text) return null;
+  const parts = text.split(/(\[E\d+\])/g);
+  return (
+    <>
+      {parts.map((part, idx) => {
+        const match = part.match(/^\[(E\d+)\]$/);
+        if (match) {
+          const eid = match[1];
+          return (
+            <button
+              key={`${eid}-${idx}`}
+              type="button"
+              onClick={() => onCiteClick?.(eid)}
+              className="mx-0.5 inline-flex items-center rounded bg-accent-soft px-1.5 py-0.5 align-baseline font-mono text-[10.5px] font-semibold text-accent-text transition hover:bg-accent/25"
+              title={`查看实盘证据 ${eid}`}
+            >
+              {eid}
+            </button>
+          );
+        }
+        return <span key={idx}>{part}</span>;
+      })}
+    </>
+  );
 }
 
 export function ResearchReportShowcase({
- runs,
- focusedRun,
- busy,
- effort,
- debateRounds,
- riskRounds,
- analysts,
- activePrompt,
- activeModel,
- onRefillPrompt,
- onTriggerRun,
- onDeleteRun,
- onOpenRag,
+  runs,
+  focusedRun,
+  busy,
+  effort,
+  debateRounds,
+  riskRounds,
+  analysts,
+  activePrompt,
+  activeModel,
+  onRefillPrompt,
+  onTriggerRun,
+  onDeleteRun,
+  onOpenRag,
 }: ResearchReportShowcaseProps) {
- const navigate = useNavigate();
- const { notify } = useToast();
- const { isDark } = useTheme();
- const [viewMode, setViewMode] = useState<"brief" | "dag">("brief");
- const [draft, setDraft] = useState<StrategyDraftResponse | null>(null);
- const [confirmedStrategyId, setConfirmedStrategyId] = useState<string | null>(null);
- const [showDraftJson, setShowDraftJson] = useState(false);
- const [confirmHeaderDelete, setConfirmHeaderDelete] = useState(false);
- const [savedRagRunIds, setSavedRagRunIds] = useState<Record<number, boolean>>({});
- const [activeSeatDetail, setActiveSeatDetail] = useState<{ role: string; title: string; op: AgentOpinion } | null>(null);
+  const navigate = useNavigate();
+  const { notify } = useToast();
+  const [viewMode, setViewMode] = useState<"report" | "graph">("report");
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [thinkingTab, setThinkingTab] = useState<"evidence" | "briefs" | "debate">("evidence");
+  const [highlightedEid, setHighlightedEid] = useState<string | null>(null);
+  const [selectedAnalystKey, setSelectedAnalystKey] = useState<string>("market");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [savedRagRunIds, setSavedRagRunIds] = useState<Record<number, boolean>>({});
+  const [draft, setDraft] = useState<StrategyDraftResponse | null>(null);
+  const [confirmedStrategyId, setConfirmedStrategyId] = useState<string | null>(null);
+  const [showDraftJson, setShowDraftJson] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0.1);
 
- const isRunWorking =
- busy ||
- focusedRun?.status === "running" ||
- focusedRun?.status === "pending";
+  const isRunWorking =
+    focusedRun?.status === "running" ||
+    focusedRun?.status === "pending" ||
+    (busy && !focusedRun);
 
- useEffect(() => {
- if (isRunWorking) {
- setViewMode("brief");
- }
- }, [isRunWorking]);
+  const reportRunId =
+    focusedRun && (focusedRun.status === "completed" || focusedRun.status === "degraded")
+      ? focusedRun.id
+      : null;
 
- useEffect(() => {
- setConfirmHeaderDelete(false);
- setActiveSeatDetail(null);
- }, [focusedRun?.id]);
+  const { data: report, isLoading: reportLoading } = useResearchReport(reportRunId);
+  const { data: candidates } = useResearchCandidates(reportRunId);
+  const generateDraft = useGenerateStrategyDraft();
+  const confirmDraft = useConfirmStrategyDraft();
+  const publishSignal = usePublishResearchSignal();
+  const saveToRag = useSaveResearchToRag();
 
- const shouldLoadReport =
- focusedRun != null && (focusedRun.status === "completed" || focusedRun.status === "degraded");
- const { data: report, isLoading: reportLoading } = useResearchReport(
- shouldLoadReport ? focusedRun.id : null
-  );
- const { data: candidates } = useResearchCandidates(
- focusedRun?.status === "completed" ? focusedRun.id : null
-  );
+  useEffect(() => {
+    setConfirmDelete(false);
+    setHighlightedEid(null);
+    if (!isRunWorking) {
+      setThinkingOpen(false);
+    }
+  }, [focusedRun?.id, isRunWorking]);
 
- const publishSignal = usePublishResearchSignal();
- const generateDraft = useGenerateStrategyDraft();
- const confirmDraft = useConfirmStrategyDraft();
- const saveToRag = useSaveResearchToRag();
+  useEffect(() => {
+    if (!isRunWorking) return;
+    const baseMs = parseUtcMs(focusedRun?.started_at);
+    const update = () => setElapsedSec(Math.max(0.1, (Date.now() - baseMs) / 1000));
+    update();
+    const id = window.setInterval(update, 500);
+    return () => window.clearInterval(id);
+  }, [isRunWorking, focusedRun?.id, focusedRun?.started_at]);
 
- const resolvedSymbol = focusedRun?.symbol ?? "—";
- const isMacroRun = resolvedSymbol === "MACRO" || resolvedSymbol === "ALL-MARKET" || focusedRun?.asset_type === "macro";
- const marketId: MarketScopeId =
- focusedRun?.asset_type && focusedRun.asset_type in MARKET_METAS
+  const liveStage = extractLiveStage(focusedRun);
+  const orchTrace = extractOrchestrationTrace(focusedRun);
+  const snapshot = extractMarketSnapshot(focusedRun);
+
+  const toolCalls: LiveToolCallItem[] = useMemo(() => {
+    const fromTrace = Array.isArray(orchTrace?.tool_calls) ? (orchTrace.tool_calls as LiveToolCallItem[]) : [];
+    const fromLive = Array.isArray(liveStage?.tool_calls) ? liveStage.tool_calls : [];
+    return fromTrace.length >= fromLive.length ? fromTrace : fromLive;
+  }, [orchTrace, liveStage]);
+
+  const specialistBriefs: Record<string, { label?: string; content?: string }> = useMemo(() => {
+    const fromTrace = (orchTrace?.specialist_briefs && typeof orchTrace.specialist_briefs === "object"
+      ? orchTrace.specialist_briefs : {}) as Record<string, { label?: string; content?: string }>;
+    const fromLive = (liveStage?.specialist_briefs && typeof liveStage.specialist_briefs === "object"
+      ? liveStage.specialist_briefs : {}) as Record<string, { label?: string; content?: string }>;
+    return Object.keys(fromTrace).length >= Object.keys(fromLive).length ? fromTrace : fromLive;
+  }, [orchTrace, liveStage]);
+
+  const debateTranscript: LiveDebateTurn[] = useMemo(() => {
+    const fromTrace = Array.isArray(orchTrace?.debate_transcript) ? (orchTrace.debate_transcript as LiveDebateTurn[]) : [];
+    const fromLive = Array.isArray(liveStage?.debate_transcript) ? liveStage.debate_transcript : [];
+    return fromTrace.length >= fromLive.length ? fromTrace : fromLive;
+  }, [orchTrace, liveStage]);
+
+  const discoveredPicks = useMemo(() => {
+    const raw = orchTrace?.discovered_picks;
+    return Array.isArray(raw)
+      ? (raw as Array<{
+          symbol: string;
+          name?: string;
+          role_in_chain?: string;
+          metric?: string;
+          thesis?: string;
+          catalyst?: string;
+          risk?: string;
+          horizon?: string;
+        }>)
+      : [];
+  }, [orchTrace]);
+
+  const fundKpis = useMemo(() => extractFundKpis(toolCalls), [toolCalls]);
+
+  const resolvedSymbol = focusedRun?.symbol || "RESEARCH";
+  const isMacroOrBoard =
+    resolvedSymbol === "MACRO" ||
+    resolvedSymbol.startsWith("SECTOR:") ||
+    resolvedSymbol.startsWith("BOARD:") ||
+    resolvedSymbol.startsWith("INDUSTRY:");
+
+  const resolvedMarketId: MarketScopeId =
+    focusedRun?.asset_type && focusedRun.asset_type in MARKET_METAS
       ? (focusedRun.asset_type as MarketScopeId)
-      : focusedRun?.symbol
-      ? inferMarketFromSymbol(focusedRun.symbol)
-      : "all";
- const marketMeta = MARKET_METAS[marketId] ?? MARKET_METAS.all;
- const primaryCandidate = candidates?.[0] ?? null;
+      : inferMarketFromSymbol(resolvedSymbol);
+  const marketMeta = MARKET_METAS[resolvedMarketId] ?? MARKET_METAS.all;
 
- const handleOpenDraftModal = (candidateId: string) => {
- setConfirmedStrategyId(null);
- generateDraft.mutate(
-      { candidateId },
-      {
- onSuccess: (res) => {
- setDraft(res);
- if (!res.dsl_valid) {
- notify("策略规则存在校验警告", "请查看弹窗中的校验提示并调整", "amber");
-          }
-        },
- onError: (e) =>
- notify("生成策略规则失败", e instanceof Error ? e.message : "请检查模型配置", "bear"),
-      }
-    );
-  };
-
- const displayPrompt =
+  const displayPrompt =
     (typeof focusedRun?.runtime_config?.user_prompt === "string" && focusedRun.runtime_config.user_prompt) ||
- activePrompt ||
-    "";
- const displayModel =
+    activePrompt ||
+    `${resolvedSymbol} 深度投研分析`;
+
+  const displayModel =
     (typeof focusedRun?.runtime_config?.llm_provider === "string" && focusedRun.runtime_config.llm_provider) ||
- activeModel ||
-    "deepseek";
- const displayTimeframe =
-    (typeof focusedRun?.runtime_config?.timeframe === "string" && focusedRun.runtime_config.timeframe) ||
- report?.timeframe ||
-    "1d";
+    activeModel ||
+    "LLM";
 
- const opinions = useMemo(() => Object.entries(report?.agent_opinions ?? {}), [report]);
- const bullEntry = opinions.find(
-    ([role, op]) => role.toLowerCase().includes("bull") || String(op.stance).toLowerCase().includes("bull")
-  );
- const bearEntry = opinions.find(
-    ([role, op]) => role.toLowerCase().includes("bear") || String(op.stance).toLowerCase().includes("bear")
-  );
- const analystCards: Array<{ key: string; title: string; op?: AgentOpinion }> = [
-    { key: "market", title: "行情与技术结构", op: report?.agent_opinions?.market },
-    { key: "news", title: "新闻与事件催化", op: report?.agent_opinions?.news },
-    { key: "social", title: "社媒与资金情绪", op: report?.agent_opinions?.social },
-    { key: "fundamentals", title: "基本面与风控审计", op: report?.agent_opinions?.fundamentals },
- ];
+  const displayTimeframe =
+    (typeof focusedRun?.runtime_config?.timeframe === "string" && focusedRun.runtime_config.timeframe) || "1d";
 
- const ratingKey = (report?.rating || focusedRun?.rating || "hold").toLowerCase();
- const ratingMeta = RATING_LABEL[ratingKey] ?? { zh: report?.rating || "中性观望", tone: "warn" as const };
- const confPct = Math.round(((report?.confidence ?? focusedRun?.confidence) ?? 0) * 100);
- const uncertPct = Math.round((report?.uncertainty ?? 0.5) * 100);
-
-  const bullScore = bullEntry ? Math.round((bullEntry[1].confidence ?? 0.5) * 100) : 50;
-
-  const orchTrace = useMemo(() => {
-    const raw = focusedRun?.runtime_config?.orchestration_trace;
-    if (!raw || typeof raw !== "object") return null;
-    return raw as {
-      engine?: string;
-      research_mode?: string;
-      research_horizon?: string;
-      investment_philosophy?: string | null;
-      llm_error?: string | null;
-      skills_applied?: string[];
-      tool_calls?: Array<{
-        evidence_id: string;
-        tool: string;
-        agent: string;
-        summary: string;
-        latency_ms: number;
-      }>;
-      debate_transcript?: Array<{
-        round: number;
-        speaker: string;
-        label: string;
-        stance: string;
-        content: string;
-      }>;
-      discovered_picks?: Array<{
-        symbol: string;
-        name?: string;
-        role_in_chain?: string;
-        metric?: string;
-        thesis?: string;
-        catalyst?: string;
-        risk?: string;
-        horizon?: string;
-      }>;
-      total_tokens?: number;
-      total_latency_ms?: number;
-    };
-  }, [focusedRun]);
-
-  const discoveredPicks = useMemo(
-    () => (Array.isArray(orchTrace?.discovered_picks) ? orchTrace.discovered_picks : []),
-    [orchTrace]
-  );
-
-  const researchModeBadge = useMemo(() => {
+  const modeBadge = useMemo(() => {
     const cfg = focusedRun?.runtime_config as Record<string, unknown> | undefined;
     const mode = String(cfg?.research_mode || orchTrace?.research_mode || "");
     const phil = String(cfg?.investment_philosophy || orchTrace?.investment_philosophy || "");
     const horizon = String(cfg?.research_horizon || orchTrace?.research_horizon || "");
     if (mode === "philosophy") return phil ? `投资理念 · ${phil}` : "投资理念大师研判";
-    if (mode === "industry_discovery") return "产业前景 · 潜力公司挖掘";
-    if (mode === "board_screening") return "热门榜单 · 短期异动掘金";
-    if (horizon === "long") return "标的研判 · 中长线配置";
-    if (horizon === "short") return "标的研判 · 短期波段";
-    return "";
+    if (mode === "industry_discovery") return "产业前景挖潜力股";
+    if (mode === "board_screening") return "热门榜单短期掘金";
+    if (horizon === "long") return "中长线配置";
+    if (horizon === "short") return "短期波段";
+    return "标的深度研判";
   }, [focusedRun, orchTrace]);
- const bearScore = bearEntry ? Math.round((bearEntry[1].confidence ?? 0.5) * 100) : 50;
- const scoreSum = Math.max(1, bullScore + bearScore);
- const bullSharePct = Math.round((bullScore / scoreSum) * 100);
 
- const sectorAnchors = useMemo(() => {
- const live = (focusedRun?.runtime_config as Record<string, unknown> | undefined)?.live_stage as
-      | Record<string, unknown>
-      | undefined;
- const snap = live?.market_snapshot as Record<string, unknown> | undefined;
- const raw = snap?.anchors;
- return Array.isArray(raw)
-      ? (raw as Array<{ symbol: string; label?: string; last_close: number; change_pct: number; rsi14?: number }>)
-      : [];
-  }, [focusedRun]);
+  const opinions = useMemo(() => Object.entries(report?.agent_opinions ?? {}), [report]);
+  useEffect(() => {
+    if (opinions.length > 0 && !opinions.some(([k]) => k === selectedAnalystKey)) {
+      setSelectedAnalystKey(opinions[0][0]);
+    }
+  }, [opinions, selectedAnalystKey]);
 
-  // Empty initial state before any run exists
- if (!focusedRun && !busy) {
- return (
-      <div className="flex min-h-[540px] flex-col items-center justify-center rounded-2xl border border-border bg-card p-10 text-center">
-        <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-accent/35 bg-accent-soft text-accent-text">
-          <Sparkles className="size-6" />
-        </div>
-        <h3 className="font-display text-[20px] font-bold text-text">
-          输入全市场主题、行业赛道或个股/币种，开启多 Agent 深度研判
-        </h3>
-        <p className="mt-2 max-w-[56ch] text-[13.5px] leading-relaxed text-text-2">
-          支持行业板块成分横截面对比、A股/港股/美股/加密货币聚合分析，协调 4 席分析师与多空辩论，直接输出可带入策略工坊的方向与风控参数。
-        </p>
-        <div className="mt-6 flex flex-wrap justify-center gap-2.5">
-          <VoltButton size="sm" onClick={() => onTriggerRun("SECTOR:a_nev_battery", "评估沪深A股新能源与锂电行业当前趋势结构、资金强弱与轮动风险")}>
-            试跑：A股新能源行业轮动
-          </VoltButton>
-          <VoltButton size="sm" variant="secondary" onClick={() => onTriggerRun("SECTOR:us_ai_semi", "分析美股 AI算力与半导体板块整体景气度、龙头分化与多空策略机会")}>
-            试跑：美股 AI 半导体赛道
-          </VoltButton>
-        </div>
-      </div>
+  const bullOp = opinions.find(([k, v]) => k.includes("bull") || String(v.stance).toLowerCase().includes("bull"));
+  const bearOp = opinions.find(([k, v]) => k.includes("bear") || String(v.stance).toLowerCase().includes("bear"));
+  const bullScore = bullOp ? Math.round((bullOp[1].confidence ?? 0.5) * 100) : 50;
+  const bearScore = bearOp ? Math.round((bearOp[1].confidence ?? 0.5) * 100) : 50;
+  const bullSharePct = Math.round((bullScore / Math.max(1, bullScore + bearScore)) * 100);
+
+  const ratingKey = (report?.rating || focusedRun?.rating || "hold").toLowerCase();
+  const ratingMeta = RATING_LABEL[ratingKey] ?? { zh: report?.rating || "观望持有", tone: "warn" as const };
+  const riskMeta = RISK_LABEL[(report?.risk_level || "medium").toLowerCase()] ?? RISK_LABEL.medium;
+  const confPct = Math.round(((report?.confidence ?? focusedRun?.confidence) ?? 0) * 100);
+  const uncertPct = Math.round((report?.uncertainty ?? 0.5) * 100);
+
+  const totalTokens = typeof orchTrace?.total_tokens === "number" ? orchTrace.total_tokens : null;
+  const totalLatencyMs = typeof orchTrace?.total_latency_ms === "number" ? orchTrace.total_latency_ms : null;
+  const primaryCandidate = (candidates ?? [])[0] ?? null;
+
+  const handleCiteClick = (eid: string) => {
+    setThinkingOpen(true);
+    setThinkingTab("evidence");
+    setHighlightedEid(eid);
+  };
+
+  const handleOpenDraftModal = (candidateId: string) => {
+    setConfirmedStrategyId(null);
+    setShowDraftJson(false);
+    generateDraft.mutate(
+      { candidateId },
+      {
+        onSuccess: (res) => setDraft(res),
+        onError: (e) => notify("生成策略草案失败", e instanceof Error ? e.message : "请重试", "bear"),
+      }
     );
-  }
+  };
 
- return (
-    <div className="space-y-4">
-      {/* Unified Stage Header: Target + Prompt Headline + View Switcher */}
-      <div className="rounded-2xl border border-border bg-card p-5 shadow-card">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1 space-y-2">
-            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-              <span className="rounded-md border border-accent/35 bg-accent-soft px-2 py-0.5 font-semibold text-accent-text">
-                {focusedRun ? `#${focusedRun.id}` : "NEW"} · {isMacroRun ? "MACRO · 全球宏观主题" : resolvedSymbol}
-              </span>
-              <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-text-2">
-                {isMacroRun ? "跨市场聚合 · 宏观与行业轮动" : `${marketMeta.label} · ${marketMeta.settlement}`}
-              </span>
-              <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-text-3">
-                {displayModel} · {displayTimeframe} · 对抗{debateRounds}轮 · 风控{riskRounds}轮
-              </span>
-            </div>
-            <h2 className="font-display text-[19px] font-bold leading-snug text-text">
-              {displayPrompt || `${resolvedSymbol} 多智能体投研结构与风险裁决`}
-            </h2>
-          </div>
+  const activeStageNum = mapBackendStageToStep(liveStage?.stage, focusedRun?.status);
+  const liveStages = [
+    { num: 1, label: "并发采集实盘工具与行情", detail: toolCalls.length > 0 ? `已入账 ${toolCalls.length} 条真实证据` : "拉取 K 线、估值、公告、快讯与雷达" },
+    { num: 2, label: "多席专精分析师并行研判", detail: Object.keys(specialistBriefs).length > 0 ? `${Object.keys(specialistBriefs).length} 席简报已产出` : "基于 [E#] 证据撰写独立分析" },
+    { num: 3, label: "Bull vs Bear 对抗交锋", detail: liveStage?.stage === "debate_bull" ? "多头研究员立论中" : liveStage?.stage === "debate_bear" ? "空头质证官反驳与事前验尸中" : debateTranscript.length > 0 ? `已完成 ${debateTranscript.length} 轮交锋` : "等待前序简报" },
+    { num: 4, label: "CIO 终裁与结构化合成", detail: activeStageNum === 4 ? "正在生成最终研报与候选清单" : "等待多空收敛" },
+  ];
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {focusedRun && focusedRun.status === "completed" && report && !isRunWorking && (
-              savedRagRunIds[focusedRun.id] ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenRag?.()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-bull/40 bg-bull-soft px-2.5 py-1.5 font-mono text-[11px] font-semibold text-bull transition hover:bg-bull/20"
-                >
-                  <CheckCircle2 className="size-3.5" /> 已存知识库 · 去查看
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={saveToRag.isPending}
-                  onClick={() =>
-                    saveToRag.mutate(focusedRun.id, {
-                      onSuccess: (res) => {
-                        setSavedRagRunIds((prev) => ({ ...prev, [focusedRun.id]: true }));
-                        notify(
-                          "已存入 RAG 知识库",
-                          `${res.filename}（${res.chunks_created} 个索引分片），后续多智体辩论将自动召回`,
-                          "bull"
-                        );
-                      },
-                      onError: (e) =>
-                        notify("存入知识库失败", e instanceof Error ? e.message : "请稍后重试", "bear"),
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-2 transition hover:border-accent/45 hover:text-accent-text disabled:opacity-50"
-                >
-                  <BookPlus className="size-3.5" /> {saveToRag.isPending ? "入库中…" : "存知识库"}
-                </button>
-              )
-            )}
+  if (!focusedRun) return null;
 
-            {displayPrompt && !isRunWorking && (
-              <button
- type="button"
- onClick={() => onRefillPrompt(displayPrompt)}
- className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-2 transition hover:border-accent/45 hover:text-accent-text"
-              >
-                <RotateCcw className="size-3.5" /> 追问 / 重跑
-              </button>
-            )}
+  const activeOpinionEntry = opinions.find(([k]) => k === selectedAnalystKey) ?? opinions[0];
 
-            {focusedRun && onDeleteRun && !isRunWorking && (
-              confirmHeaderDelete ? (
-                <div className="inline-flex items-center gap-1 rounded-lg border border-bear/40 bg-bear/10 px-2 py-1 font-mono text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeleteRun(focusedRun.id);
-                      setConfirmHeaderDelete(false);
-                    }}
-                    className="rounded bg-bear px-2 py-0.5 font-semibold text-white hover:opacity-90"
-                  >
-                    确认删除
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmHeaderDelete(false)}
-                    className="rounded px-1.5 py-0.5 text-text-2 hover:text-text"
-                  >
-                    取消
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmHeaderDelete(true)}
-                  title="删除当前投研档案"
-                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[11px] text-text-3 transition hover:border-bear/45 hover:bg-bear-soft hover:text-bear"
-                >
-                  <Trash2 className="size-3.5" /> 删除
-                </button>
-              )
-            )}
-
-            {/* Clean View Switcher: Brief Showcase vs Live DAG Graph */}
-            <div className="inline-flex rounded-[8px] border border-border bg-surface p-0.5 font-mono text-[11px]">
-              <button
- type="button"
- onClick={() => setViewMode("brief")}
- className={cn(
-                  "rounded-[6px] px-3 py-1 transition",
- viewMode === "brief"
-                    ? "volt-nav-active bg-nav-sel font-semibold text-on-nav-sel"
-                    : "text-text-2 hover:text-text"
-                )}
-              >
-                投研简报
-              </button>
-              <button
- type="button"
- onClick={() => setViewMode("dag")}
- className={cn(
-                  "inline-flex items-center gap-1 rounded-[6px] px-3 py-1 transition",
- viewMode === "dag"
-                    ? "volt-nav-active bg-nav-sel font-semibold text-on-nav-sel"
-                    : "text-text-2 hover:text-text"
-                )}
-              >
-                <Network className="size-3" /> 推演图谱
-              </button>
-            </div>
-          </div>
+  return (
+    <div className="mx-auto w-full max-w-[880px] space-y-6 pb-8">
+      {/* 1. Minimal Sticky-Feel Thread Top Bar (Flat, zero box clutter) */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {!isMacroOrBoard && <SymbolIcon symbol={resolvedSymbol} size={22} />}
+          <span className="font-mono text-[13px] font-semibold text-text">
+            {resolvedSymbol}
+          </span>
+          <span className="text-text-3">·</span>
+          <span className="text-[12.5px] font-medium text-accent-text">{modeBadge}</span>
+          <span className="hidden text-text-3 sm:inline">·</span>
+          <span className="hidden font-mono text-[11.5px] text-text-3 sm:inline">
+            #{focusedRun.id} · {displayModel}
+          </span>
         </div>
 
-        {/* Active Participating Seats Strip — ONLY renders real seats that actually spoke (zero dead '待命' cards) */}
-        {!isRunWorking && focusedRun?.status !== "failed" && report && opinions.length > 0 && (
-          <div className="mt-3.5 space-y-2 border-t border-border pt-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {opinions.map(([role, op]) => {
-                const title = SEAT_ROLE_LABELS[role.toLowerCase()] ?? role;
-                const metaSt = getStanceMeta(op.stance);
-                const seatPct = Math.round((op.confidence ?? 0.5) * 100);
-                const selected = activeSeatDetail?.role === role;
-                return (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => setActiveSeatDetail(selected ? null : { role, title, op })}
-                    className={cn(
-                      "flex min-w-[132px] flex-1 flex-col justify-between gap-1 rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11px] transition",
-                      selected
-                        ? "border-accent bg-accent-soft/70 shadow-card"
-                        : "border-border bg-surface/85 hover:border-accent/45 hover:bg-surface-hover"
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate font-semibold text-text">{title}</span>
-                      <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-bold", metaSt.cls)}>
-                        {metaSt.label}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-surface-2">
-                        <div
-                          className="h-full rounded-full bg-accent transition-all duration-300"
-                          style={{ width: `${Math.max(12, seatPct)}%` }}
-                        />
-                      </div>
-                      <span className="tnum text-[11px] text-text-3">{seatPct}%</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-            {activeSeatDetail && (
-              <div className="rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-[12.5px] leading-relaxed text-text-2">
-                <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                  <span className="font-semibold text-accent-text">
-                    {activeSeatDetail.title} · 席位观点详情
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveSeatDetail(null)}
-                    className="text-text-3 hover:text-text"
-                  >
-                    收起
-                  </button>
-                </div>
-                <p>{activeSeatDetail.op.reasoning || "暂无详细阐述"}</p>
-              </div>
-            )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Clean View Switcher: Report vs Real Graph */}
+          <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-[12px]">
+            <button
+              type="button"
+              onClick={() => setViewMode("report")}
+              className={cn(
+                "rounded-md px-2.5 py-1 font-medium transition",
+                viewMode === "report"
+                  ? "bg-card text-text shadow-sm"
+                  : "text-text-2 hover:text-text"
+              )}
+            >
+              研报正文
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("graph")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition",
+                viewMode === "graph"
+                  ? "bg-card text-text shadow-sm"
+                  : "text-text-2 hover:text-text"
+              )}
+            >
+              <Network className="size-3.5" />
+              推演图谱
+            </button>
           </div>
-        )}
-      </div>
 
-      {/* Main Content Area: Either Editorial Brief Showcase OR Switchable DAG Graph */}
+          {focusedRun.status === "completed" && report && !isRunWorking && (
+            <>
+              <button
+                type="button"
+                disabled={saveToRag.isPending}
+                onClick={() => {
+                  if (savedRagRunIds[focusedRun.id]) {
+                    onOpenRag?.();
+                    return;
+                  }
+                  saveToRag.mutate(focusedRun.id, {
+                    onSuccess: (res) => {
+                      setSavedRagRunIds((prev) => ({ ...prev, [focusedRun.id]: true }));
+                      notify("已归档到知识库", `${res.filename}（${res.chunks_created} 个片段）`, "bull");
+                    },
+                    onError: (e) => notify("入库失败", e instanceof Error ? e.message : "请重试", "bear"),
+                  });
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition",
+                  savedRagRunIds[focusedRun.id]
+                    ? "border-bull/40 bg-bull-soft/40 text-bull"
+                    : "border-border bg-transparent text-text-2 hover:border-border-hover hover:text-text"
+                )}
+                title="将研报存入私有 RAG 知识库"
+              >
+                {savedRagRunIds[focusedRun.id] ? <Check className="size-3.5" /> : <BookPlus className="size-3.5" />}
+                <span className="hidden sm:inline">{savedRagRunIds[focusedRun.id] ? "已存库" : "存知识库"}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={generateDraft.isPending}
+                onClick={() => {
+                  if (primaryCandidate) handleOpenDraftModal(primaryCandidate.id);
+                  else navigate(`/factory?keyword=${encodeURIComponent(isMacroOrBoard ? "SPY" : report.symbol)}`);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-medium text-text-2 transition hover:border-accent/50 hover:text-accent-text"
+                title="转为可执行策略草案去回测"
+              >
+                <Code2 className="size-3.5" />
+                <span className="hidden sm:inline">转策略</span>
+              </button>
+            </>
+          )}
+
+          {!isRunWorking && (
+            <button
+              type="button"
+              onClick={() => onRefillPrompt(displayPrompt)}
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-[12px] text-text-2 transition hover:border-border-hover hover:text-text"
+              title="重新发起此研究"
+            >
+              <RotateCcw className="size-3.5" />
+            </button>
+          )}
+
+          {onDeleteRun && !isRunWorking && (
+            confirmDelete ? (
+              <div className="inline-flex items-center gap-1 rounded-lg border border-bear/45 bg-bear-soft px-2 py-1 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteRun(focusedRun.id);
+                    setConfirmDelete(false);
+                  }}
+                  className="font-semibold text-bear hover:underline"
+                >
+                  确认删除
+                </button>
+                <button type="button" onClick={() => setConfirmDelete(false)} className="text-text-2">
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center rounded-lg border border-border p-1.5 text-text-3 transition hover:border-bear/40 hover:text-bear"
+                title="删除此研究"
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            )
+          )}
+        </div>
+      </header>
+
+      {/* 2. Research Query Title (Editorial H1) */}
+      <h1 className="font-display text-[24px] font-bold leading-snug tracking-[-0.02em] text-text sm:text-[26px]">
+        {displayPrompt}
+      </h1>
+
+      {/* 3. Main View Switch: Real Graph vs Perplexity Magazine Report */}
       <AnimatePresence mode="wait">
-        {viewMode === "dag" ? (
+        {viewMode === "graph" ? (
           <motion.div
- key="dag-view"
- initial={{ opacity: 0, y: 6 }}
- animate={{ opacity: 1, y: 0 }}
- exit={{ opacity: 0, y: -4 }}
- transition={{ duration: 0.2 }}
+            key="graph"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16 }}
           >
             <AIReasoningTheater
- runs={runs}
- activeRunId={focusedRun?.id ?? null}
- busy={busy}
- effort={effort}
- debateRounds={debateRounds}
- riskRounds={riskRounds}
- analysts={analysts}
- activePrompt={displayPrompt}
- activeModel={displayModel}
- embedded
- onRefillPrompt={onRefillPrompt}
- onTriggerRun={onTriggerRun}
- onExpandRun={() => setViewMode("brief")}
+              runs={runs}
+              activeRunId={focusedRun.id}
+              busy={busy}
+              effort={effort}
+              debateRounds={debateRounds}
+              riskRounds={riskRounds}
+              analysts={analysts}
+              activePrompt={displayPrompt}
+              activeModel={displayModel}
+              embedded
+              onRefillPrompt={onRefillPrompt}
+              onTriggerRun={onTriggerRun}
+              onExpandRun={() => setViewMode("report")}
             />
           </motion.div>
         ) : (
           <motion.div
- key="brief-view"
- initial={{ opacity: 0, y: 6 }}
- animate={{ opacity: 1, y: 0 }}
- exit={{ opacity: 0, y: -4 }}
- transition={{ duration: 0.2 }}
- className="space-y-4"
+            key="report"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16 }}
+            className="space-y-8"
           >
+            {/* A. Real-Time Thinking Chain (Expanded while running, sleek 1-line disclosure when done) */}
             {isRunWorking ? (
-              <LiveReasoningPipeline
- run={focusedRun}
- symbol={resolvedSymbol}
- marketMeta={marketMeta}
- modelName={displayModel}
- timeframe={displayTimeframe}
- debateRounds={debateRounds}
- riskRounds={riskRounds}
- analysts={analysts}
- promptText={displayPrompt}
-              />
-            ) : reportLoading ? (
-              <div className="flex justify-center rounded-2xl border border-border bg-card py-14 shadow-card">
-                <div className="flex items-center gap-2 rounded-full border border-border bg-surface px-4 py-2 text-[12px] text-text-2">
-                  <span className="size-2 animate-pulse rounded-full bg-accent" />
-                  <span>加载研报详情…</span>
-                </div>
-              </div>
-            ) : focusedRun?.status === "failed" || !report ? (
-              <div className="space-y-3 rounded-2xl border border-bear/35 bg-bear/8 p-6 shadow-card">
+              <section className="space-y-5 rounded-xl border border-border bg-surface/40 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 font-display text-[15px] font-bold text-text">
-                    <ShieldAlert className="size-4 text-bear" />
-                    {focusedRun?.status === "failed"
-                      ? "推演失败 · 上游大模型调用异常（已拒绝输出任何假结论）"
-                      : "该研究暂无结构化研报内容"}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Link
-                      to="/settings?tab=connections&group=model"
-                      className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-popover px-3 py-1.5 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent-soft"
-                    >
-                      检查模型与分组配置 <ArrowRight className="size-3" />
-                    </Link>
+                  <div className="flex items-center gap-2.5 text-[13.5px] font-semibold text-text">
+                    <Loader2 className="size-4 animate-spin text-accent-text" />
+                    <span>{liveStage?.detail || "多智能体正在并发采集实盘数据与交叉研判…"}</span>
                   </div>
+                  <span className="tnum font-mono text-[12px] text-text-2">
+                    {elapsedSec.toFixed(1)}s
+                  </span>
                 </div>
-                <p className="text-[13px] leading-relaxed text-text-2">
-                  系统已彻底关闭降级假报告兜底，避免在接口报错时混淆真实 AI 研判。请检查模型名称与令牌分组是否匹配、余额是否充足或线路是否可达，修复后点击上方「追问 / 重跑」。
-                </p>
-                {(focusedRun?.error_message || (typeof orchTrace?.llm_error === "string" && orchTrace.llm_error)) && (
-                  <div className="rounded-xl border border-bear/30 bg-popover px-3.5 py-2.5 font-mono text-[12px] break-all text-bear">
-                    真实报错回执：{focusedRun?.error_message || String(orchTrace?.llm_error)}
+
+                {/* Clean Vertical Stepper — 100% real backend live_stage */}
+                <ol className="space-y-3 border-l border-border pl-4">
+                  {liveStages.map((st) => {
+                    const done = st.num < activeStageNum;
+                    const current = st.num === activeStageNum;
+                    return (
+                      <li key={st.num} className="relative">
+                        <span
+                          className={cn(
+                            "absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-bg",
+                            done ? "bg-bull" : current ? "animate-pulse bg-accent" : "bg-border-hover"
+                          )}
+                        />
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <span
+                            className={cn(
+                              "text-[13.5px] font-medium",
+                              done ? "text-text" : current ? "text-accent-text" : "text-text-3"
+                            )}
+                          >
+                            {st.label}
+                          </span>
+                          <span className="font-mono text-[11.5px] text-text-3">{st.detail}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+
+                {/* Live Arrived Real Evidence Lines */}
+                {toolCalls.length > 0 && (
+                  <div className="space-y-1.5 border-t border-border pt-3.5">
+                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-text-2">
+                      <Database className="size-3.5 text-bull" />
+                      <span>已实时入账的实盘工具证据（{toolCalls.length}）</span>
+                    </div>
+                    <div className="space-y-1">
+                      {toolCalls.map((tc) => (
+                        <div key={`${tc.evidence_id}-${tc.tool}`} className="flex items-baseline gap-2 text-[12px] text-text-2">
+                          <span className="shrink-0 font-mono text-[11px] font-semibold text-bull">
+                            [{tc.evidence_id}]
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{tc.summary}</span>
+                          <span className="shrink-0 font-mono text-[10.5px] text-text-3">{tc.latency_ms}ms</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
-              </div>
-            ) : (
-              <>
-                {/* 1. Executive Verdict Hero */}
-                <section
- className={cn(
-                    "grid grid-cols-1 gap-5 rounded-2xl border p-6 xl:grid-cols-[minmax(0,1.55fr)_330px]",
- isDark
-                      ? ratingMeta.tone === "bull"
-                        ? "border-bull/30 bg-card"
-                        : ratingMeta.tone === "bear"
-                        ? "border-bear/30 bg-card"
-                        : "border-accent/30 bg-card"
-                      : ratingMeta.tone === "bull"
-                      ? "border-bull/25 bg-card shadow-card"
-                      : ratingMeta.tone === "bear"
-                      ? "border-bear/25 bg-card shadow-card"
-                      : "border-accent/25 bg-card shadow-card"
-                  )}
-                >
-                  <div className="space-y-4">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span
- className={cn(
-                          "inline-flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-display text-[17px] font-bold tracking-tight",
- ratingMeta.tone === "bull"
-                            ? "border-bull/45 bg-bull/12 text-bull"
-                            : ratingMeta.tone === "bear"
-                            ? "border-bear/45 bg-bear/12 text-bear"
-                            : "border-accent/45 bg-accent-soft text-accent-text"
-                        )}
-                      >
-                        <Scale className="size-4" />
-                        {ratingMeta.zh}
-                        {report.rating ? ` · ${report.rating}` : ""}
-                      </span>
-                      {(report.direction || report.risk_level) && (
-                        <span className="rounded-lg border border-border bg-surface px-2.5 py-1 font-mono text-[11px] uppercase text-text-2">
-                          {[
-                            report.direction ? `方向：${report.direction}` : null,
-                            report.risk_level ? `风险：${report.risk_level}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
-                      )}
-                    </div>
 
-                    {(() => {
- const rawSummary = report.summary || "";
- const rawInterp = report.model_interpretation || "";
- const traceLlmErr = typeof orchTrace?.llm_error === "string" ? orchTrace.llm_error : "";
- const isDegraded =
- focusedRun?.status === "degraded" ||
-                        Boolean(traceLlmErr) ||
-                        /degraded report|llm call failed|api key/i.test(rawSummary) ||
-                        /public kline.*fallback|llm error:/i.test(rawInterp) ||
-                        report.trading_implication === "No trade. Price history only.";
- if (isDegraded) {
- const errDetail = traceLlmErr || rawInterp || rawSummary;
- return (
-                          <div className="space-y-3 rounded-xl border border-warn/40 bg-warn/10 p-4">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 font-display text-[14.5px] font-bold text-text">
-                                <ShieldAlert className="size-4 text-warn" />
-                                上游大模型调用失败 · 已自动降级为公开 K 线快照
-                              </span>
-                              <Link
- to="/settings?tab=connections&group=model"
- className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-popover px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent-soft"
-                              >
-                                检查模型与分组配置 <ArrowRight className="size-3" />
-                              </Link>
-                            </div>
-                            <p className="max-w-[68ch] text-[13px] leading-relaxed text-text-2">
-                              本次推演未成功收到上游大模型返回，因此速度极快且仅输出了基础 K 线涨跌摘要。请核对所选模型的名称与令牌分组是否匹配、余额是否充足，或切换 PackyAPI 线路（推荐 <code className="font-mono text-text">www.packyapi.ai/v1</code>）后点击「追问 / 重跑」。
-                            </p>
-                            {errDetail && (
-                              <div className="rounded-lg border border-warn/30 bg-popover px-3 py-2 font-mono text-[11.5px] break-all text-warn">
-                                上游报错回执：{errDetail}
-                              </div>
+                {/* Live Arrived Debate Preview */}
+                {debateTranscript.length > 0 && (
+                  <div className="space-y-2 border-t border-border pt-3.5">
+                    {debateTranscript.map((turn, idx) => (
+                      <div key={idx} className="text-[12.5px] leading-relaxed text-text-2">
+                        <span className={cn("mr-2 font-semibold", turn.speaker === "bull" ? "text-bull" : "text-bear")}>
+                          {turn.label}：
+                        </span>
+                        <span className="line-clamp-2">{turn.content}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : (
+              /* Completed / Failed Collapsible Thinking Chain Bar */
+              <section className="rounded-xl border border-border bg-surface/35">
+                <button
+                  type="button"
+                  onClick={() => setThinkingOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-surface/60"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                    {focusedRun.status === "failed" ? (
+                      <ShieldAlert className="size-4 text-bear" />
+                    ) : (
+                      <CheckCircle2 className="size-4 text-bull" />
+                    )}
+                    <span className="font-medium text-text">
+                      {focusedRun.status === "failed" ? "推演执行中断 · 查看过程与报错" : "已深度思考与实盘取证"}
+                    </span>
+                    <span className="font-mono text-[11.5px] text-text-3">
+                      {toolCalls.length} 次实盘工具 · {Object.keys(specialistBriefs).length} 席专家 · {debateTranscript.length} 轮交锋
+                      {totalLatencyMs ? ` · ${(totalLatencyMs / 1000).toFixed(1)}s` : ""}
+                      {totalTokens ? ` · ${(totalTokens / 1000).toFixed(1)}k tok` : ""}
+                    </span>
+                  </div>
+                  <ChevronDown
+                    className={cn(
+                      "size-4 shrink-0 text-text-3 transition-transform duration-200",
+                      thinkingOpen && "rotate-180"
+                    )}
+                  />
+                </button>
+
+                <AnimatePresence initial={false}>
+                  {thinkingOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.18 }}
+                      className="overflow-hidden border-t border-border"
+                    >
+                      <div className="space-y-4 p-4">
+                        <div className="flex items-center gap-4 border-b border-border pb-2 text-[12.5px]">
+                          {[
+                            { id: "evidence" as const, label: `实盘工具账本 (${toolCalls.length})` },
+                            { id: "briefs" as const, label: `专家原始简报 (${Object.keys(specialistBriefs).length})` },
+                            { id: "debate" as const, label: `多空对抗原话 (${debateTranscript.length})` },
+                          ].map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => setThinkingTab(t.id)}
+                              className={cn(
+                                "pb-1 font-medium transition",
+                                thinkingTab === t.id
+                                  ? "border-b-2 border-accent text-text"
+                                  : "text-text-3 hover:text-text-2"
+                              )}
+                            >
+                              {t.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {thinkingTab === "evidence" && (
+                          <div className="divide-y divide-border/60">
+                            {toolCalls.length === 0 ? (
+                              <p className="py-2 text-[12.5px] text-text-3">暂无工具账本记录</p>
+                            ) : (
+                              toolCalls.map((tc) => (
+                                <div
+                                  key={`${tc.evidence_id}-${tc.tool}`}
+                                  className={cn(
+                                    "flex items-start gap-3 py-2.5 text-[12.5px] transition",
+                                    highlightedEid === tc.evidence_id && "rounded-lg bg-accent-soft/40 px-2"
+                                  )}
+                                >
+                                  <span className="shrink-0 font-mono text-[11.5px] font-bold text-accent-text">
+                                    [{tc.evidence_id}]
+                                  </span>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex items-center gap-2 font-mono text-[11px] text-text-3">
+                                      <span>{tc.tool}</span>
+                                      <span>·</span>
+                                      <span>{tc.latency_ms}ms</span>
+                                    </div>
+                                    <p className="leading-relaxed text-text-2">{tc.summary}</p>
+                                  </div>
+                                </div>
+                              ))
                             )}
                           </div>
-                        );
-                      }
- return (
-                        <p className="max-w-[70ch] text-[15px] leading-[1.75] text-text">
-                          {rawSummary}
-                        </p>
-                      );
-                    })()}
+                        )}
 
-                    {researchModeBadge && (
-                      <div className="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent-soft px-3 py-0.5 font-mono text-[11px] font-semibold text-accent-text">
-                        <Sparkles className="size-3" />
-                        {researchModeBadge}
-                      </div>
-                    )}
+                        {thinkingTab === "briefs" && (
+                          <div className="space-y-4">
+                            {Object.entries(specialistBriefs).map(([key, info]) => (
+                              <div key={key} className="space-y-1">
+                                <div className="text-[12.5px] font-semibold text-text">{info?.label || key}</div>
+                                <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-text-2">
+                                  {info?.content || ""}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
-                    {report.trading_implication && (
-                      <div className="flex items-start gap-2.5 rounded-xl border border-border bg-surface/85 px-4 py-3 text-[13px] leading-relaxed text-text-2">
-                        <ArrowUpRight className="mt-0.5 size-4 shrink-0 text-accent-text" />
-                        <div>
-                          <span className="font-semibold text-text">策略与操作含义：</span>
-                          {report.trading_implication}
-                        </div>
+                        {thinkingTab === "debate" && (
+                          <div className="space-y-4">
+                            {debateTranscript.map((turn, idx) => (
+                              <div key={idx} className="space-y-1">
+                                <div className="flex items-center gap-2 text-[12.5px] font-semibold">
+                                  <span className={turn.speaker === "bull" ? "text-bull" : "text-bear"}>
+                                    第 {turn.round} 轮 · {turn.label}
+                                  </span>
+                                </div>
+                                <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-text-2">
+                                  {turn.content}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </section>
+            )}
+
+            {/* B. Error State (Strict: Zero Fake Report) */}
+            {!isRunWorking && (focusedRun.status === "failed" || (!report && !reportLoading)) && (
+              <section className="space-y-3 rounded-xl border border-bear/35 bg-bear-soft/20 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[14.5px] font-semibold text-text">
+                    <ShieldAlert className="size-4 text-bear" />
+                    <span>上游大模型推演失败（已拒绝生成假报告）</span>
+                  </div>
+                  <Link
+                    to="/settings?tab=connections&group=model"
+                    className="inline-flex items-center gap-1 text-[12.5px] font-medium text-accent-text hover:underline"
+                  >
+                    检查模型与线路配置 <ArrowRight className="size-3.5" />
+                  </Link>
+                </div>
+                {(focusedRun.error_message || (typeof orchTrace?.llm_error === "string" && orchTrace.llm_error)) && (
+                  <p className="break-all font-mono text-[12px] text-bear">
+                    {focusedRun.error_message || String(orchTrace?.llm_error)}
+                  </p>
+                )}
+              </section>
+            )}
+
+            {!isRunWorking && reportLoading && (
+              <div className="flex items-center gap-2 py-12 text-[13px] text-text-3">
+                <Loader2 className="size-4 animate-spin text-accent-text" />
+                <span>正在加载结构化研报…</span>
+              </div>
+            )}
+
+            {/* C. Magazine-Grade Research Report Body */}
+            {!isRunWorking && report && (
+              <article className="space-y-8">
+                {/* C1. Verdict + Clean Editorial Summary */}
+                <section className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-bold",
+                        ratingMeta.tone === "bull"
+                          ? "bg-bull-soft text-bull"
+                          : ratingMeta.tone === "bear"
+                          ? "bg-bear-soft text-bear"
+                          : "bg-accent-soft text-accent-text"
+                      )}
+                    >
+                      {ratingMeta.tone === "bull" ? (
+                        <TrendingUp className="size-3.5" />
+                      ) : ratingMeta.tone === "bear" ? (
+                        <TrendingDown className="size-3.5" />
+                      ) : (
+                        <Scale className="size-3.5" />
+                      )}
+                      {ratingMeta.zh} · {report.rating}
+                    </span>
+                    <span className={cn("text-[12.5px] font-medium", riskMeta.cls)}>
+                      {riskMeta.zh}
+                    </span>
+                    <span className="text-text-3">·</span>
+                    <span className="text-[12.5px] text-text-2">
+                      {marketMeta.label}（{marketMeta.settlement}）
+                    </span>
                   </div>
 
-                  {/* Right Confidence Telemetry + Immediate Actions */}
-                  <div className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card/90 p-4">
-                    <div className="space-y-3.5">
-                      <div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-text-2">研究置信度</span>
-                          <span className="tnum font-mono text-[15px] font-bold text-bull">
-                            {confPct}%
-                          </span>
-                        </div>
-                        <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-2">
-                          <div
- className="h-full rounded-full bg-bull transition-all duration-500"
- style={{ width: `${Math.max(4, confPct)}%` }}
-                          />
-                        </div>
-                      </div>
+                  <p className="max-w-[74ch] text-[15.5px] leading-[1.82] text-text">
+                    <CitedText text={report.summary} onCiteClick={handleCiteClick} />
+                  </p>
 
-                      <div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-text-2">认知不确定性</span>
-                          <span className="tnum font-mono text-[15px] font-bold text-accent-text">
-                            {uncertPct}%
-                          </span>
+                  {/* Single Clean Horizontal KPI Strip (No nested boxes) */}
+                  <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-y border-border py-4 sm:grid-cols-4 lg:grid-cols-6">
+                    <div>
+                      <div className="text-[11.5px] text-text-3">研究置信度</div>
+                      <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-bull">{confPct}%</div>
+                    </div>
+                    <div>
+                      <div className="text-[11.5px] text-text-3">不确定性</div>
+                      <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-text">{uncertPct}%</div>
+                    </div>
+                    {snapshot && snapshot.last_close > 0 && (
+                      <>
+                        <div>
+                          <div className="text-[11.5px] text-text-3">最新收盘价</div>
+                          <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-text">
+                            {snapshot.last_close}
+                          </div>
                         </div>
-                        <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-2">
+                        <div>
+                          <div className="text-[11.5px] text-text-3">窗口涨跌 ({snapshot.bars}根)</div>
                           <div
- className="h-full rounded-full bg-accent transition-all duration-500"
- style={{ width: `${Math.max(4, uncertPct)}%` }}
-                          />
+                            className={cn(
+                              "tnum mt-0.5 font-mono text-[17px] font-bold",
+                              snapshot.change_pct >= 0 ? "text-bull" : "text-bear"
+                            )}
+                          >
+                            {snapshot.change_pct >= 0 ? "+" : ""}
+                            {snapshot.change_pct}%
+                          </div>
                         </div>
+                      </>
+                    )}
+                    {fundKpis.slice(0, snapshot && snapshot.last_close > 0 ? 2 : 4).map((k) => (
+                      <div key={k.label}>
+                        <div className="text-[11.5px] text-text-3">{k.label}</div>
+                        <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-text">{k.value}</div>
                       </div>
+                    ))}
+                  </div>
+                </section>
 
-                      <div className="flex items-center justify-between border-t border-border pt-2.5 text-xs">
-                        <span className="text-text-2">参与视角 / 事实锚点</span>
-                        <span className="tnum font-mono text-text">
-                          {opinions.length} 席观点 · {report.facts?.length ?? 0} 条事实
-                        </span>
+                {/* C2. Structured Comparison Table for Discovered Picks (Industry / Board modes) */}
+                {discoveredPicks.length > 0 && (
+                  <section className="space-y-3">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h2 className="font-display text-[17px] font-bold text-text">
+                        挖掘候选标的横向对比（{discoveredPicks.length} 只）
+                      </h2>
+                      <span className="text-[12px] text-text-3">点击右侧「深研」可发起该单标的专题推演</span>
+                    </div>
+                    <div className="overflow-x-auto rounded-xl border border-border">
+                      <table className="w-full min-w-[680px] border-collapse text-left text-[12.5px]">
+                        <thead>
+                          <tr className="border-b border-border bg-surface/60 text-[11.5px] font-medium text-text-3">
+                            <th className="px-3.5 py-2.5">标的 / 定位</th>
+                            <th className="px-3.5 py-2.5">关键指标</th>
+                            <th className="px-3.5 py-2.5">核心逻辑与催化</th>
+                            <th className="px-3.5 py-2.5">核心风险</th>
+                            <th className="px-3.5 py-2.5 text-right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/70">
+                          {discoveredPicks.map((pick, idx) => (
+                            <tr key={`${pick.symbol}-${idx}`} className="transition hover:bg-surface/40">
+                              <td className="px-3.5 py-3 align-top">
+                                <div className="flex items-center gap-2">
+                                  <SymbolIcon symbol={pick.symbol} size={20} />
+                                  <div>
+                                    <div className="font-semibold text-text">{pick.name || pick.symbol}</div>
+                                    <div className="font-mono text-[11px] text-text-3">
+                                      {pick.symbol}
+                                      {pick.role_in_chain ? ` · ${pick.role_in_chain}` : ""}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-3.5 py-3 align-top font-mono text-[11.5px] text-text">
+                                <div>{pick.metric || "-"}</div>
+                                {pick.horizon && (
+                                  <span className="mt-1 inline-block text-[10.5px] text-accent-text">
+                                    {pick.horizon}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="max-w-[260px] px-3.5 py-3 align-top leading-relaxed text-text-2">
+                                <div className="text-text">{pick.thesis}</div>
+                                {pick.catalyst && (
+                                  <div className="mt-1 text-[11.5px] text-text-3">催化：{pick.catalyst}</div>
+                                )}
+                              </td>
+                              <td className="max-w-[180px] px-3.5 py-3 align-top text-[12px] leading-relaxed text-bear/90">
+                                {pick.risk || "-"}
+                              </td>
+                              <td className="px-3.5 py-3 text-right align-top">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onTriggerRun(
+                                      pick.symbol,
+                                      `@${pick.symbol} 深度分析 ${pick.name || pick.symbol} 当前估值、趋势结构、风险边界与操作计划`
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11.5px] font-medium text-accent-text transition hover:border-accent/55 hover:bg-accent-soft"
+                                >
+                                  深研 <ArrowRight className="size-3" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                )}
+
+                {/* C3. Structured Quantitative & Fundamental Snapshot Table (Single-target runs) */}
+                {snapshot && snapshot.last_close > 0 && !snapshot.anchors?.length && (
+                  <section className="space-y-3">
+                    <div className="flex items-baseline justify-between">
+                      <h2 className="font-display text-[17px] font-bold text-text">实盘量价与估值基线</h2>
+                      <span className="font-mono text-[11.5px] text-text-3">
+                        {snapshot.source} · {snapshot.bar_time}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-4">
+                      {[
+                        { k: "EMA(7 / 25)", v: `${snapshot.ema7.toFixed(2)} / ${snapshot.ema25.toFixed(2)}`, tone: snapshot.ema7 >= snapshot.ema25 ? "text-bull" : "text-bear" },
+                        { k: "RSI(14)", v: `${snapshot.rsi14} (${snapshot.rsi14 >= 70 ? "超买" : snapshot.rsi14 <= 30 ? "超卖" : "中性"})`, tone: "text-text" },
+                        { k: "量比", v: `${snapshot.vol_ratio}x`, tone: "text-text" },
+                        { k: "窗口区间", v: `${snapshot.win_low} – ${snapshot.win_high}`, tone: "text-text" },
+                        ...fundKpis.map((item) => ({ k: item.label, v: item.value, tone: "text-text" })),
+                      ].map((cell) => (
+                        <div key={cell.k} className="bg-card px-3.5 py-2.5">
+                          <div className="text-[11px] text-text-3">{cell.k}</div>
+                          <div className={cn("tnum mt-0.5 font-mono text-[13px] font-semibold", cell.tone)}>
+                            {cell.v}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* C4. Bull vs Bear Tension Bar & Side-by-Side Comparison */}
+                {(bullOp || bearOp) && (
+                  <section className="space-y-4 border-t border-border pt-6">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-[17px] font-bold text-text">多空核心分歧对照</h2>
+                      <div className="flex items-center gap-3 font-mono text-[12px]">
+                        <span className="text-bull">多头置信 {bullScore}%</span>
+                        <span className="text-text-3">/</span>
+                        <span className="text-bear">空头置信 {bearScore}%</span>
                       </div>
                     </div>
 
-                    <div className="space-y-2 pt-1">
+                    {/* Clean Thin Dual-Color Balance Bar */}
+                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-2">
+                      <div className="h-full bg-bull transition-all duration-500" style={{ width: `${bullSharePct}%` }} />
+                      <div className="h-full bg-bear transition-all duration-500" style={{ width: `${100 - bullSharePct}%` }} />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-[13px] font-semibold text-bull">
+                          <TrendingUp className="size-4" />
+                          <span>多头核心论据</span>
+                        </div>
+                        <p className="text-[13.5px] leading-[1.75] text-text-2">
+                          <CitedText
+                            text={bullOp?.[1]?.reasoning || "多头席位未给出明确看多论据。"}
+                            onCiteClick={handleCiteClick}
+                          />
+                        </p>
+                      </div>
+                      <div className="space-y-1.5 md:border-l md:border-border md:pl-6">
+                        <div className="flex items-center gap-1.5 text-[13px] font-semibold text-bear">
+                          <TrendingDown className="size-4" />
+                          <span>空头反证与事前验尸</span>
+                        </div>
+                        <p className="text-[13.5px] leading-[1.75] text-text-2">
+                          <CitedText
+                            text={bearOp?.[1]?.reasoning || "空头席位未补充反驳意见。"}
+                            onCiteClick={handleCiteClick}
+                          />
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {/* C5. Core Interpretation & Action Plan (Clean Editorial Prose) */}
+                {report.model_interpretation && (
+                  <section className="space-y-2.5 border-t border-border pt-6">
+                    <h2 className="font-display text-[17px] font-bold text-text">深度研判与核心逻辑</h2>
+                    <p className="max-w-[74ch] whitespace-pre-line text-[14.5px] leading-[1.82] text-text-2">
+                      <CitedText text={report.model_interpretation} onCiteClick={handleCiteClick} />
+                    </p>
+                  </section>
+                )}
+
+                {(report.trading_implication || report.strategy_impact) && (
+                  <section className="space-y-3 border-t border-border pt-6">
+                    <h2 className="font-display text-[17px] font-bold text-text">操作与配置建议</h2>
+                    {report.trading_implication && (
+                      <p className="max-w-[74ch] whitespace-pre-line text-[14.5px] leading-[1.82] text-text">
+                        <CitedText text={report.trading_implication} onCiteClick={handleCiteClick} />
+                      </p>
+                    )}
+                    {report.strategy_impact && (
+                      <p className="max-w-[74ch] whitespace-pre-line text-[13.5px] leading-[1.75] text-text-2">
+                        <span className="font-semibold text-text">组合与仓位影响：</span>
+                        <CitedText text={report.strategy_impact} onCiteClick={handleCiteClick} />
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2.5 pt-2">
                       <VoltButton
- size="sm"
- variant="primary"
- disabled={generateDraft.isPending}
- onClick={() => {
- if (primaryCandidate) {
- handleOpenDraftModal(primaryCandidate.id);
-                          } else {
- navigate(`/factory?keyword=${encodeURIComponent(isMacroRun ? "SPY" : report.symbol)}`);
-                          }
+                        size="sm"
+                        variant="primary"
+                        disabled={generateDraft.isPending}
+                        onClick={() => {
+                          if (primaryCandidate) handleOpenDraftModal(primaryCandidate.id);
+                          else navigate(`/factory?keyword=${encodeURIComponent(isMacroOrBoard ? "SPY" : report.symbol)}`);
                         }}
- className="w-full justify-center"
                       >
                         <Code2 className="size-3.5" />
-                        {generateDraft.isPending ? "正在转换策略规则…" : "一键生成策略并去回测"}
+                        {generateDraft.isPending ? "生成策略规则中…" : "一键生成策略去回测"}
                       </VoltButton>
                       <VoltButton
- size="sm"
- variant="ghost"
- disabled={publishSignal.isPending}
- onClick={() =>
- publishSignal.mutate(report.run_id, {
- onSuccess: () =>
- notify(
-                                "已发布为跟踪信号",
-                                `研究 #${report.run_id} (${report.symbol}) 已推送至信号中心`,
-                                "bull"
-                              ),
- onError: (e) =>
- notify("发布失败", e instanceof Error ? e.message : "请确认研究已完成", "bear"),
+                        size="sm"
+                        variant="secondary"
+                        disabled={publishSignal.isPending}
+                        onClick={() =>
+                          publishSignal.mutate(report.run_id, {
+                            onSuccess: () =>
+                              notify("已发布至信号中心", `研究 #${report.run_id} (${report.symbol}) 已转为跟踪信号`, "bull"),
+                            onError: (e) => notify("发布失败", e instanceof Error ? e.message : "请重试", "bear"),
                           })
                         }
- className="w-full justify-center"
                       >
                         <Radio className="size-3.5" /> 发布为跟踪信号
                       </VoltButton>
                     </div>
-                  </div>
-                </section>
-
-                {/* 1a. Discovered Candidate Picks Matrix (Industry Discovery / Board Screening) */}
-                {discoveredPicks.length > 0 && (
-                  <section className="space-y-3 rounded-2xl border border-accent/30 bg-card p-5 shadow-card">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Sparkles className="size-4 text-accent-text" />
-                        <span className="font-display text-[15px] font-bold text-text">
-                          AI 挖掘候选标的清单（{discoveredPicks.length} 只）
-                        </span>
-                      </div>
-                      <span className="font-mono text-[11px] text-text-3">
-                        点击任意标的卡片可一键发起深度单标的多 Agent 研判
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                      {discoveredPicks.map((pick, idx) => (
-                        <div
-                          key={`${pick.symbol}-${idx}`}
-                          className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-surface p-3.5 transition hover:border-accent/45"
-                        >
-                          <div className="space-y-1.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <SymbolIcon symbol={pick.symbol} size={22} />
-                                <div className="min-w-0">
-                                  <div className="truncate font-display text-[14px] font-bold text-text">
-                                    {pick.name || pick.symbol}
-                                  </div>
-                                  <div className="font-mono text-[11px] text-text-3">
-                                    {pick.symbol}
-                                    {pick.role_in_chain ? ` · ${pick.role_in_chain}` : ""}
-                                  </div>
-                                </div>
-                              </div>
-                              {pick.horizon && (
-                                <span className="shrink-0 rounded-md border border-accent/30 bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
-                                  {pick.horizon}
-                                </span>
-                              )}
-                            </div>
-                            {pick.metric && (
-                              <div className="rounded-md bg-card px-2.5 py-1 font-mono text-[11px] text-bull">
-                                {pick.metric}
-                              </div>
-                            )}
-                            {pick.thesis && (
-                              <p className="text-[12px] leading-relaxed text-text">
-                                <span className="font-semibold text-text-2">核心逻辑：</span>
-                                {pick.thesis}
-                              </p>
-                            )}
-                            {pick.catalyst && (
-                              <p className="text-[11.5px] leading-relaxed text-text-2">
-                                <span className="font-semibold text-accent-text">催化：</span>
-                                {pick.catalyst}
-                              </p>
-                            )}
-                            {pick.risk && (
-                              <p className="text-[11.5px] leading-relaxed text-bear/90">
-                                <span className="font-semibold">风险：</span>
-                                {pick.risk}
-                              </p>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-end gap-2 border-t border-border pt-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onTriggerRun(
-                                  pick.symbol,
-                                  `@${pick.symbol} 深度分析 ${pick.name || pick.symbol} 当前估值、趋势结构、风险边界与操作计划`
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent-soft px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent/20"
-                            >
-                              深度研判此标的 <ArrowRight className="size-3" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
                   </section>
                 )}
 
-                {/* 1b. Cross-Sectional Sector / Macro Leaders Anchors (Perplexity Finance style) */}
-                {sectorAnchors.length > 0 && (
-                  <section className="rounded-2xl border border-border bg-card p-4">
-                    <div className="mb-2.5 flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.08em] text-text-2">
-                      <span>跨市场 / 行业成分标的横截面对照 ({sectorAnchors.length})</span>
-                      <span className="text-accent-text">实时公开行情聚合基准</span>
+                {/* C6. Risk Warning (Subtle, legible callout) */}
+                {report.risk_warning && (
+                  <section className="space-y-2 rounded-xl border border-bear/30 bg-bear-soft/15 px-5 py-4">
+                    <div className="flex items-center gap-2 text-[13.5px] font-semibold text-bear">
+                      <ShieldAlert className="size-4" />
+                      <span>风险警示与证伪边界</span>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                      {sectorAnchors.map((a) => {
- const bull = a.change_pct >= 0;
- return (
-                          <div key={a.symbol} className="rounded-xl border border-border bg-surface px-3 py-2 font-mono text-[11px]">
-                            <div className="flex items-center justify-between gap-1.5 font-bold text-text">
-                              <span className="inline-flex min-w-0 items-center gap-1.5">
-                                <SymbolIcon symbol={a.symbol} size={16} />
-                                <span className="truncate">{a.symbol}</span>
-                              </span>
-                              <span className={cn("shrink-0", bull ? "text-bull" : "text-bear")}>
-                                {bull ? "+" : ""}
-                                {a.change_pct.toFixed(2)}%
-                              </span>
-                            </div>
-                            <div className="mt-1 flex items-center justify-between text-[11px] text-text-3">
-                              <span>收 {a.last_close.toFixed(2)}</span>
-                              {a.rsi14 != null && <span>RSI {a.rsi14.toFixed(0)}</span>}
-                            </div>
-                          </div>
+                    <p className="max-w-[74ch] whitespace-pre-line text-[13.5px] leading-[1.75] text-text-2">
+                      <CitedText text={report.risk_warning} onCiteClick={handleCiteClick} />
+                    </p>
+                  </section>
+                )}
+
+                {/* C7. Interactive Analyst Perspective Switcher (Replaces cluttered 6-card wall) */}
+                {opinions.length > 0 && (
+                  <section className="space-y-4 border-t border-border pt-6">
+                    <h2 className="font-display text-[17px] font-bold text-text">多智体分席观点</h2>
+                    <div className="flex flex-wrap gap-1.5">
+                      {opinions.map(([key, op]) => {
+                        const active = key === activeOpinionEntry?.[0];
+                        const sm = getStanceMeta(op.stance);
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setSelectedAnalystKey(key)}
+                            className={cn(
+                              "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[12.5px] transition",
+                              active
+                                ? "border-accent/55 bg-accent-soft/60 font-semibold text-text"
+                                : "border-border bg-transparent text-text-2 hover:border-border-hover hover:text-text"
+                            )}
+                          >
+                            <span>{op.role || key}</span>
+                            <span className={cn("font-mono text-[11px]", sm.cls)}>
+                              {sm.label} {Math.round((op.confidence ?? 0) * 100)}%
+                            </span>
+                          </button>
                         );
                       })}
                     </div>
-                  </section>
-                )}
 
-                {/* 1c. TradingAgents v3 MCP Tool Evidence Ledger & Mounted Skills */}
-                {orchTrace && ((orchTrace.tool_calls?.length ?? 0) > 0 || (orchTrace.skills_applied?.length ?? 0) > 0) && (
-                  <section className="rounded-2xl border border-accent/25 bg-card p-4 shadow-card space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-accent-text">
-                          <Sparkles className="size-3.5" />
-                          TradingAgents v3 · MCP 工具取证账本 ({orchTrace.tool_calls?.length ?? 0} 项证据)
-                        </span>
-                        {(orchTrace.skills_applied ?? []).map((sk) => (
-                          <span
-                            key={sk}
-                            className="rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-medium text-accent-text"
-                          >
-                            skill:{sk}
-                          </span>
-                        ))}
-                      </div>
-                      {orchTrace.total_latency_ms != null && (
-                        <span className="tnum font-mono text-[11px] text-text-3">
-                          {(orchTrace.total_latency_ms / 1000).toFixed(1)}s
-                          {orchTrace.total_tokens ? ` · ${orchTrace.total_tokens.toLocaleString()} tok` : ""}
-                        </span>
-                      )}
-                    </div>
-
-                    {(orchTrace.tool_calls?.length ?? 0) > 0 && (
-                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                        {orchTrace.tool_calls!.map((tc) => (
-                          <div
-                            key={`${tc.evidence_id}-${tc.tool}`}
-                            className="rounded-xl border border-border/80 bg-surface/65 px-3 py-2 text-[11.5px]"
-                          >
-                            <div className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="rounded bg-accent-soft px-1.5 py-0.5 font-bold text-accent-text">
-                                  {tc.evidence_id}
-                                </span>
-                                <span className="truncate font-semibold text-text">{tc.tool}</span>
-                                <span className="text-text-3">@{tc.agent}</span>
-                              </div>
-                              <span className="tnum shrink-0 text-text-3">{tc.latency_ms}ms</span>
-                            </div>
-                            <p className="mt-1 line-clamp-2 leading-relaxed text-text-2">{tc.summary}</p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {(orchTrace.debate_transcript?.length ?? 0) > 0 && (
-                      <div className="space-y-2 border-t border-border/80 pt-3">
-                        <div className="font-mono text-[11px] font-semibold text-text-2">
-                          多空对抗原始交锋实录（{orchTrace.debate_transcript!.length} 轮发言）
-                        </div>
-                        <div className="space-y-2">
-                          {orchTrace.debate_transcript!.map((turn, idx) => {
-                            const isBullTurn = turn.speaker === "bull";
-                            return (
-                              <div
-                                key={`${turn.round}-${turn.speaker}-${idx}`}
-                                className={cn(
-                                  "rounded-xl border px-3.5 py-2.5 text-[12.5px] leading-relaxed",
-                                  isBullTurn
-                                    ? "border-bull/25 bg-bull/[0.04]"
-                                    : "border-bear/25 bg-bear/[0.04]"
-                                )}
-                              >
-                                <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                                  <span className={cn("font-semibold", isBullTurn ? "text-bull" : "text-bear")}>
-                                    第 {turn.round} 轮 · {turn.label}
-                                  </span>
-                                  <span className="text-text-3">
-                                    {isBullTurn ? "顺势立论" : "反方质证 & 事前验尸"}
-                                  </span>
-                                </div>
-                                <p className="whitespace-pre-line text-text">{turn.content}</p>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </section>
-                )}
-
-                {/* 2. Bull vs Bear Duel Arena */}
-                {(bullEntry || bearEntry) && (
-                  <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-card">
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-                      <h3 className="font-display text-[15px] font-bold text-text">
-                        多空对抗核心交锋
-                      </h3>
-                      <div className="flex items-center gap-3 font-mono text-[11px]">
-                        <span className="text-bull">多头信念 {bullScore}%</span>
-                        <div className="flex h-2 w-36 overflow-hidden rounded-full bg-surface-2">
-                          <div
- className="h-full bg-bull transition-all duration-500"
- style={{ width: `${bullSharePct}%` }}
-                          />
-                          <div
- className="h-full bg-bear transition-all duration-500"
- style={{ width: `${100 - bullSharePct}%` }}
-                          />
-                        </div>
-                        <span className="text-bear">空头反证 {bearScore}%</span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0">
-                      {/* Bull Column */}
-                      <div className="space-y-3 bg-bull/[0.04] p-5">
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1.5 font-display text-[14px] font-bold text-bull">
-                            <TrendingUp className="size-4" /> Bull 多头研究员
-                          </span>
-                          <span className="tnum font-mono text-[11px] font-semibold text-bull">
-                            信念 {bullScore}%
-                          </span>
-                        </div>
-                        <p className="text-[13.5px] leading-relaxed text-text">
-                          {bullEntry?.[1]?.reasoning || "未提供明确多头顺势依据"}
+                    {activeOpinionEntry && (
+                      <div className="space-y-2.5 rounded-xl bg-surface/40 px-4 py-3.5">
+                        <p className="max-w-[74ch] text-[13.5px] leading-[1.78] text-text">
+                          <CitedText text={activeOpinionEntry[1].reasoning} onCiteClick={handleCiteClick} />
                         </p>
-                        {(bullEntry?.[1]?.key_factors ?? []).length > 0 && (
+                        {activeOpinionEntry[1].key_factors?.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-1">
-                            {bullEntry![1].key_factors.map((kf, i) => (
+                            {activeOpinionEntry[1].key_factors.map((f, idx) => (
                               <span
- key={i}
- className="rounded-md border border-bull/25 bg-bull/10 px-2 py-0.5 font-mono text-[11px] text-bull"
+                                key={idx}
+                                className="rounded-md border border-border bg-card px-2 py-0.5 text-[11.5px] text-text-2"
                               >
-                                {kf}
+                                {f}
                               </span>
                             ))}
                           </div>
                         )}
                       </div>
-
-                      {/* Bear Column */}
-                      <div className="space-y-3 bg-bear/[0.04] p-5">
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1.5 font-display text-[14px] font-bold text-bear">
-                            <TrendingDown className="size-4" /> Bear 空头风控官
-                          </span>
-                          <span className="tnum font-mono text-[11px] font-semibold text-bear">
-                            反证 {bearScore}%
-                          </span>
-                        </div>
-                        <p className="text-[13.5px] leading-relaxed text-text">
-                          {bearEntry?.[1]?.reasoning || "未提供额外空头反证"}
-                        </p>
-                        {(bearEntry?.[1]?.key_factors ?? []).length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {bearEntry![1].key_factors.map((kf, i) => (
-                              <span
- key={i}
- className="rounded-md border border-bear/25 bg-bear/10 px-2 py-0.5 font-mono text-[11px] text-bear"
-                              >
-                                {kf}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                    )}
                   </section>
                 )}
 
-                {/* 3. Reasoning Process & Telemetry Replay Timeline */}
-                <ReasoningReplayTimeline
- run={focusedRun}
- report={report}
- bullScore={bullScore}
- bearScore={bearScore}
-                />
-
-                {/* 4. 4-Seat Specialist Analyst Matrix (Unified Hairline Grid) */}
-                {analystCards.some((a) => a.op) && (
-                  <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-card">
-                    <div className="flex items-center justify-between border-b border-border px-5 py-3">
-                      <h3 className="font-display text-[15px] font-bold text-text">
-                        四维专职分析师证据面板
-                      </h3>
-                      <span className="font-mono text-[11px] text-text-2">
-                        技术 · 催化 · 情绪 · 基本面并行取证
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-x">
-                      {analystCards.map((item) => {
- const op = item.op;
- const st = getStanceMeta(op?.stance ?? "neutral");
- return (
-                          <div key={item.key} className="space-y-2.5 p-4.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="flex items-center gap-1.5 font-semibold text-[13.5px] text-text">
-                                {item.key === "market" && <Activity className="size-3.5 text-info" />}
-                                {item.key === "news" && <Newspaper className="size-3.5 text-violet" />}
-                                {item.key === "social" && <Sparkles className="size-3.5 text-bear" />}
-                                {item.key === "fundamentals" && <ShieldAlert className="size-3.5 text-accent-text" />}
-                                {op?.role || item.title}
-                              </span>
-                              <div className="flex items-center gap-2 font-mono text-[11px]">
-                                <span className={cn("rounded border px-1.5 py-0.5", st.cls)}>
-                                  {st.label}
-                                </span>
-                                <span className="tnum text-text-2">
-                                  {op ? `${Math.round((op.confidence ?? 0) * 100)}%` : "—"}
-                                </span>
-                              </div>
-                            </div>
-                            <p className="text-[13px] leading-relaxed text-text-2">
-                              {op?.reasoning || "本次快照未包含该维度独立证据，已自动降低权重。"}
-                            </p>
-                            {(op?.key_factors ?? []).length > 0 && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {op!.key_factors.map((kf, i) => (
-                                  <span
- key={i}
- className="rounded border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-text-2"
-                                  >
-                                    {kf}
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
-
-                {/* 4. 4-Layer Evidence Isolation Ledger */}
-                <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-card">
-                  <div className="flex items-center justify-between border-b border-border px-5 py-3">
-                    <h3 className="font-display text-[15px] font-bold text-text">
-                      四层证据隔离核查台
-                    </h3>
-                    <span className="font-mono text-[11px] text-text-2">
-                      隔离「客观行情数据」与「主观模型判断」
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-x">
-                    <div className="space-y-2 p-5">
-                      <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-bull">
-                        <CheckCircle2 className="size-3.5" /> 客观事实基线 (FACTS)
-                      </div>
-                      <ul className="space-y-1.5 text-[13px] leading-relaxed text-text-2">
-                        {(report.facts ?? []).length === 0 ? (
-                          <li className="text-text-3">暂无结构化事实条目</li>
-                        ) : (
- report.facts.map((f, i) => <li key={i}>• {f}</li>)
-                        )}
-                      </ul>
-                    </div>
-
-                    <div className="space-y-2 p-5">
-                      <div className="font-mono text-[11px] font-semibold text-accent-text">
-                        模型逻辑解读
-                      </div>
-                      <p className="text-[13px] leading-relaxed text-text-2">
-                        {report.model_interpretation || "—"}
-                      </p>
-                    </div>
-
-                    <div className="space-y-2 p-5">
-                      <div className="font-mono text-[11px] font-semibold text-info">
-                        策略与仓位影响
-                      </div>
-                      <p className="text-[13px] leading-relaxed text-text-2">
-                        {report.strategy_impact || report.trading_implication || "—"}
-                      </p>
-                    </div>
-
-                    <div className="space-y-2 p-5">
-                      <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-bear">
-                        <ShieldAlert className="size-3.5" /> 风险警示与失效边界 ({report.risk_level})
-                      </div>
-                      <p className="text-[13px] leading-relaxed text-text-2">
-                        {report.risk_warning || "严格执行 L4 硬止损与仓位上限控制。"}
-                      </p>
-                    </div>
-                  </div>
-                </section>
-
-                {/* 5. Signal Candidates -> Strategy DSL Modal */}
-                {(candidates ?? []).length > 0 && (
-                  <section className="rounded-2xl border border-accent/25 bg-accent-soft/35 p-5 shadow-card">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h3 className="font-display text-[15px] font-bold text-text">
-                        可转化策略信号候选 ({candidates!.length})
-                      </h3>
-                      <span className="font-mono text-[11px] text-text-2">
-                        需人工滑动确认写入策略工坊，禁止直连实盘
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      {candidates!.map((c) => (
-                        <div
- key={c.id}
- className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-card"
-                        >
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between">
-                              <span className="inline-flex items-center gap-2 font-display text-[14px] font-bold text-text">
-                                <SymbolIcon symbol={c.symbol} size={20} />
-                                <span>{c.symbol} · {c.direction.toUpperCase()}</span>
-                              </span>
-                              <span className="tnum font-mono text-[11px] text-accent-text">
-                                置信 {Math.round(c.confidence * 100)}% · {c.time_horizon}
-                              </span>
-                            </div>
-                            <p className="text-[12.5px] leading-relaxed text-text-2">
-                              {c.reasoning || c.entry_logic}
-                            </p>
-                          </div>
-                          <div className="flex justify-end border-t border-border pt-2.5">
-                            <VoltButton
- size="sm"
- disabled={generateDraft.isPending}
- onClick={() => handleOpenDraftModal(c.id)}
-                            >
-                              <Sparkles className="size-3.5" />
-                              {generateDraft.isPending ? "正在转换规则…" : "生成此策略规则"}
-                            </VoltButton>
-                          </div>
-                        </div>
+                {/* C8. Objective Facts & Citations */}
+                {(report.facts?.length ?? 0) > 0 && (
+                  <section className="space-y-2.5 border-t border-border pt-6">
+                    <h2 className="font-display text-[17px] font-bold text-text">客观事实与实盘引用</h2>
+                    <ul className="space-y-2 text-[13.5px] leading-relaxed text-text-2">
+                      {report.facts.map((fact, idx) => (
+                        <li key={idx} className="flex items-start gap-2.5">
+                          <span className="mt-2 size-1.5 shrink-0 rounded-full bg-accent" />
+                          <span>
+                            <CitedText text={fact} onCiteClick={handleCiteClick} />
+                          </span>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   </section>
                 )}
-              </>
+              </article>
             )}
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Strategy Rules Modal (Rule DSL v2.5) */}
-      {draft && (
-        <ObsidianModal
- open
- onClose={() => {
- setDraft(null);
- setConfirmedStrategyId(null);
-          }}
- tone={draft.dsl_valid ? "bull" : "danger"}
- maxWidth="max-w-[680px]"
- eyebrow="AI 策略生成 · 规则校验 (Rule DSL v2.5)"
- title={draft.name}
- subtitle={draft.description || "人工确认后写入「策略工坊」（草稿态），可立即进入逻辑树编辑或历史回测。"}
- footer={
-            <div className="flex w-full flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs">
-                <span className={cn("size-2 rounded-full", draft.dsl_valid ? "bg-bull" : "bg-bear")} />
-                <span className={draft.dsl_valid ? "font-medium text-bull" : "font-medium text-bear"}>
-                  {draft.dsl_valid ? "策略规则校验通过" : `校验发现 ${draft.dsl_errors.length} 项错误`}
-                </span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <VoltButton
- variant="secondary"
- onClick={() => {
- setDraft(null);
- setConfirmedStrategyId(null);
- setShowDraftJson(false);
-                  }}
-                >
-                  关闭
+      {/* Strategy Draft Modal (Protected human-in-the-loop confirmation before saving Rule DSL) */}
+      <ObsidianModal
+        open={draft !== null}
+        onClose={() => setDraft(null)}
+        title={draft?.name || "AI 策略规则草案"}
+        subtitle="由投研报告转换的 JSON Rule DSL，人工确认后方可写入策略工坊回测。"
+        maxWidth="max-w-[680px]"
+        footer={
+          draft && (
+            <>
+              <VoltButton variant="secondary" onClick={() => setDraft(null)}>关闭</VoltButton>
+              {confirmedStrategyId ? (
+                <VoltButton variant="primary" onClick={() => navigate(`/factory?strategy=${confirmedStrategyId}`)}>
+                  前往策略工坊回测 <ArrowRight className="size-3.5" />
                 </VoltButton>
-                {confirmedStrategyId !== null ? (
-                  <VoltButton
- variant="primary"
- onClick={() => {
- const targetId = confirmedStrategyId;
- setDraft(null);
- setConfirmedStrategyId(null);
- setShowDraftJson(false);
- navigate(`/factory?strategyId=${targetId}`);
-                    }}
-                  >
-                    立即前往策略工坊回测 →
-                  </VoltButton>
-                ) : (
-                  <VoltButton
- variant="primary"
- disabled={!draft.dsl_valid || confirmDraft.isPending}
- onClick={async () => {
- try {
- const confirmed = await confirmDraft.mutateAsync(draft.id);
- setConfirmedStrategyId(confirmed.strategy_id);
- notify("已写入策略工坊", `${draft.name}（可立即前往编辑与回测）`, "bull");
-                      } catch (e) {
- notify("写入失败", e instanceof Error ? e.message : "请重试", "bear");
-                      }
-                    }}
-                  >
-                    {confirmDraft.isPending ? "写入中…" : "确认写入策略工坊"}
-                  </VoltButton>
-                )}
-              </div>
+              ) : (
+                <VoltButton
+                  variant="primary"
+                  disabled={!draft.dsl_valid || confirmDraft.isPending}
+                  onClick={() =>
+                    confirmDraft.mutate(draft.id, {
+                      onSuccess: (res) => {
+                        setConfirmedStrategyId(res.strategy_id);
+                        notify("已存入策略工坊", `策略版本已创建，可直接前往回测`, "bull");
+                      },
+                      onError: (e) => notify("确认失败", e instanceof Error ? e.message : "请重试", "bear"),
+                    })
+                  }
+                >
+                  <Sparkles className="size-3.5" />
+                  {confirmDraft.isPending ? "写入中…" : "确认写入策略工坊"}
+                </VoltButton>
+              )}
+            </>
+          )
+        }
+      >
+        {draft && (
+          <div className="space-y-3 text-[13px]">
+            <p className="text-text-2">{draft.description}</p>
+            <div className="flex items-center justify-between font-mono text-[12px]">
+              <span className={draft.dsl_valid ? "text-bull" : "text-bear"}>
+                DSL 校验：{draft.dsl_valid ? "通过" : "存在错误"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDraftJson((v) => !v)}
+                className="text-accent-text hover:underline"
+              >
+                {showDraftJson ? "隐藏 JSON" : "查看 Rule DSL JSON"}
+              </button>
             </div>
-          }
-        >
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-border bg-surface p-3.5 font-mono text-xs sm:grid-cols-3">
-              <div>
-                <div className="text-[11px] text-text-3">策略标识</div>
-                <div className="mt-0.5 truncate font-semibold text-text">{draft.name}</div>
-              </div>
-              <div>
-                <div className="text-[11px] text-text-3">周期 / 方向</div>
-                <div className="mt-0.5 font-semibold text-text">
-                  {String((draft.rule_dsl as Record<string, unknown>)?.timeframe ?? "1d")} ·{" "}
-                  {String((draft.rule_dsl as Record<string, unknown>)?.direction ?? "long")}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-text-3">校验状态</div>
-                <div className={cn("mt-0.5 font-semibold", draft.dsl_valid ? "text-bull" : "text-bear")}>
-                  {draft.dsl_valid ? "VALID" : `${draft.dsl_errors.length} ERRORS`}
-                </div>
-              </div>
-            </div>
-
-            <button
- type="button"
- onClick={() => setShowDraftJson((v) => !v)}
- className="inline-flex items-center gap-1 font-mono text-[11px] text-text-3 hover:text-text"
-            >
-              {showDraftJson ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-              {showDraftJson ? "收起原始 Rule DSL (JSON)" : "查看完整 Rule DSL (JSON)"}
-            </button>
-
             {showDraftJson && (
-              <pre className="max-h-[300px] overflow-auto rounded-xl border border-border bg-surface p-4 font-mono text-[11.5px] leading-relaxed text-text">
+              <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-surface p-3 font-mono text-[11.5px] text-text-2">
                 {JSON.stringify(draft.rule_dsl, null, 2)}
               </pre>
             )}
-
-            {draft.dsl_errors.length > 0 && (
-              <div className="rounded-xl border border-bear/25 bg-bear-soft p-3 font-mono text-[11px] text-bear">
-                {draft.dsl_errors.map((err, i) => (
-                  <div key={i}>• {typeof err === "string" ? err : JSON.stringify(err)}</div>
-                ))}
-              </div>
-            )}
           </div>
-        </ObsidianModal>
-      )}
+        )}
+      </ObsidianModal>
     </div>
   );
 }

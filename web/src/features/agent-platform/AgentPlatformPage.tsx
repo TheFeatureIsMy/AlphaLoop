@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -6,21 +6,15 @@ import {
   Bot,
   Check,
   Clock,
-  Pencil,
   Play,
   Plus,
   RotateCcw,
+  Save,
   Sparkles,
   Trash2,
   Wrench,
 } from "lucide-react";
-import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
-import { FadeIn } from "@/components/effects/FadeIn";
-import { EmptyState } from "@/components/shell/EmptyState";
-import { ObsidianModal } from "@/components/shell/ObsidianModal";
-import { PageHeader } from "@/components/shell/PageHeader";
 import { VoltButton } from "@/components/shell/VoltButton";
-import { VoltCard } from "@/components/shell/VoltCard";
 import { VoltSelect } from "@/components/shell/VoltSelect";
 import {
   useAgentCatalog,
@@ -40,45 +34,16 @@ import { useToast } from "@/lib/toast";
 import type { AgentFrameworkCatalog, AgentProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const STAGE_META: Record<string, { title: string; subtitle: string; badge: string; tone: string }> = {
-  specialist: {
-    title: "Stage 1 · 专精调研席（并发 Tool-Calling）",
-    subtitle: "并发调用行情、快讯、反操纵雷达、Qlib Alpha158 与 RAG 工具并产出带 [E#] 证据编号的简报",
-    badge: "专精席",
-    tone: "bg-accent-soft text-accent-text",
-  },
-  bull: {
-    title: "Stage 2 · 多空对抗席（Bull vs Bear）",
-    subtitle: "基于同一份证据账本进行真交叉反驳与事前验尸（Pre-Mortem）",
-    badge: "多头席",
-    tone: "bg-bull-soft text-bull",
-  },
-  bear: {
-    title: "Stage 2 · 多空对抗席（Bull vs Bear）",
-    subtitle: "专门寻找反证、暴露仓位死穴与黑天鹅路径",
-    badge: "空头反证",
-    tone: "bg-bear-soft text-bear",
-  },
-  judge: {
-    title: "Stage 3 · CIO 终裁与定时巡检猎手",
-    subtitle: "汇总全队证据与辩论实录输出结构化评级，或按周期自动巡检自选标的池",
-    badge: "CIO 终裁",
-    tone: "bg-warn/15 text-warn",
-  },
-  hunter: {
-    title: "Stage 3 · CIO 终裁与定时巡检猎手",
-    subtitle: "定时扫描指定标的池并自动落库、推信号中心或沉淀进 RAG 知识库",
-    badge: "巡检猎手",
-    tone: "bg-accent-soft text-accent-text",
-  },
+type StudioTab = "pipeline" | "skills" | "runs";
+
+const STAGE_LABEL: Record<string, string> = {
+  specialist: "专精调研",
+  bull: "多头立论",
+  bear: "空头反证",
+  judge: "CIO 终裁",
+  hunter: "定时巡检",
 };
 
-const TRIGGER_LABELS: Record<string, string> = { manual: "按需触发", schedule: "定时巡检", event: "事件触发" };
-const OUTPUT_LABELS: Record<string, string> = {
-  inbox: "写入投研档案",
-  signals: "档案 + 信号中心",
-  growth: "档案 + 自动存 RAG",
-};
 const MARKET_BADGE: Record<string, string> = {
   all: "全市场",
   a_share: "沪深 A 股",
@@ -87,7 +52,8 @@ const MARKET_BADGE: Record<string, string> = {
   hk_stock: "港股",
 };
 
-type StudioTab = "pipeline" | "skills" | "runs";
+const inputCls =
+  "w-full rounded-lg border border-border bg-surface/60 px-3 py-2 text-[13px] text-text transition placeholder:text-text-3 focus:border-accent/60 focus:outline-none";
 
 export default function AgentPlatformPage() {
   const { notify } = useToast();
@@ -104,23 +70,16 @@ export default function AgentPlatformPage() {
   const cancelTask = useCancelAgentTask();
 
   const [tab, setTab] = useState<StudioTab>("pipeline");
-  const [showForm, setShowForm] = useState(false);
-  const [editTarget, setEditTarget] = useState<AgentProfile | null>(null);
+  const [selectedId, setSelectedId] = useState<number | "new" | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [confirmCancelTaskId, setConfirmCancelTaskId] = useState<string | null>(null);
-  const [expandedSkill, setExpandedSkill] = useState<string | null>(null);
-  const [runSymbol, setRunSymbol] = useState("");
+  const [selectedSkillName, setSelectedSkillName] = useState<string | null>(null);
+  const [testSymbol, setTestSymbol] = useState("");
 
   const activeAgents = useMemo(
     () => (agents ?? []).filter((a) => a.status !== "archived" && a.name !== "AI Research Committee"),
     [agents]
   );
-
-  const toolLabelMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const t of catalog?.tools ?? []) map[t.name] = t.label;
-    return map;
-  }, [catalog]);
 
   const builtinSeededCount = useMemo(
     () => activeAgents.filter((a) => a.is_builtin).length,
@@ -129,35 +88,39 @@ export default function AgentPlatformPage() {
   const totalPresets = catalog?.presets?.length ?? 6;
   const nativeRt = runtimes?.runtimes?.native;
 
-  const groupedStages = useMemo(() => {
-    const stage1 = activeAgents.filter((a) => (a.stage ?? a.kind) === "specialist" || a.kind === "research");
-    const stage2 = activeAgents.filter((a) => {
+  useEffect(() => {
+    if (selectedId === null && activeAgents.length > 0) {
+      setSelectedId(activeAgents[0].id);
+    } else if (typeof selectedId === "number" && !activeAgents.some((a) => a.id === selectedId)) {
+      setSelectedId(activeAgents[0]?.id ?? null);
+    }
+  }, [activeAgents, selectedId]);
+
+  useEffect(() => {
+    if (!selectedSkillName && catalog?.skills?.length) {
+      setSelectedSkillName(catalog.skills[0].name);
+    }
+  }, [catalog, selectedSkillName]);
+
+  const selectedAgent = useMemo(
+    () => (typeof selectedId === "number" ? activeAgents.find((a) => a.id === selectedId) ?? null : null),
+    [activeAgents, selectedId]
+  );
+
+  const groupedRoster = useMemo(() => {
+    const s1 = activeAgents.filter((a) => (a.stage ?? a.kind) === "specialist" || a.kind === "research");
+    const s2 = activeAgents.filter((a) => {
       const s = a.stage ?? a.kind;
       return s === "bull" || s === "bear";
     });
-    const stage3 = activeAgents.filter((a) => {
+    const s3 = activeAgents.filter((a) => {
       const s = a.stage ?? a.kind;
       return s === "judge" || s === "hunter" || s === "signal" || s === "ops";
     });
     return [
-      {
-        id: "stage1",
-        title: "Stage 1 · 专精调研席（并发 Tool-Calling）",
-        subtitle: "并行调取 App MCP 工具采集真实数据与证据编号 [E#]，支持随时增删自定义专家角色",
-        items: stage1,
-      },
-      {
-        id: "stage2",
-        title: "Stage 2 · 多空对抗席（Bull vs Bear）",
-        subtitle: "针对同一证据账本交叉立论、反驳与事前验尸，拒绝一言堂",
-        items: stage2,
-      },
-      {
-        id: "stage3",
-        title: "Stage 3 · CIO 终裁 & 定时巡检猎手",
-        subtitle: "综合辩论实录裁决方向与风控参数，支持绑定自选标的池自动巡检",
-        items: stage3,
-      },
+      { id: "s1", title: "Stage 1 · 专精调研席", items: s1 },
+      { id: "s2", title: "Stage 2 · 多空对抗席", items: s2 },
+      { id: "s3", title: "Stage 3 · CIO 终裁与巡检", items: s3 },
     ];
   }, [activeAgents]);
 
@@ -165,499 +128,435 @@ export default function AgentPlatformPage() {
     syncPresets.mutate(resetName, {
       onSuccess: (res) => {
         if (resetName) {
-          notify("已恢复默认模板", `${resetName} 已还原为 TradingAgents 标准配置`, "bull");
+          notify("已恢复默认配置", `${resetName} 已还原为标准模板`, "bull");
         } else if (res.created.length > 0) {
-          notify("已初始化标准编队", `新增 ${res.created.length} 个 TradingAgents 角色，可直接启用与微调`, "bull");
+          notify("已初始化标准编队", `新增 ${res.created.length} 个 TradingAgents 角色`, "bull");
         } else {
-          notify("编队已是最新", "全部 6 个标准角色均已在库中", "bull");
+          notify("编队已是最新", "全部标准角色已在库中", "bull");
         }
       },
-      onError: (e) => notify("初始化失败", e instanceof Error ? e.message : "请稍后重试", "bear"),
+      onError: (e) => notify("操作失败", e instanceof Error ? e.message : "请重试", "bear"),
     });
   };
 
-  return (
-    <div className="w-full space-y-4 px-5 py-4 xl:px-7 2xl:px-8">
-      <FadeIn index={0}>
-        <PageHeader
-          eyebrow="TRADINGAGENTS ORCHESTRATION STUDIO"
-          title="Agent 编排台"
-          subtitle="基于 TradingAgents v3 声明式框架：自定义多智体席位、MCP 工具白名单、市场纪律 Skills 与定时巡检猎手（所有修改实时生效于「AI 投研辩论」）"
-          trailing={
-            <div className="flex flex-wrap items-center gap-2">
-              {builtinSeededCount < totalPresets && (
-                <VoltButton
-                  size="sm"
-                  variant="secondary"
-                  disabled={syncPresets.isPending}
-                  onClick={() => handleSyncPresets()}
-                >
-                  <Sparkles className="size-3.5" />
-                  {syncPresets.isPending ? "初始化中…" : `初始化 ${totalPresets} 席标准编队`}
-                </VoltButton>
-              )}
-              <VoltButton size="sm" variant="primary" onClick={() => setShowForm(true)}>
-                <Plus className="size-4" /> 新增自定义 Agent
-              </VoltButton>
-            </div>
-          }
-        />
-      </FadeIn>
+  const selectedSkill = useMemo(
+    () => catalog?.skills?.find((s) => s.name === selectedSkillName) ?? catalog?.skills?.[0] ?? null,
+    [catalog, selectedSkillName]
+  );
 
-      {/* Engine Status & Navigation Tabs */}
-      <FadeIn index={1}>
-        <VoltCard className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
-          <div className="flex flex-wrap items-center gap-4 font-mono text-[12px]">
-            <span className="inline-flex items-center gap-2 font-semibold text-text">
-              <span className="size-2 rounded-full bg-bull shadow-[0_0_8px_var(--bull)]" />
-              {nativeRt?.label ?? "TradingAgents v3 原生编排引擎"}
-            </span>
-            <span className="text-text-3">·</span>
-            <span className="text-text-2">
-              已启用 <strong className="tnum text-accent-text">{activeAgents.filter((a) => a.status === "active").length}</strong> / {activeAgents.length} 席
-            </span>
-            <span className="hidden text-text-3 sm:inline">·</span>
-            <span className="hidden text-text-2 sm:inline">
-              <strong className="tnum text-text">{nativeRt?.tools_count ?? catalog?.tools.length ?? 8}</strong> 个 MCP 工具
-            </span>
-            <span className="hidden text-text-3 sm:inline">·</span>
-            <span className="hidden text-text-2 sm:inline">
-              <strong className="tnum text-text">{nativeRt?.skills_count ?? catalog?.skills.length ?? 5}</strong> 套市场纪律 Skill
-            </span>
+  return (
+    <div className="flex min-h-[calc(100vh-112px)] w-full flex-col">
+      {/* Minimal Studio Header Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5 sm:px-7">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-display text-[18px] font-bold tracking-[-0.015em] text-text">
+            Agent 编排台
+          </h1>
+          <span className="inline-flex items-center gap-1.5 text-[12px] text-text-2">
+            <span className="size-1.5 rounded-full bg-bull" />
+            <span>{nativeRt?.label ?? "TradingAgents v3"}</span>
+          </span>
+          <span className="font-mono text-[11.5px] text-text-3">
+            {activeAgents.filter((a) => a.status === "active").length}/{activeAgents.length} 席运行中 · {catalog?.tools?.length ?? 10} 项工具
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-[12px]">
+            {[
+              { id: "pipeline" as const, label: "角色编排" },
+              { id: "skills" as const, label: `市场纪律 (${catalog?.skills?.length ?? 0})` },
+              { id: "runs" as const, label: `巡检记录 (${(tasks ?? []).length})` },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  "rounded-md px-3 py-1 font-medium transition",
+                  tab === item.id ? "bg-card text-text shadow-sm" : "text-text-2 hover:text-text"
+                )}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
 
-          <SpringPillTabs
+          {builtinSeededCount < totalPresets && (
+            <VoltButton
+              size="sm"
+              variant="secondary"
+              disabled={syncPresets.isPending}
+              onClick={() => handleSyncPresets()}
+            >
+              <Sparkles className="size-3.5" />
+              初始化标准编队
+            </VoltButton>
+          )}
+
+          <VoltButton
             size="sm"
-            value={tab}
-            onChange={(v) => setTab(v as StudioTab)}
-            items={[
-              { id: "pipeline", label: "编队与角色", badge: activeAgents.length || undefined },
-              { id: "skills", label: "市场纪律 Skills", badge: catalog?.skills.length || undefined },
-              { id: "runs", label: "MCP 工具 & 巡检实录", badge: (tasks ?? []).length || undefined },
-            ]}
-          />
-        </VoltCard>
-      </FadeIn>
+            variant="primary"
+            onClick={() => {
+              setTab("pipeline");
+              setSelectedId("new");
+            }}
+          >
+            <Plus className="size-3.5" /> 新建角色
+          </VoltButton>
+        </div>
+      </header>
 
-      {/* Tab 1: Configurable TradingAgents Pipeline */}
+      {/* TAB 1: Master-Detail Pipeline Studio (Linear / Agents Studio style, ZERO popup modals) */}
       {tab === "pipeline" && (
-        <FadeIn index={2} className="space-y-4">
-          {activeAgents.length === 0 ? (
-            <VoltCard>
-              <EmptyState
-                icon={<Bot />}
-                title="尚未导入 TradingAgents 标准编队"
-                description="一键导入 6 个内置标准席位（量化结构、宏观新闻、雷达风控、多头立论、空头反证、CIO 终裁），即可在页面上自由编辑 Prompt、切换模型与勾选 8 大 App MCP 工具。"
-                action={
-                  <div className="flex flex-wrap justify-center gap-2">
-                    <VoltButton size="sm" variant="primary" disabled={syncPresets.isPending} onClick={() => handleSyncPresets()}>
-                      <Sparkles className="size-3.5" /> 一键初始化 6 席标准编队
-                    </VoltButton>
-                    <VoltButton size="sm" variant="secondary" onClick={() => setShowForm(true)}>
-                      <Plus className="size-3.5" /> 新增自定义 Agent
-                    </VoltButton>
-                  </div>
-                }
-              />
-            </VoltCard>
-          ) : (
-            <>
-              {/* Quick target symbol selector for instant trial runs */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-[12px]">
-                <span className="text-text-2">
-                  编排说明：启用中的席位将直接接入 <Link to="/research?tab=ai" className="font-semibold text-accent-text hover:underline">AI 投研辩论</Link>；也可指定标的立即单点试跑：
-                </span>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[11px] text-text-3">试跑标的</span>
-                  <input
-                    value={runSymbol}
-                    onChange={(e) => setRunSymbol(e.target.value)}
-                    placeholder={meta.defaultSymbol}
-                    className="w-36 rounded-lg border border-border bg-surface px-2.5 py-1 font-mono text-[12px] text-text placeholder:text-text-3 focus:border-accent"
-                  />
-                </div>
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {/* Left Pipeline Roster */}
+          <aside className="w-full shrink-0 border-b border-border bg-bg/40 px-3 py-4 lg:w-[296px] lg:border-r lg:border-b-0">
+            {activeAgents.length === 0 ? (
+              <div className="space-y-3 px-2 py-8 text-center">
+                <p className="text-[13px] text-text-2">尚未初始化标准多智体编队</p>
+                <VoltButton size="sm" variant="primary" onClick={() => handleSyncPresets()}>
+                  <Sparkles className="size-3.5" /> 一键初始化 {totalPresets} 席编队
+                </VoltButton>
               </div>
-
-              {groupedStages.map((group) =>
-                group.items.length === 0 ? null : (
-                  <div key={group.id} className="space-y-2.5">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
-                      <h3 className="font-display text-[14px] font-bold text-text">{group.title}</h3>
-                      <span className="text-[11.5px] text-text-3">{group.subtitle}</span>
+            ) : (
+              <div className="space-y-5">
+                {groupedRoster.map((group) => (
+                  <div key={group.id} className="space-y-1">
+                    <div className="px-2.5 pb-1 text-[11px] font-semibold text-text-3">
+                      {group.title}
                     </div>
-
-                    <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
-                      {group.items.map((a) => {
-                        const stageKey = a.stage ?? a.kind;
-                        const sMeta = STAGE_META[stageKey] ?? STAGE_META.specialist;
-                        const isEnabled = a.status === "active";
-                        const targetSym = runSymbol.trim() || a.watch_symbols?.[0] || meta.defaultSymbol;
-
+                    {group.items.length === 0 ? (
+                      <div className="px-2.5 py-1.5 text-[11.5px] text-text-3">暂无席位</div>
+                    ) : (
+                      group.items.map((agent) => {
+                        const isSelected = selectedId === agent.id;
+                        const isActive = agent.status === "active";
                         return (
-                          <VoltCard
-                            key={a.id}
+                          <button
+                            key={agent.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedId(agent.id);
+                              setConfirmDeleteId(null);
+                            }}
                             className={cn(
-                              "flex flex-col justify-between p-4 transition",
-                              !isEnabled && "opacity-65"
+                              "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition",
+                              isSelected
+                                ? "bg-surface text-text"
+                                : "text-text-2 hover:bg-surface/50 hover:text-text"
                             )}
                           >
-                            <div className="space-y-2.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <span className="truncate font-display text-[14.5px] font-bold text-text">
-                                      {a.name}
-                                    </span>
-                                    {a.is_builtin && (
-                                      <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-3">
-                                        内置
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                    <span className={cn("rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold", sMeta.tone)}>
-                                      {sMeta.badge}
-                                    </span>
-                                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-text-2">
-                                      模型: {a.model || "fast"}
-                                    </span>
-                                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-text-3">
-                                      {a.max_turns} 步
-                                    </span>
-                                  </div>
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className={cn(
+                                  "size-2 shrink-0 rounded-full",
+                                  isActive ? "bg-bull" : "bg-text-3/50"
+                                )}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-[13px] font-medium">
+                                  {agent.name}
                                 </div>
-
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={isEnabled}
-                                  title={isEnabled ? "点击暂停（不参与辩论）" : "点击启用"}
-                                  disabled={toggleAgent.isPending}
-                                  onClick={() =>
-                                    toggleAgent.mutate(a.id, {
-                                      onSuccess: (updated) =>
-                                        notify(
-                                          updated.status === "active" ? "席位已启用" : "席位已暂停",
-                                          `${updated.name} ${updated.status === "active" ? "将参与下一轮多智体推演" : "已从编队中暂时移出"}`,
-                                          "bull"
-                                        ),
-                                    })
-                                  }
-                                  className={cn(
-                                    "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition",
-                                    isEnabled ? "border-bull/50 bg-bull/25" : "border-border bg-surface"
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      "inline-block size-3.5 rounded-full transition-transform",
-                                      isEnabled ? "translate-x-4 bg-bull" : "translate-x-0.5 bg-text-3"
-                                    )}
-                                  />
-                                </button>
-                              </div>
-
-                              {a.description && (
-                                <p className="line-clamp-2 text-[12px] leading-relaxed text-text-2">{a.description}</p>
-                              )}
-
-                              {/* Authorized MCP Tool Chips */}
-                              <div className="flex flex-wrap gap-1">
-                                {(a.allowed_tools ?? []).length > 0 ? (
-                                  a.allowed_tools.map((tool) => (
-                                    <span
-                                      key={tool}
-                                      className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-text-2"
-                                    >
-                                      {toolLabelMap[tool] ?? tool}
-                                    </span>
-                                  ))
-                                ) : (
-                                  <span className="font-mono text-[11px] text-text-3">纯推理席位（基于上阶段证据账本）</span>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-text-3">
-                                <span>
-                                  {TRIGGER_LABELS[a.trigger_type] ?? a.trigger_type} · {OUTPUT_LABELS[a.output_target] ?? a.output_target}
-                                </span>
-                                {a.watch_symbols && a.watch_symbols.length > 0 && (
-                                  <span className="truncate text-accent-text">
-                                    盯盘: {a.watch_symbols.join(", ")}
-                                  </span>
-                                )}
+                                <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-text-3">
+                                  <span>{STAGE_LABEL[agent.stage ?? agent.kind] ?? agent.kind}</span>
+                                  <span>·</span>
+                                  <span>{(agent.allowed_tools ?? []).length} 工具</span>
+                                </div>
                               </div>
                             </div>
-
-                            <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-3">
-                              <VoltButton
-                                size="sm"
-                                variant="primary"
-                                disabled={runAgent.isPending}
-                                onClick={() =>
-                                  runAgent.mutate(
-                                    { id: a.id, symbol: targetSym },
-                                    {
-                                      onSuccess: () => {
-                                        notify(
-                                          "推演任务已入队",
-                                          `${a.name} 正在通过 TradingAgents v3 巡检 ${targetSym}`,
-                                          "bull"
-                                        );
-                                        setTab("runs");
-                                      },
-                                      onError: (e) =>
-                                        notify("入队失败", e instanceof Error ? e.message : "请重试", "bear"),
-                                    }
-                                  )
-                                }
-                              >
-                                <Play className="size-3.5" /> 试跑
-                              </VoltButton>
-                              <VoltButton size="sm" variant="secondary" onClick={() => setEditTarget(a)}>
-                                <Pencil className="size-3.5" /> 配置
-                              </VoltButton>
-
-                              {a.is_builtin ? (
-                                <VoltButton
-                                  size="sm"
-                                  variant="ghost"
-                                  className="ml-auto text-text-3 hover:text-accent-text"
-                                  title="恢复为标准 .md 默认提示词与工具配置"
-                                  onClick={() => handleSyncPresets(a.name)}
-                                >
-                                  <RotateCcw className="size-3.5" />
-                                </VoltButton>
-                              ) : confirmDeleteId === a.id ? (
-                                <div className="ml-auto flex items-center gap-1">
-                                  <VoltButton size="sm" variant="ghost" onClick={() => setConfirmDeleteId(null)}>
-                                    取消
-                                  </VoltButton>
-                                  <VoltButton
-                                    size="sm"
-                                    variant="danger"
-                                    disabled={del.isPending}
-                                    onClick={() =>
-                                      del.mutate(a.id, {
-                                        onSuccess: () => {
-                                          setConfirmDeleteId(null);
-                                          notify("已删除自定义 Agent", a.name, "bull");
-                                        },
-                                        onError: (e) => notify("删除失败", e instanceof Error ? e.message : "请重试", "bear"),
-                                      })
-                                    }
-                                  >
-                                    确认
-                                  </VoltButton>
-                                </div>
-                              ) : (
-                                <VoltButton
-                                  size="sm"
-                                  variant="ghost"
-                                  className="ml-auto text-text-3 hover:text-bear"
-                                  aria-label={`删除 ${a.name}`}
-                                  onClick={() => setConfirmDeleteId(a.id)}
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </VoltButton>
+                            <span
+                              className={cn(
+                                "shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]",
+                                isActive ? "text-bull" : "text-text-3"
                               )}
-                            </div>
-                          </VoltCard>
+                            >
+                              {isActive ? "ON" : "OFF"}
+                            </span>
+                          </button>
                         );
-                      })}
-                    </div>
+                      })
+                    )}
                   </div>
-                )
-              )}
-            </>
-          )}
-        </FadeIn>
+                ))}
+
+                <div className="border-t border-border pt-3">
+                  <Link
+                    to="/research"
+                    className="flex items-center justify-between rounded-lg px-2.5 py-2 text-[12px] text-accent-text transition hover:bg-accent-soft/40"
+                  >
+                    <span>前往 AI 投研室验证当前编排</span>
+                    <ArrowRight className="size-3.5" />
+                  </Link>
+                </div>
+              </div>
+            )}
+          </aside>
+
+          {/* Right Inline Inspector Editor */}
+          <section className="min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
+            {selectedId === "new" ? (
+              <InlineAgentEditor
+                key="new-agent"
+                initial={null}
+                catalog={catalog}
+                defaultSymbol={meta.defaultSymbol}
+                onCreated={(id) => setSelectedId(id)}
+                onCancelNew={() => setSelectedId(activeAgents[0]?.id ?? null)}
+              />
+            ) : selectedAgent ? (
+              <InlineAgentEditor
+                key={selectedAgent.id}
+                initial={selectedAgent}
+                catalog={catalog}
+                defaultSymbol={meta.defaultSymbol}
+                testSymbol={testSymbol}
+                onTestSymbolChange={setTestSymbol}
+                confirmDelete={confirmDeleteId === selectedAgent.id}
+                onRequestDelete={() => setConfirmDeleteId(selectedAgent.id)}
+                onCancelDelete={() => setConfirmDeleteId(null)}
+                onConfirmDelete={() => {
+                  del.mutate(selectedAgent.id, {
+                    onSuccess: () => {
+                      setConfirmDeleteId(null);
+                      notify("已删除角色", selectedAgent.name, "bull");
+                    },
+                    onError: (e) => notify("删除失败", e instanceof Error ? e.message : "请重试", "bear"),
+                  });
+                }}
+                onToggleActive={() =>
+                  toggleAgent.mutate(selectedAgent.id, {
+                    onSuccess: (res) =>
+                      notify(
+                        res.status === "active" ? "已启用席位" : "已暂停席位",
+                        `${selectedAgent.name} 将在下次投研生效`,
+                        "bull"
+                      ),
+                  })
+                }
+                onResetBuiltin={() => handleSyncPresets(selectedAgent.name)}
+                onRunNow={(sym) => {
+                  const targetSym = sym.trim() || selectedAgent.watch_symbols?.[0] || meta.defaultSymbol;
+                  runAgent.mutate(
+                    {
+                      id: selectedAgent.id,
+                      symbol: targetSym,
+                    },
+                    {
+                      onSuccess: () => {
+                        notify("已发起试跑", `任务已入队（标的 ${targetSym}），切换到巡检记录查看`, "bull");
+                        setTab("runs");
+                      },
+                      onError: (e) => notify("试跑失败", e instanceof Error ? e.message : "请重试", "bear"),
+                    }
+                  );
+                }}
+                runningNow={runAgent.isPending}
+              />
+            ) : (
+              <div className="flex h-64 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-3">
+                <Bot className="size-6" />
+                <span>在左侧选择一个 Agent 角色查看或编辑配置，或点击右上角「新建角色」。</span>
+              </div>
+            )}
+          </section>
+        </div>
       )}
 
-      {/* Tab 2: Loaded Market Research Skills */}
+      {/* TAB 2: Market Skills (Clean Split Viewer) */}
       {tab === "skills" && (
-        <FadeIn index={2} className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-          {(catalog?.skills ?? []).map((sk) => {
-            const isOpen = expandedSkill === sk.name;
-            return (
-              <VoltCard key={sk.name} className="space-y-3 p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <BookOpen className="size-4 text-accent-text" />
-                      <span className="font-display text-[15px] font-bold text-text">{sk.name}</span>
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <aside className="w-full shrink-0 border-b border-border bg-bg/40 px-3 py-4 lg:w-[296px] lg:border-r lg:border-b-0">
+            <div className="space-y-1">
+              {(catalog?.skills ?? []).map((sk) => {
+                const active = selectedSkill?.name === sk.name;
+                return (
+                  <button
+                    key={sk.name}
+                    type="button"
+                    onClick={() => setSelectedSkillName(sk.name)}
+                    className={cn(
+                      "flex w-full flex-col items-start gap-0.5 rounded-lg px-3 py-2.5 text-left transition",
+                      active ? "bg-surface text-text" : "text-text-2 hover:bg-surface/50 hover:text-text"
+                    )}
+                  >
+                    <div className="flex items-center gap-2 text-[13px] font-medium">
+                      <BookOpen className="size-3.5 text-accent-text" />
+                      <span>{sk.name}</span>
                     </div>
-                    <p className="mt-1 text-[12.5px] text-text-2">{sk.description}</p>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap gap-1">
-                    {sk.markets.map((m) => (
+                    <div className="line-clamp-1 text-[11.5px] text-text-3">{sk.description}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+
+          <section className="min-w-0 flex-1 overflow-y-auto px-6 py-6 sm:px-10">
+            {selectedSkill ? (
+              <div className="mx-auto max-w-[760px] space-y-5">
+                <div className="space-y-2 border-b border-border pb-4">
+                  <h2 className="font-display text-[20px] font-bold text-text">{selectedSkill.name}</h2>
+                  <p className="text-[13.5px] text-text-2">{selectedSkill.description}</p>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {selectedSkill.markets.map((m) => (
                       <span
                         key={m}
-                        className="rounded-full border border-accent/35 bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-text"
+                        className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-text-2"
                       >
                         {MARKET_BADGE[m] ?? m}
                       </span>
                     ))}
                   </div>
                 </div>
-                <div className="rounded-xl border border-border bg-surface p-3 font-mono text-[11.5px] leading-relaxed text-text-2">
-                  <pre className={cn("whitespace-pre-wrap break-words font-sans", !isOpen && "line-clamp-5")}>
-                    {sk.instructions}
-                  </pre>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedSkill(isOpen ? null : sk.name)}
-                    className="mt-2 font-mono text-[11px] font-semibold text-accent-text hover:underline"
-                  >
-                    {isOpen ? "收起规则全文" : "展开完整 SKILL.md 纪律 →"}
-                  </button>
-                </div>
-              </VoltCard>
-            );
-          })}
-        </FadeIn>
-      )}
-
-      {/* Tab 3: MCP Tool Catalog + Real Execution History */}
-      {tab === "runs" && (
-        <FadeIn index={2} className="space-y-4">
-          <VoltCard className="p-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
-                <Wrench className="size-4 text-accent-text" />
-                已暴露给 TradingAgents 与外部客户端的 MCP 工具 ({catalog?.tools.length ?? 0})
-              </div>
-              <span className="font-mono text-[11px] text-text-3">JSON-RPC 2.0: POST /api/mcp/rpc</span>
-            </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {(catalog?.tools ?? []).map((t) => (
-                <div key={t.name} className="rounded-xl border border-border bg-surface p-3">
-                  <div className="font-display text-[13px] font-semibold text-text">{t.label}</div>
-                  <div className="mt-0.5 font-mono text-[11px] text-accent-text">{t.name}</div>
-                  <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-snug text-text-3">{t.description}</p>
-                </div>
-              ))}
-            </div>
-          </VoltCard>
-
-          <VoltCard className="overflow-hidden">
-            <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-              <span className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
-                <Clock className="size-4 text-accent-text" />
-                巡检与执行实录 ({(tasks ?? []).length})
-              </span>
-              <Link to="/research?tab=ai" className="inline-flex items-center gap-1 font-mono text-[11px] text-accent-text hover:underline">
-                前往 AI 投研辩论查看完整报告 <ArrowRight className="size-3" />
-              </Link>
-            </div>
-            {(tasks ?? []).length === 0 ? (
-              <div className="px-5 py-8 text-center text-[12.5px] text-text-2">
-                暂无执行记录，在「编队与角色」点击任意席位的「试跑」即可触发一次真实 TradingAgents v3 巡检。
+                <pre className="whitespace-pre-wrap font-mono text-[12.5px] leading-[1.8] text-text-2">
+                  {selectedSkill.instructions}
+                </pre>
               </div>
             ) : (
-              <div className="divide-y divide-border/50">
-                {(tasks ?? []).slice(0, 20).map((t) => (
-                  <div key={t.task_id} className="space-y-1.5 px-5 py-3 text-[12.5px]">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          t.status === "succeeded" ? "bg-bull" : t.status === "failed" ? "bg-bear" : "animate-pulse bg-accent"
-                        )}
-                      />
-                      <span className="font-mono font-semibold text-text">{t.symbol ?? "—"}</span>
-                      {t.agent_name && (
-                        <span className="rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-text">
-                          {t.agent_name}
-                        </span>
-                      )}
-                      <span className="rounded bg-surface px-2 py-0.5 font-mono text-[11px] text-text-2">
-                        {t.status}
-                      </span>
-                      {t.result?.rating && (
-                        <span className="rounded bg-bull-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-bull">
-                          {t.result.rating}
-                          {t.result.confidence != null ? ` · ${Math.round(t.result.confidence * 100)}%` : ""}
-                        </span>
-                      )}
-                      {t.result?.research_run_id && (
-                        <Link
-                          to="/research?tab=ai"
-                          className="font-mono text-[11px] font-semibold text-accent-text hover:underline"
-                        >
-                          查看研报 #{t.result.research_run_id} →
-                        </Link>
-                      )}
-                      <span className="ml-auto font-mono text-[11px] text-text-3">
-                        {t.created_at ? new Date(t.created_at).toLocaleString("zh-CN", { hour12: false }) : ""}
-                      </span>
-                      {(t.status === "running" || t.status === "pending") &&
-                        (confirmCancelTaskId === t.task_id ? (
-                          <div className="flex items-center gap-1">
-                            <VoltButton size="sm" variant="ghost" onClick={() => setConfirmCancelTaskId(null)}>
-                              返回
-                            </VoltButton>
-                            <VoltButton
-                              size="sm"
-                              variant="danger"
-                              disabled={cancelTask.isPending}
-                              onClick={() =>
-                                cancelTask.mutate(t.task_id, {
-                                  onSuccess: () => {
-                                    setConfirmCancelTaskId(null);
-                                    notify("任务已取消", t.symbol ?? t.task_id, "bull");
-                                  },
-                                  onError: (e) => notify("取消失败", e instanceof Error ? e.message : "请重试", "bear"),
-                                })
-                              }
-                            >
-                              确认取消
-                            </VoltButton>
-                          </div>
-                        ) : (
-                          <VoltButton size="sm" variant="secondary" onClick={() => setConfirmCancelTaskId(t.task_id)}>
-                            取消
-                          </VoltButton>
-                        ))}
-                    </div>
-                    {t.result?.summary && (
-                      <p className="line-clamp-2 pl-4 text-[12px] text-text-2">{t.result.summary}</p>
-                    )}
-                    {t.error_message && (
-                      <p className="break-all pl-4 font-mono text-[11.5px] text-bear">
-                        真实报错：{t.error_message}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <div className="py-16 text-center text-[13px] text-text-3">暂无市场纪律 Skill</div>
             )}
-          </VoltCard>
-        </FadeIn>
+          </section>
+        </div>
       )}
 
-      {(showForm || editTarget) && (
-        <AgentFormDialog
-          initial={editTarget}
-          catalog={catalog}
-          onClose={() => {
-            setShowForm(false);
-            setEditTarget(null);
-          }}
-        />
+      {/* TAB 3: Execution History Table (Flat, clean, zero card nesting) */}
+      {tab === "runs" && (
+        <div className="mx-auto w-full max-w-[1040px] px-5 py-6 sm:px-8">
+          {(tasks ?? []).length === 0 ? (
+            <div className="py-16 text-center text-[13px] text-text-3">
+              暂无 Agent 巡检或试跑任务记录。在「角色编排」右侧点击「立即试跑」即可触发一次真实推演。
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-border">
+              <table className="w-full min-w-[640px] border-collapse text-left text-[12.5px]">
+                <thead>
+                  <tr className="border-b border-border bg-surface/60 text-[11.5px] font-medium text-text-3">
+                    <th className="px-4 py-2.5">状态</th>
+                    <th className="px-4 py-2.5">角色 / 标的</th>
+                    <th className="px-4 py-2.5">输出摘要 / 报错</th>
+                    <th className="px-4 py-2.5 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/70">
+                  {(tasks ?? []).map((t) => (
+                    <tr key={t.task_id} className="transition hover:bg-surface/40">
+                      <td className="px-4 py-3 align-top font-mono text-[11.5px]">
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1.5",
+                            t.status === "completed"
+                              ? "text-bull"
+                              : t.status === "failed"
+                              ? "text-bear"
+                              : "text-accent-text"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              t.status === "completed"
+                                ? "bg-bull"
+                                : t.status === "failed"
+                                ? "bg-bear"
+                                : "animate-pulse bg-accent"
+                            )}
+                          />
+                          {t.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-medium text-text">Agent #{t.agent_id}</div>
+                        <div className="flex items-center gap-1 font-mono text-[11px] text-text-3">
+                          <Clock className="size-3" />
+                          <span>{t.created_at ? String(t.created_at).slice(0, 19).replace("T", " ") : "-"}</span>
+                        </div>
+                      </td>
+                      <td className="max-w-[420px] px-4 py-3 align-top text-text-2">
+                        {t.result?.summary && <p className="line-clamp-2">{t.result.summary}</p>}
+                        {t.error_message && (
+                          <p className="break-all font-mono text-[11.5px] text-bear">{t.error_message}</p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right align-top">
+                        {(t.status === "pending" || t.status === "running") &&
+                          (confirmCancelTaskId === t.task_id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  cancelTask.mutate(t.task_id, {
+                                    onSuccess: () => {
+                                      setConfirmCancelTaskId(null);
+                                      notify("已中止任务", t.task_id, "amber");
+                                    },
+                                  })
+                                }
+                                className="rounded bg-bear px-2 py-0.5 text-[11px] font-semibold text-white"
+                              >
+                                确认中止
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelTaskId(null)}
+                                className="text-[11px] text-text-3"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCancelTaskId(t.task_id)}
+                              className="text-[11.5px] text-text-3 hover:text-bear"
+                            >
+                              中止
+                            </button>
+                          ))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-function AgentFormDialog({
+function InlineAgentEditor({
   initial,
   catalog,
-  onClose,
+  defaultSymbol,
+  testSymbol = "",
+  onTestSymbolChange,
+  confirmDelete,
+  onRequestDelete,
+  onCancelDelete,
+  onConfirmDelete,
+  onToggleActive,
+  onResetBuiltin,
+  onRunNow,
+  runningNow,
+  onCreated,
+  onCancelNew,
 }: {
   initial: AgentProfile | null;
   catalog?: AgentFrameworkCatalog;
-  onClose: () => void;
+  defaultSymbol: string;
+  testSymbol?: string;
+  onTestSymbolChange?: (v: string) => void;
+  confirmDelete?: boolean;
+  onRequestDelete?: () => void;
+  onCancelDelete?: () => void;
+  onConfirmDelete?: () => void;
+  onToggleActive?: () => void;
+  onResetBuiltin?: () => void;
+  onRunNow?: (sym: string) => void;
+  runningNow?: boolean;
+  onCreated?: (id: number) => void;
+  onCancelNew?: () => void;
 }) {
   const { notify } = useToast();
   const create = useCreateAgent();
@@ -683,6 +582,7 @@ function AgentFormDialog({
   };
 
   const pending = create.isPending || update.isPending;
+
   const submit = () => {
     const watchSymbols = watchSymbolsText
       .replace(/，/g, ",")
@@ -705,137 +605,231 @@ function AgentFormDialog({
       system_prompt: systemPrompt.trim() || null,
     };
 
-    const onSuccess = () => {
-      notify(initial ? "Agent 配置已保存" : "自定义 Agent 已创建", `${body.name} 将实时生效于 TradingAgents 编队`, "bull");
-      onClose();
-    };
-    const onError = (e: unknown) =>
-      notify("保存失败", e instanceof Error ? e.message : "请检查输入项", "bear");
-
-    if (initial) update.mutate({ id: initial.id, ...body }, { onSuccess, onError });
-    else create.mutate(body, { onSuccess, onError });
+    if (initial) {
+      update.mutate(
+        { id: initial.id, ...body },
+        {
+          onSuccess: () => notify("配置已保存", `${body.name} 将在下次投研中实时生效`, "bull"),
+          onError: (e) => notify("保存失败", e instanceof Error ? e.message : "请重试", "bear"),
+        }
+      );
+    } else {
+      create.mutate(body, {
+        onSuccess: (created) => {
+          notify("角色已创建", `${body.name} 已加入 TradingAgents 编排`, "bull");
+          onCreated?.(created.id);
+        },
+        onError: (e) => notify("创建失败", e instanceof Error ? e.message : "请重试", "bear"),
+      });
+    }
   };
 
+  const isActive = initial?.status === "active";
+
   return (
-    <ObsidianModal
-      open
-      onClose={onClose}
-      maxWidth="max-w-[640px]"
-      eyebrow="TRADINGAGENTS DECLARATIVE SPEC"
-      title={initial ? `编辑席位 · ${initial.name}` : "新增自定义 TradingAgents 席位"}
-      subtitle="配置角色定位、模型分层、MCP 工具授权、提示词纪律与定时巡检目标。"
-      footer={
-        <>
-          <VoltButton variant="secondary" onClick={onClose}>取消</VoltButton>
-          <VoltButton variant="primary" onClick={submit} disabled={!name.trim() || pending}>
-            {pending ? "保存中…" : initial ? "保存配置" : "创建席位"}
-          </VoltButton>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="席位名称" required hint={initial?.is_builtin ? "内置角色名保持固定" : "如: a_share_hotmoney"}>
-            <input
-              value={name}
-              disabled={Boolean(initial?.is_builtin)}
-              onChange={(e) => setName(e.target.value)}
-              className={cn(inputCls, initial?.is_builtin && "opacity-60")}
-              placeholder="如: 游资连板猎手"
-            />
-          </Field>
-          <Field label="编排阶段" required>
-            <VoltSelect
-              label="编排阶段"
-              value={kind}
-              onChange={setKind}
-              options={[
-                { value: "specialist", label: "Stage 1 · 专精调研席（并发）" },
-                { value: "bull", label: "Stage 2 · 多头立论席" },
-                { value: "bear", label: "Stage 2 · 空头反证席" },
-                { value: "judge", label: "Stage 3 · CIO 终裁席" },
-                { value: "hunter", label: "Stage 3 · 独立巡检猎手" },
-              ]}
-            />
-          </Field>
+    <div className="mx-auto max-w-[780px] space-y-6 pb-8">
+      {/* Inspector Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+        <div className="space-y-0.5">
+          <h2 className="font-display text-[20px] font-bold text-text">
+            {initial ? initial.name : "新建自定义 Agent 角色"}
+          </h2>
+          <p className="text-[12.5px] text-text-3">
+            {initial?.is_builtin
+              ? "内置核心角色 · 修改工具或提示词会实时覆盖默认模板"
+              : "自定义角色 · 可挂载到 Stage 1 并发取证或设为定时巡检猎手"}
+          </p>
         </div>
 
-        <Field label="职责简述">
+        <div className="flex flex-wrap items-center gap-2">
+          {initial && onToggleActive && (
+            <button
+              type="button"
+              onClick={onToggleActive}
+              className={cn(
+                "rounded-lg border px-3 py-1.5 text-[12px] font-medium transition",
+                isActive
+                  ? "border-bull/40 bg-bull-soft/40 text-bull"
+                  : "border-border bg-surface text-text-2 hover:text-text"
+              )}
+            >
+              {isActive ? "运行中 · 点击暂停" : "已暂停 · 点击启用"}
+            </button>
+          )}
+          {initial?.is_builtin && onResetBuiltin && (
+            <button
+              type="button"
+              onClick={onResetBuiltin}
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-[12px] text-text-2 transition hover:border-border-hover hover:text-text"
+              title="还原为 TradingAgents 默认指令与工具"
+            >
+              <RotateCcw className="size-3.5" /> 恢复默认
+            </button>
+          )}
+          {initial && !initial.is_builtin && onRequestDelete && (
+            confirmDelete ? (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-bear/45 bg-bear-soft px-2.5 py-1 text-[12px]">
+                <button type="button" onClick={onConfirmDelete} className="font-semibold text-bear">
+                  确认删除
+                </button>
+                <button type="button" onClick={onCancelDelete} className="text-text-2">
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onRequestDelete}
+                className="rounded-lg border border-border p-1.5 text-text-3 transition hover:border-bear/45 hover:text-bear"
+                title="删除此角色"
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            )
+          )}
+          {!initial && onCancelNew && (
+            <VoltButton size="sm" variant="secondary" onClick={onCancelNew}>
+              取消
+            </VoltButton>
+          )}
+          <VoltButton size="sm" variant="primary" disabled={!name.trim() || pending} onClick={submit}>
+            <Save className="size-3.5" />
+            {pending ? "保存中…" : initial ? "保存变更" : "创建角色"}
+          </VoltButton>
+        </div>
+      </div>
+
+      {/* Section 1: Identity & Routing */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <label className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">角色标识名</span>
+          <input
+            value={name}
+            disabled={Boolean(initial?.is_builtin)}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="例如：value_moat_analyst"
+            className={cn(inputCls, initial?.is_builtin && "opacity-60")}
+          />
+        </label>
+
+        <div className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">编排阶段</span>
+          <VoltSelect
+            label="编排阶段"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { value: "specialist", label: "Stage 1 · 专精调研席（并发）" },
+              { value: "bull", label: "Stage 2 · 多头立论席" },
+              { value: "bear", label: "Stage 2 · 空头反证席" },
+              { value: "judge", label: "Stage 3 · CIO 终裁席" },
+              { value: "hunter", label: "Stage 3 · 独立巡检猎手" },
+            ]}
+          />
+        </div>
+
+        <label className="space-y-1.5 sm:col-span-2">
+          <span className="text-[12px] font-medium text-text-2">职责简述</span>
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}
+            placeholder="一句话描述该角色负责的分析维度与检查重点"
             className={inputCls}
-            placeholder="一句话说明这个 Agent 负责什么维度或纪律"
           />
-        </Field>
+        </label>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="模型分层 / 指定模型" hint="fast=快模型，reasoning=强推理">
-            <input
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              className={inputCls}
-              placeholder="fast / reasoning / deepseek-chat"
-            />
-          </Field>
-          <Field label={`工具调用步数上限 (${maxTurns} 步)`}>
-            <input
-              type="range"
-              min={1}
-              max={12}
-              step={1}
-              value={maxTurns}
-              onChange={(e) => setMaxTurns(Number(e.target.value))}
-              className="mt-2.5 h-2 w-full cursor-pointer accent-accent"
-            />
-          </Field>
+        <label className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">模型分层 / 指定模型</span>
+          <input
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="fast / reasoning / default"
+            className={inputCls}
+          />
+        </label>
+
+        <label className="space-y-1.5">
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="font-medium text-text-2">单次推演最大步数</span>
+            <span className="font-mono text-accent-text">{maxTurns} 步</span>
+          </div>
+          <input
+            type="range"
+            min={1}
+            max={12}
+            step={1}
+            value={maxTurns}
+            onChange={(e) => setMaxTurns(Number(e.target.value))}
+            className="mt-2 h-2 w-full cursor-pointer accent-accent"
+          />
+        </label>
+      </div>
+
+      {/* Section 2: Tool Whitelist Matrix */}
+      <div className="space-y-3 border-t border-border pt-6">
+        <div className="flex items-baseline justify-between">
+          <div className="flex items-center gap-2 text-[14px] font-semibold text-text">
+            <Wrench className="size-4 text-accent-text" />
+            <span>授权调用的实盘工具</span>
+          </div>
+          <span className="font-mono text-[11.5px] text-text-3">
+            已勾选 {allowedTools.length} / {catalog?.tools?.length ?? 10}
+          </span>
         </div>
 
-        <Field label="授权调用的 App MCP 工具" hint={`已选 ${allowedTools.length} / ${catalog?.tools.length ?? 8}`}>
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {(catalog?.tools ?? []).map((t) => {
-              const checked = allowedTools.includes(t.name);
-              return (
-                <button
-                  key={t.name}
-                  type="button"
-                  onClick={() => toggleTool(t.name)}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {(catalog?.tools ?? []).map((t) => {
+            const checked = allowedTools.includes(t.name);
+            return (
+              <button
+                key={t.name}
+                type="button"
+                onClick={() => toggleTool(t.name)}
+                className={cn(
+                  "flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition",
+                  checked
+                    ? "border-accent/55 bg-accent-soft/35 text-text"
+                    : "border-border bg-transparent text-text-2 hover:border-border-hover"
+                )}
+              >
+                <span
                   className={cn(
-                    "flex items-start gap-2 rounded-xl border px-3 py-2 text-left transition",
-                    checked
-                      ? "border-accent/55 bg-accent-soft/60 text-text"
-                      : "border-border bg-surface text-text-2 hover:border-border-hover"
+                    "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border",
+                    checked ? "border-accent bg-accent text-on-accent" : "border-border bg-surface"
                   )}
                 >
-                  <span
-                    className={cn(
-                      "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border",
-                      checked ? "border-accent bg-accent text-on-accent" : "border-border bg-card"
-                    )}
-                  >
-                    {checked && <Check className="size-3" />}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="truncate text-[12px] font-semibold">{t.label}</div>
-                    <div className="truncate font-mono text-[11px] text-text-3">{t.name}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </Field>
+                  {checked && <Check className="size-3" />}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium">{t.label}</div>
+                  <div className="mt-0.5 line-clamp-1 text-[11px] text-text-3">{t.description}</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-        <Field label="角色指令 Prompt (Markdown)" hint="直接注入该席位的系统提示词，要求引用 [E#] 证据">
-          <textarea
-            value={systemPrompt}
-            onChange={(e) => setSystemPrompt(e.target.value)}
-            className={cn(inputCls, "min-h-28 resize-y font-mono text-[12px] leading-relaxed")}
-            placeholder="你是资深量化研究员，请调用授权工具采集数据，所有数字必须引用 [E#] 证据编号…"
-          />
-        </Field>
+      {/* Section 3: System Instructions */}
+      <div className="space-y-2 border-t border-border pt-6">
+        <div className="flex items-baseline justify-between">
+          <span className="text-[14px] font-semibold text-text">系统指令 Prompt</span>
+          <span className="text-[11.5px] text-text-3">要求每个数据结论引用 [E#] 证据编号</span>
+        </div>
+        <textarea
+          rows={7}
+          value={systemPrompt}
+          onChange={(e) => setSystemPrompt(e.target.value)}
+          placeholder="定义该角色的视角、分析框架、证伪原则与输出格式…"
+          className={cn(inputCls, "resize-y font-mono text-[12.5px] leading-relaxed")}
+        />
+      </div>
 
+      {/* Section 4: Schedule & Quick Live Run */}
+      <div className="space-y-4 border-t border-border pt-6">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <Field label="触发方式">
+          <div className="space-y-1.5">
+            <span className="text-[12px] font-medium text-text-2">触发方式</span>
             <VoltSelect
               label="触发方式"
               value={triggerType}
@@ -845,57 +839,47 @@ function AgentFormDialog({
                 { value: "schedule", label: "定时自动巡检" },
               ]}
             />
-          </Field>
-          <Field label="巡检标的池" hint="逗号分隔">
+          </div>
+          <label className="space-y-1.5">
+            <span className="text-[12px] font-medium text-text-2">巡检标的池（逗号分隔）</span>
             <input
               value={watchSymbolsText}
               onChange={(e) => setWatchSymbolsText(e.target.value)}
+              placeholder="300750.SZ, BTC/USDT"
               className={inputCls}
-              placeholder="BTC/USDT, 300750.SZ"
             />
-          </Field>
-          <Field label="产出落库目标">
+          </label>
+          <div className="space-y-1.5">
+            <span className="text-[12px] font-medium text-text-2">产出落库</span>
             <VoltSelect
-              label="产出落库目标"
+              label="产出落库"
               value={outputTarget}
               onChange={setOutputTarget}
               options={[
-                { value: "inbox", label: "写入投研档案" },
+                { value: "inbox", label: "投研档案" },
                 { value: "signals", label: "档案 + 信号中心" },
                 { value: "growth", label: "档案 + 自动存 RAG" },
               ]}
             />
-          </Field>
+          </div>
         </div>
-      </div>
-    </ObsidianModal>
-  );
-}
 
-const inputCls =
-  "w-full rounded-xl border border-border bg-surface px-3 py-2 text-[13px] text-text transition-colors focus:border-accent placeholder:text-text-3";
-
-function Field({
-  label,
-  hint,
-  required,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  required?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <div className="mb-1.5 flex items-baseline gap-2">
-        <span className="text-[12px] font-medium text-text-2">
-          {label}
-          {required && <span className="ml-0.5 text-bear">*</span>}
-        </span>
-        {hint && <span className="text-[11px] text-text-3">{hint}</span>}
+        {initial && onRunNow && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface/40 px-3.5 py-2.5">
+            <span className="text-[12px] font-medium text-text-2">快速试跑该角色：</span>
+            <input
+              value={testSymbol}
+              onChange={(e) => onTestSymbolChange?.(e.target.value)}
+              placeholder={`输入标的，默认 ${initial.watch_symbols?.[0] || defaultSymbol}`}
+              className="min-w-[160px] flex-1 rounded-md border border-border bg-card px-2.5 py-1 font-mono text-[12px] text-text focus:border-accent/60 focus:outline-none"
+            />
+            <VoltButton size="sm" variant="secondary" disabled={runningNow} onClick={() => onRunNow(testSymbol)}>
+              <Play className="size-3.5" />
+              {runningNow ? "派发中…" : "立即试跑"}
+            </VoltButton>
+          </div>
+        )}
       </div>
-      {children}
     </div>
   );
 }
