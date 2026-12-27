@@ -1546,6 +1546,9 @@ export function useCreateResearchRunV2() {
       max_debate_rounds?: number;
       max_risk_rounds?: number;
       user_prompt?: string;
+      research_mode?: "target_trading" | "philosophy" | "industry_discovery" | "board_screening";
+      research_horizon?: "short" | "medium" | "long";
+      investment_philosophy?: string;
     }) => api.post<AIResearchRun>("/api/ai-research/v2/runs", body),
     onSuccess: (newRun) => {
       qc.setQueryData(["ai-research", "runs"], (old: unknown) =>

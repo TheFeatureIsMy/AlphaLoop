@@ -170,6 +170,11 @@ class ResearchRunCreateV2(BaseModel):
     max_debate_rounds: int = Field(default=1, ge=1, le=5)
     max_risk_rounds: int = Field(default=1, ge=1, le=5)
     user_prompt: Optional[str] = Field(default=None, max_length=2000)
+    research_mode: Literal[
+        "target_trading", "philosophy", "industry_discovery", "board_screening"
+    ] = "target_trading"
+    research_horizon: Literal["short", "medium", "long"] = "medium"
+    investment_philosophy: Optional[str] = Field(default=None, max_length=200)
 
 
 class GenerateDraftRequest(BaseModel):

@@ -391,7 +391,7 @@ def publish_research_signal(run_id: int, db: Session = Depends(get_db)):
 
 @router.post("/v2/runs", response_model=AIResearchRunResponse, status_code=status.HTTP_201_CREATED)
 async def create_research_run_v2(request: ResearchRunCreateV2, db: Session = Depends(get_db)):
-    """Create a v2 research run with structured output and prompt-aware symbol resolution."""
+    """Create a v2 research run with structured output, research mode, and prompt-aware symbol resolution."""
     from app.services.research.symbol_resolver import resolve_symbol_and_market
 
     resolved_symbol, resolved_market = await resolve_symbol_and_market(
@@ -399,6 +399,11 @@ async def create_research_run_v2(request: ResearchRunCreateV2, db: Session = Dep
         explicit_symbol=request.symbol,
         explicit_market=request.market,
     )
+    if request.research_mode == "board_screening" and (request.symbol or "").upper() in ("AUTO", "BOARD", ""):
+        resolved_symbol = f"BOARD:{resolved_market.upper()}"
+    elif request.research_mode == "industry_discovery" and (request.symbol or "").upper() in ("AUTO", "INDUSTRY", "") and not resolved_symbol.upper().startswith("SECTOR:"):
+        resolved_symbol = f"INDUSTRY:{resolved_market.upper()}"
+
     run = AIResearchRun(
         symbol=resolved_symbol.upper(),
         asset_type=resolved_market,
@@ -414,6 +419,9 @@ async def create_research_run_v2(request: ResearchRunCreateV2, db: Session = Dep
             "max_risk_rounds": request.max_risk_rounds,
             "timeframe": request.timeframe,
             "user_prompt": request.user_prompt,
+            "research_mode": request.research_mode,
+            "research_horizon": request.research_horizon,
+            "investment_philosophy": request.investment_philosophy,
         },
         status="pending",
     )
@@ -451,6 +459,9 @@ async def execute_research_run_v2(
             llm_provider=config.get("llm_provider"),
             max_debate_rounds=int(config.get("max_debate_rounds") or 1),
             max_risk_rounds=int(config.get("max_risk_rounds") or 1),
+            research_mode=str(config.get("research_mode") or "target_trading"),
+            research_horizon=str(config.get("research_horizon") or "medium"),
+            investment_philosophy=config.get("investment_philosophy"),
         )
     except RuntimeError as exc:
         raise HTTPException(

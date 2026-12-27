@@ -25,6 +25,61 @@ import { useEmbeddedWorkbench } from "@/components/shell/WorkbenchSection";
 import { FactorLabPanel, RagWorkspacePanel } from "./FactorRagSubViews";
 import { ResearchReportShowcase } from "./ResearchReportShowcase";
 
+type ResearchModeId = "target_trading" | "philosophy" | "industry_discovery" | "board_screening";
+type ResearchHorizonId = "short" | "medium" | "long";
+
+const RESEARCH_MODES: Array<{
+  id: ResearchModeId;
+  label: string;
+  short: string;
+  desc: string;
+  placeholder: string;
+}> = [
+  {
+    id: "target_trading",
+    label: "标的交易与配置",
+    short: "标的决策",
+    desc: "针对具体个股或币种，给出近期波段与中长线配置双视角建议",
+    placeholder: "输入具体标的与周期，如：「分析 300750.SZ 宁德时代近期波段与中长线配置机会」「@BTC/USDT 未来两周走势与风险」",
+  },
+  {
+    id: "philosophy",
+    label: "投资理念研判",
+    short: "大师理念",
+    desc: "按巴菲特/芒格/林奇/达利欧/马克斯/利弗莫尔等大师框架深度审视标的",
+    placeholder: "输入要审视的公司/标的，如：「用巴菲特护城河视角深度评估 300750.SZ 宁德时代」「用芒格逆向清单审计 00700.HK 腾讯」",
+  },
+  {
+    id: "industry_discovery",
+    label: "产业前景挖潜力股",
+    short: "产业挖潜",
+    desc: "拆解产业链景气度与竞争壁垒，横向扫描并输出 3-5 家高潜力候选公司",
+    placeholder: "输入想研究的产业或赛道，如：「分析固态电池与全球储能产业前景并挖掘 3-5 家潜力公司」「美股 AI 算力芯片赛道潜力龙头对比」",
+  },
+  {
+    id: "board_screening",
+    label: "热门榜单短期掘金",
+    short: "榜单掘金",
+    desc: "扫描实时活跃榜、异动扫描器与反操纵雷达，剔除诱多陷阱挖掘短线候选",
+    placeholder: "输入想筛选的榜单与市场，如：「扫描 A 股成交额活跃榜，剔除庄家拉砸后推荐 3-5 只短期跟踪标的」「Crypto 放量突破榜筛选」",
+  },
+];
+
+const PHILOSOPHY_PRESETS = [
+  "巴菲特价值护城河",
+  "芒格逆向思维清单",
+  "彼得·林奇 PEG 成长",
+  "达利欧宏观周期",
+  "霍华德·马克斯周期逆向",
+  "利弗莫尔趋势突破",
+];
+
+const HORIZON_OPTIONS: Array<{ id: ResearchHorizonId; label: string }> = [
+  { id: "short", label: "短期波段 (1-10日)" },
+  { id: "medium", label: "中期趋势 (2-8周)" },
+  { id: "long", label: "中长线配置 (3-12月)" },
+];
+
 const ANALYST_OPTIONS = [
   { key: "market", label: "技术结构 (Market)" },
   { key: "social", label: "社交情绪 (Social)" },
@@ -82,10 +137,14 @@ export default function AIResearchRoomPage() {
   } | null>(null);
 
  const [timeframe, setTimeframe] = useState("1d");
- const [debateRounds, setDebateRounds] = useState(2);
+ const [debateRounds, setDebateRounds] = useState(1);
  const [thinkingEffort, setThinkingEffort] = useState("均衡");
  const [analysts, setAnalysts] = useState<string[]>(["market", "social", "news", "fundamentals"]);
+ const [researchMode, setResearchMode] = useState<ResearchModeId>("target_trading");
+ const [researchHorizon, setResearchHorizon] = useState<ResearchHorizonId>("medium");
+ const [investmentPhilosophy, setInvestmentPhilosophy] = useState<string>(PHILOSOPHY_PRESETS[0]);
  const riskRounds = EFFORT_LEVEL_CONFIG[thinkingEffort]?.riskRounds ?? 1;
+ const activeModeMeta = RESEARCH_MODES.find((m) => m.id === researchMode) ?? RESEARCH_MODES[0];
 
  useEffect(() => {
  setSelectedRunId(null);
@@ -196,6 +255,9 @@ export default function AIResearchRoomPage() {
  max_debate_rounds: debateRounds,
  max_risk_rounds: riskRounds,
  user_prompt: trimmed,
+ research_mode: researchMode,
+ research_horizon: researchMode === "board_screening" ? "short" : researchMode === "philosophy" ? "long" : researchHorizon,
+ investment_philosophy: researchMode === "philosophy" ? investmentPhilosophy : undefined,
       },
       {
  onSuccess: (run) => {
@@ -249,17 +311,43 @@ export default function AIResearchRoomPage() {
       ? focusedRun.runtime_config.llm_provider
       : promptModels[0]?.key);
 
- const quickExamples = [
-    {
- label: sectors[0] ? `${sectors[0].shortName} · 板块全景研判` : "美股 AI 半导体 · 行业评估",
- text: sectors[0]
-        ? `SECTOR:${sectors[0].id} 评估${meta.label}「${sectors[0].name}」行业当前景气度、成分股强弱分化与轮动策略机会`
-        : "评估美股 AI算力与半导体板块整体景气度、龙头分化与多空策略机会",
-    },
-    { label: "沪深 A 股新能源 · 板块轮动", text: "评估沪深A股新能源与锂电行业当前趋势结构、资金强弱与轮动风险" },
-    { label: "Crypto 公链赛道 · 多标的对比", text: "对比分析加密货币 Layer1 公链核心赛道强弱势格局与主力资金动向" },
-    { label: "全市场宏观 · 流动性周期", text: "当前美联储利率路径与跨市场风险偏好怎么看" },
+ const quickExamples = useMemo(() => {
+ if (researchMode === "philosophy") {
+ return [
+ { label: "巴菲特视角 · 宁德时代", text: "用巴菲特护城河与安全边际框架深度评估 300750.SZ 宁德时代，判断当前是否值得长期配置" },
+ { label: "芒格逆向 · 腾讯控股", text: "用芒格逆向思维与检查清单审计 00700.HK 腾讯控股，先列举最可能导致长期亏损的因素" },
+ { label: "林奇成长 · NVDA", text: "用彼得·林奇成长股与 PEG 框架评估 NVDA，拆解业绩增速与估值匹配度" },
+ { label: "周期逆向 · BTC/USDT", text: "用霍华德·马克斯周期与市场钟摆视角评估 @BTC/USDT 当前所处周期位置与赔率" },
  ];
+ }
+ if (researchMode === "industry_discovery") {
+ return [
+ { label: "新能源与储能 · 挖潜力公司", text: "分析沪深A股新能源、锂电与全球储能产业前景，横向对比龙头估值并挖掘 3-5 家高潜力公司" },
+ { label: "AI 算力与半导体 · 产业链掘金", text: "评估美股 AI 算力芯片与光模块产业前景，拆解价值链壁垒并筛选 3-5 家潜力标的" },
+ { label: "港股科技互联网 · 估值修复挖掘", text: "分析港股互联网与 AI 应用产业前景，对比估值与现金流挖掘潜力龙头公司" },
+ { label: "Crypto 公链与 DeFi · 赛道对比", text: "分析加密货币 Layer1 公链与 RWA 赛道产业前景，筛选 3-5 个具备基本面护城河的潜力标的" },
+ ];
+ }
+ if (researchMode === "board_screening") {
+ return [
+ { label: "A 股活跃成交榜 · 短期掘金", text: "扫描当前沪深 A 股成交额活跃榜与扫描器异动，剔除疑似操纵陷阱后推荐 3-5 只可跟踪的短期标的" },
+ { label: "A 股强势涨幅榜 · 动量筛选", text: "按 A 股强势涨幅动量榜单筛选放量突破标的，结合反操纵雷达给出短期跟踪清单与止损位" },
+ { label: "美股活跃科技榜 · 短线机会", text: "扫描美股当前高成交活跃榜与异动标的，筛选 3-5 只短期波段关注标的" },
+ { label: "Crypto 资金异动榜 · 防骗炮筛选", text: "扫描加密货币全市场异动与高量比榜单，避开插针陷阱并筛选 3-5 个短期顺势标的" },
+ ];
+ }
+ return [
+ { label: "宁德时代 · 短/中长线双视角", text: "分析 300750.SZ 宁德时代当前估值、趋势结构，并分别给出近期波段与中长线配置建议" },
+ { label: "BTC/USDT · 趋势与风控", text: "深度分析 @BTC/USDT 当前趋势结构、链上资金与近期/中期交易策略与失效位" },
+ { label: "NVDA · 波段与配置", text: "分析美股 NVDA 近期技术结构与中长期估值赔率，给出分层操作建议" },
+ {
+ label: sectors[0] ? `${sectors[0].shortName} · 板块轮动` : "全市场宏观 · 流动性周期",
+ text: sectors[0]
+ ? `SECTOR:${sectors[0].id} 评估${meta.label}「${sectors[0].name}」行业当前景气度、成分股强弱分化与轮动策略机会`
+ : "当前美联储利率路径与跨市场风险偏好怎么看",
+ },
+ ];
+ }, [researchMode, sectors, meta.label]);
 
   const headerControls = (
     <div className="flex flex-wrap items-center gap-2.5">
@@ -380,6 +468,81 @@ export default function AIResearchRoomPage() {
               </div>
             ) : (
             <div className="space-y-2.5 rounded-2xl border border-border bg-card p-4 shadow-card">
+              {/* 4-Paradigm Research Mode Selector Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-text-3">
+                    投研模式
+                  </span>
+                  {RESEARCH_MODES.map((m) => {
+                    const active = researchMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setResearchMode(m.id)}
+                        title={m.desc}
+                        className={cn(
+                          "rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition",
+                          active
+                            ? "border-accent/55 bg-accent-soft font-semibold text-accent-text"
+                            : "border-border bg-surface text-text-2 hover:border-border-hover hover:text-text"
+                        )}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {researchMode === "target_trading" && (
+                  <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface p-0.5 font-mono text-[10.5px]">
+                    {HORIZON_OPTIONS.map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => setResearchHorizon(h.id)}
+                        className={cn(
+                          "rounded-md px-2 py-0.5 transition",
+                          researchHorizon === h.id
+                            ? "bg-card font-semibold text-accent-text shadow-sm"
+                            : "text-text-2 hover:text-text"
+                        )}
+                      >
+                        {h.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {researchMode === "philosophy" && (
+                <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft/30 px-3 py-2">
+                  <span className="font-mono text-[10.5px] font-semibold text-accent-text">大师框架：</span>
+                  {PHILOSOPHY_PRESETS.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setInvestmentPhilosophy(p)}
+                      className={cn(
+                        "rounded-full border px-2.5 py-0.5 text-[11px] transition",
+                        investmentPhilosophy === p
+                          ? "border-accent bg-card font-semibold text-accent-text"
+                          : "border-border bg-surface text-text-2 hover:text-text"
+                      )}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                  <input
+                    value={investmentPhilosophy}
+                    onChange={(e) => setInvestmentPhilosophy(e.target.value)}
+                    placeholder="或输入自定义投资理念…"
+                    className="ml-auto min-w-[160px] rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-text focus:border-accent/60 focus:outline-none"
+                  />
+                </div>
+              )}
+
               <PromptBar
  width="full"
  placement="bottom"
@@ -390,7 +553,7 @@ export default function AIResearchRoomPage() {
   color="var(--text)"
   menuBackground="var(--popover)"
   sparkColor="var(--accent)"
- placeholder={`输入研究行业、全市场宏观或具体标的，如：「分析美股AI半导体板块轮动」「评估A股新能源行业」「@BTC/USDT 突破结构」（支持 @ 选行业/标的）`}
+ placeholder={activeModeMeta.placeholder}
  sources={[
                   ...sectors.slice(0, 6).map((sec) => ({
  key: `SECTOR:${sec.id}`,

@@ -29,7 +29,7 @@ def test_catalog_sync_presets_and_toggle(client):
     assert cat.status_code == 200
     body = cat.json()
     assert body["engine"] == "tradingagents_v3_native"
-    assert len(body["tools"]) == 8
+    assert len(body["tools"]) == 10
     assert len(body["skills"]) >= 5
     assert len(body["presets"]) == 6
 

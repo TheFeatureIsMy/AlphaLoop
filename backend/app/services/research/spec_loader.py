@@ -50,6 +50,14 @@ TOOL_METADATA_CN: dict[str, dict[str, str]] = {
         "label": "历史决策记忆召回",
         "desc": "回顾系统对该标的的历史评级与风险警告，避免重复犯错",
     },
+    "scan_industry_candidates": {
+        "label": "产业成分股横向扫描",
+        "desc": "按产业链/赛道批量拉取成分公司实时估值（PE/PB/ROE/市值）与涨跌幅以挖掘潜力标的",
+    },
+    "scan_market_leaderboard": {
+        "label": "全市场热门榜单掘金",
+        "desc": "抓取实时成交活跃榜、异动扫描器命中与反操纵陷阱名单，筛选短期高赔率候选标的",
+    },
 }
 
 

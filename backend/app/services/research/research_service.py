@@ -50,11 +50,14 @@ class ResearchService:
         llm_provider: str | None = None,
         max_debate_rounds: int = 1,
         max_risk_rounds: int = 1,
+        research_mode: str = "target_trading",
+        research_horizon: str = "medium",
+        investment_philosophy: str | None = None,
     ) -> ResearchReportModel:
         run.status = "running"
         run.started_at = datetime.now(timezone.utc)
         cfg = dict(run.runtime_config or {})
-        cfg["live_stage"] = {"stage": "fetching_market", "market_snapshot": None}
+        cfg["live_stage"] = {"stage": "fetching_market", "detail": "正在连接实盘数据源与基础行情…", "market_snapshot": None}
         run.runtime_config = cfg
         self._db.commit()
 
@@ -79,6 +82,9 @@ class ResearchService:
                 llm_provider=llm_provider,
                 max_debate_rounds=max_debate_rounds,
                 max_risk_rounds=max_risk_rounds,
+                research_mode=research_mode,
+                research_horizon=research_horizon,
+                investment_philosophy=investment_philosophy,
                 tenant_id=safe_tenant_id,
                 on_stage=_update_stage,
             )

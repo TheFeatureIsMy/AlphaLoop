@@ -39,12 +39,76 @@ export interface LiveMarketSnapshot {
   }>;
 }
 
-export function extractMarketSnapshot(run: AIResearchRun | null | undefined): LiveMarketSnapshot | null {
+export interface LiveToolCallItem {
+ evidence_id: string;
+ tool: string;
+ agent: string;
+ summary: string;
+ latency_ms: number;
+ created_at?: string;
+}
+
+export interface LiveDebateTurn {
+ round: number;
+ speaker: string;
+ label: string;
+ stance: string;
+ content: string;
+}
+
+export interface LiveStagePayload {
+ stage?: string;
+ detail?: string;
+ research_mode?: string;
+ research_horizon?: string;
+ investment_philosophy?: string | null;
+ market_snapshot?: LiveMarketSnapshot | null;
+ skills_applied?: string[];
+ tool_calls?: LiveToolCallItem[];
+ specialist_briefs?: Record<string, { label?: string; content?: string }>;
+ debate_transcript?: LiveDebateTurn[];
+ elapsed_ms?: number;
+ error?: string;
+}
+
+export function extractLiveStage(run: AIResearchRun | null | undefined): LiveStagePayload | null {
  const liveStage = run?.runtime_config?.live_stage;
  if (!liveStage || typeof liveStage !== "object") return null;
- const snap = (liveStage as Record<string, unknown>).market_snapshot;
- if (!snap || typeof snap !== "object") return null;
- return snap as LiveMarketSnapshot;
+ return liveStage as LiveStagePayload;
+}
+
+export function extractOrchestrationTrace(run: AIResearchRun | null | undefined): Record<string, unknown> | null {
+ const trace = run?.runtime_config?.orchestration_trace;
+ if (!trace || typeof trace !== "object") return null;
+ return trace as Record<string, unknown>;
+}
+
+export function extractMarketSnapshot(run: AIResearchRun | null | undefined): LiveMarketSnapshot | null {
+ const live = extractLiveStage(run);
+ if (!live?.market_snapshot || typeof live.market_snapshot !== "object") return null;
+ return live.market_snapshot;
+}
+
+export function mapBackendStageToStep(stage?: string | null, status?: string | null): number {
+ if (status === "completed") return 5;
+ switch ((stage || "").toLowerCase()) {
+ case "fetching_market":
+ case "gathering_tools":
+ return 1;
+ case "specialists_gathering":
+ case "specialists_running":
+ return 2;
+ case "debate_bull":
+ case "debate_bear":
+ case "adversarial_debate":
+ return 3;
+ case "cio_judging":
+ return 4;
+ case "completed":
+ return 5;
+ default:
+ return 1;
+ }
 }
 
 export function MarketSnapshotStrip({ snapshot }: { snapshot: LiveMarketSnapshot }) {
@@ -183,56 +247,72 @@ export function LiveReasoningPipeline({
  promptText,
 }: LiveReasoningPipelineProps) {
  const [elapsedSec, setElapsedSec] = useState(0.1);
+ const liveStage = extractLiveStage(run);
  const snapshot = extractMarketSnapshot(run);
+ const toolCalls = Array.isArray(liveStage?.tool_calls) ? liveStage.tool_calls : [];
+ const specialistBriefs = liveStage?.specialist_briefs && typeof liveStage.specialist_briefs === "object"
+   ? liveStage.specialist_briefs
+   : {};
+ const debateTranscript = Array.isArray(liveStage?.debate_transcript) ? liveStage.debate_transcript : [];
+ const backendStage = liveStage?.stage || "fetching_market";
 
  useEffect(() => {
  const baseMs = parseUtcMs(run?.started_at);
  const update = () => setElapsedSec(Math.max(0.1, (Date.now() - baseMs) / 1000));
  update();
- const id = window.setInterval(update, 200);
+ const id = window.setInterval(update, 500);
  return () => window.clearInterval(id);
   }, [run?.id, run?.started_at]);
 
-  // Stage transitions grounded in actual snapshot presence + real elapsed progress
- const step1Done = snapshot != null;
- const activeStage = !step1Done ? 1 : elapsedSec < 7.0 ? 2 : elapsedSec < 14.0 ? 3 : 4;
+ // 100% driven by real backend runtime_config.live_stage (zero fake timers)
+ const activeStage = mapBackendStageToStep(backendStage, run?.status);
 
  const stages = [
     {
  num: 1,
- title: "实盘行情与事实基线",
- subtitle: snapshot ? `已锁定 ${snapshot.bars} 根真实 K 线` : `拉取 ${symbol} (${timeframe})…`,
+ title: "实盘工具与数据采集",
+ subtitle:
+ toolCalls.length > 0
+          ? `已入账 ${toolCalls.length} 条真实 [E#] 证据`
+          : snapshot
+          ? `已锁定 ${snapshot.bars} 根真实 K 线`
+          : `并发采集 ${symbol} (${timeframe})…`,
     },
     {
  num: 2,
- title: `${analysts.length} 席分析师并行取证`,
- subtitle: `${marketMeta.shortLabel} 规则与结构核验`,
+ title: `${analysts.length} 席专精分析师研判`,
+ subtitle:
+ Object.keys(specialistBriefs).length > 0
+          ? `${Object.keys(specialistBriefs).length} 席简报已产出`
+          : activeStage === 2
+          ? "并行撰写带 [E#] 引用的研报…"
+          : `${marketMeta.shortLabel} 规则与结构核验`,
     },
     {
  num: 3,
  title: `多空 ${debateRounds} 轮交叉辩论`,
- subtitle: "多头逻辑 vs 空头反证",
+ subtitle:
+ backendStage === "debate_bull"
+          ? "Bull 多头研究员立论中…"
+          : backendStage === "debate_bear"
+          ? "Bear 反方质证官反驳中…"
+          : debateTranscript.length > 0
+          ? `已完成 ${debateTranscript.length} 轮发言`
+          : "等待分析师简报汇总",
     },
     {
  num: 4,
- title: `主理裁决与四层合成`,
- subtitle: `风控 ${riskRounds} 轮置信度校准`,
+ title: "CIO 终裁与结构化输出",
+ subtitle:
+ activeStage === 4
+          ? `正在综合证据与辩论生成报告（风控 ${riskRounds} 轮）…`
+          : "等待多空交锋收敛",
     },
  ];
 
- const emaHint = snapshot
-    ? snapshot.ema7 >= snapshot.ema25
-      ? `均线多头排列（EMA7 ${snapshot.ema7} > EMA25 ${snapshot.ema25}）`
-      : `均线空头压制（EMA7 ${snapshot.ema7} < EMA25 ${snapshot.ema25}）`
-    : "正在比对短中期均线结构与量能斜率";
-
- const rsiHint = snapshot
-    ? `RSI(14)=${snapshot.rsi14}，当前价 ${snapshot.last_close} 距窗口低点 ${snapshot.win_low} / 高点 ${snapshot.win_high}`
-    : "正在计算 RSI 动量拥挤度与近期关键支撑压力位";
-
  return (
     <div className="space-y-4 rounded-2xl border border-accent/25 bg-card p-5 shadow-card">
-      {/* Master Header Row: Single Elapsed Clock + Status */}
+      {/* Master Header Row: Real Backend Stage + Elapsed Clock */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <span className="relative flex h-2.5 w-2.5">
@@ -247,15 +327,23 @@ export function LiveReasoningPipeline({
           </span>
         </div>
         <div className="tnum font-mono text-[12px] font-semibold text-accent-text">
-          已耗时 {elapsedSec.toFixed(1)}s
+          阶段 {Math.min(activeStage, 4)}/4 · 已耗时 {elapsedSec.toFixed(1)}s
         </div>
       </div>
 
-      {/* Horizontal 4-Stage Choreography Bar */}
+      {/* Real Backend Progress Detail Line */}
+      <div className="flex items-center gap-2 rounded-xl border border-accent/25 bg-accent-soft/45 px-3.5 py-2 font-mono text-[11.5px] text-text">
+        <Activity className="size-3.5 shrink-0 animate-pulse text-accent-text" />
+        <span className="min-w-0 flex-1 truncate">
+          {liveStage?.detail || `正在执行 ${promptText || symbol} 的真实多智能体推演…`}
+        </span>
+      </div>
+
+      {/* Horizontal 4-Stage Choreography Bar (Real Backend State) */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
         {stages.map((st) => {
- const isDone = st.num < activeStage || (st.num === 1 && step1Done);
- const isCurrent = st.num === activeStage && !(st.num === 1 && step1Done);
+ const isDone = st.num < activeStage;
+ const isCurrent = st.num === activeStage;
  return (
             <div
  key={st.num}
@@ -278,7 +366,7 @@ export function LiveReasoningPipeline({
                   {isDone ? "✓" : isCurrent ? "●" : "○"} 阶段 {st.num}
                 </span>
                 <span className="text-[11px] text-text-2">
-                  {isDone ? "已完成" : isCurrent ? "进行中" : "等待接力"}
+                  {isDone ? "已完成" : isCurrent ? "执行中" : "等待接力"}
                 </span>
               </div>
               <div className="mt-1 font-display text-[13.5px] font-bold text-text">
@@ -298,72 +386,102 @@ export function LiveReasoningPipeline({
         })}
       </div>
 
-      {/* Live Snapshot Card (appears immediately after 0.5s fetch!) */}
+      {/* Live Snapshot Card */}
       {snapshot ? (
         <MarketSnapshotStrip snapshot={snapshot} />
-      ) : (
-        <div className="flex items-center gap-2.5 rounded-xl border border-border bg-surface px-4 py-3 text-xs text-text-2">
-          <Activity className="size-4 animate-pulse text-accent-text" />
-          <span>正在连接公开行情源获取 {symbol} 最新价格结构与技术指标基线…</span>
+      ) : null}
+
+      {/* Real Tool Evidence Feed (live from backend EvidenceLedger) */}
+      {toolCalls.length > 0 && (
+        <div className="space-y-2 rounded-xl border border-border bg-surface p-4">
+          <div className="flex items-center justify-between font-mono text-[11px] text-text-2">
+            <span className="flex items-center gap-1.5 font-semibold text-text">
+              <Database className="size-3.5 text-bull" /> 实时工具取证账本（{toolCalls.length} 条真实返回）
+            </span>
+            <span className="text-bull">REAL TELEMETRY</span>
+          </div>
+          <div className="grid grid-cols-1 gap-1.5 lg:grid-cols-2">
+            {toolCalls.map((tc) => (
+              <div
+ key={`${tc.evidence_id}-${tc.tool}`}
+ className="flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-[11.5px]"
+              >
+                <span className="shrink-0 rounded bg-bull-soft px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-bull">
+                  {tc.evidence_id}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-text-3">
+                    <span>{tc.tool}</span>
+                    <span>{tc.latency_ms}ms</span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-text-2">{tc.summary}</p>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Live Multi-Agent Dialogue / Focus Preview */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <div className="space-y-2.5 rounded-xl border border-border bg-surface p-4">
-          <div className="flex items-center justify-between font-mono text-[11px] text-text-2">
-            <span className="flex items-center gap-1.5 font-semibold text-text">
-              <Sparkles className="size-3.5 text-accent-text" /> 专职席位核验焦点
-            </span>
-            <span>{marketMeta.label} · {marketMeta.settlement}</span>
-          </div>
-          <ul className="space-y-2 text-[12.5px] leading-relaxed text-text-2">
-            <li>
-              <strong className="text-info">技术结构席：</strong>
-              {emaHint}；{rsiHint}。
-            </li>
-            <li>
-              <strong className="text-violet">催化与情绪席：</strong>
-              结合「{promptText || symbol}」校验公开信息边界，无事件数据时自动降权并避免臆测。
-            </li>
-            <li>
-              <strong className="text-accent-text">基本面风控席：</strong>
-              严格套用 {marketMeta.label}（{marketMeta.settlement}）交易约束审计回撤风险。
-            </li>
-          </ul>
-        </div>
+      {/* Live Real Specialist Briefs & Debate Turns as they arrive */}
+      {(Object.keys(specialistBriefs).length > 0 || debateTranscript.length > 0) && (
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          {Object.keys(specialistBriefs).length > 0 && (
+            <div className="space-y-2 rounded-xl border border-border bg-surface p-4">
+              <div className="flex items-center justify-between font-mono text-[11px] text-text-2">
+                <span className="flex items-center gap-1.5 font-semibold text-text">
+                  <Sparkles className="size-3.5 text-accent-text" /> 已产出的专精分析师简报
+                </span>
+                <span className="text-bull">{Object.keys(specialistBriefs).length} 席完成</span>
+              </div>
+              <div className="space-y-2">
+                {Object.entries(specialistBriefs).map(([key, info]) => (
+                  <div key={key} className="rounded-lg border border-border bg-card px-3 py-2 text-[12px]">
+                    <div className="font-mono text-[11px] font-semibold text-accent-text">
+                      {info?.label || key}
+                    </div>
+                    <p className="mt-1 line-clamp-3 leading-relaxed text-text-2">
+                      {info?.content || ""}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
-        <div className="space-y-2.5 rounded-xl border border-border bg-surface p-4">
-          <div className="flex items-center justify-between font-mono text-[11px] text-text-2">
-            <span className="flex items-center gap-1.5 font-semibold text-text">
-              <Scale className="size-3.5 text-accent-text" /> 多空 {debateRounds} 轮对抗辩题预览
-            </span>
-            <span>{activeStage >= 3 ? "交锋仲裁中" : "预热待开辩"}</span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-[12.5px]">
-            <div className="rounded-lg border border-bull/25 bg-bull-soft/45 p-3">
-              <div className="flex items-center gap-1 font-semibold text-bull">
-                <TrendingUp className="size-3.5" /> 多头论证方向
+          {debateTranscript.length > 0 && (
+            <div className="space-y-2 rounded-xl border border-border bg-surface p-4">
+              <div className="flex items-center justify-between font-mono text-[11px] text-text-2">
+                <span className="flex items-center gap-1.5 font-semibold text-text">
+                  <Scale className="size-3.5 text-accent-text" /> 实时多空交锋实录
+                </span>
+                <span>{debateTranscript.length} 轮发言</span>
               </div>
-              <p className="mt-1 leading-relaxed text-text-2">
-                {snapshot
-                  ? `检验 ${snapshot.win_low} 低位支撑有效性与超卖反弹（RSI ${snapshot.rsi14}）盈亏比条件。`
-                  : "论证趋势延续信号、放量确认位与上行盈亏比空间。"}
-              </p>
-            </div>
-            <div className="rounded-lg border border-bear/25 bg-bear-soft/45 p-3">
-              <div className="flex items-center gap-1 font-semibold text-bear">
-                <TrendingDown className="size-3.5" /> 空头反证方向
+              <div className="space-y-2">
+                {debateTranscript.map((turn, idx) => (
+                  <div
+ key={`${turn.round}-${turn.speaker}-${idx}`}
+ className={cn(
+                      "rounded-lg border p-2.5 text-[12px]",
+ turn.speaker === "bull"
+                        ? "border-bull/30 bg-bull-soft/40"
+                        : "border-bear/30 bg-bear-soft/40"
+                    )}
+                  >
+                    <div className={cn(
+                      "flex items-center gap-1 font-mono text-[11px] font-semibold",
+ turn.speaker === "bull" ? "text-bull" : "text-bear"
+                    )}>
+                      {turn.speaker === "bull" ? <TrendingUp className="size-3" /> : <TrendingDown className="size-3" />}
+                      第 {turn.round} 轮 · {turn.label}
+                    </div>
+                    <p className="mt-1 line-clamp-3 leading-relaxed text-text-2">{turn.content}</p>
+                  </div>
+                ))}
               </div>
-              <p className="mt-1 leading-relaxed text-text-2">
-                {snapshot
-                  ? `质询量能比 ${snapshot.vol_ratio}x 与 EMA7(${snapshot.ema7}) 压制下的破位下杀风险。`
-                  : "反证假突破诱多陷阱、流动性折价与极端止损失效点。"}
-              </p>
             </div>
-          </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }

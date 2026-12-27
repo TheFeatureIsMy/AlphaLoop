@@ -205,6 +205,38 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
             "required": ["symbol"],
         },
     },
+    "scan_industry_candidates": {
+        "name": "scan_industry_candidates",
+        "description": (
+            "Scan constituent companies/tokens for a target industry or sector theme, returning real-time "
+            "quotes, daily returns, valuation multiples (PE/PB/ROE/market cap), and turnover to discover high-potential companies."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Industry theme or SECTOR:<id>, e.g. 新能源/电池, AI算力/半导体, Crypto Layer1"},
+                "market": {"type": "string", "default": "a_share"},
+                "limit": {"type": "integer", "default": 6},
+            },
+            "required": ["query"],
+        },
+    },
+    "scan_market_leaderboard": {
+        "name": "scan_market_leaderboard",
+        "description": (
+            "Scan real-time active market leaderboards (top turnover, volume surge, momentum gainers) "
+            "cross-checked against AlphaLoop Scanner hits and Anti-Manipulation Radar to discover short-term trading candidates."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "market": {"type": "string", "default": "a_share"},
+                "board_type": {"type": "string", "default": "active", "description": "active | momentum | scanner"},
+                "limit": {"type": "integer", "default": 8},
+            },
+            "required": ["market"],
+        },
+    },
 }
 
 
@@ -900,3 +932,177 @@ class ResearchToolRegistry:
             else f"暂无 {symbol} 的历史投研决策记忆（首次建档）"
         )
         return {"symbol": symbol, "past_decisions": memories}, summary
+
+    async def _tool_scan_industry_candidates(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        import asyncio
+        from app.services.sector_catalog import SECTOR_CATALOG, get_sector_meta
+        from app.services.equity_market_data import is_equity_symbol
+
+        raw_q = str(args.get("query") or "").strip()
+        market = str(args.get("market") or "all").strip().lower()
+        limit = max(3, min(int(args.get("limit") or 6), 8))
+
+        # 1. Resolve matching sector from SECTOR_CATALOG by ID or Chinese/English keywords
+        matched_sector: dict[str, Any] | None = None
+        if raw_q.upper().startswith("SECTOR:"):
+            matched_sector = get_sector_meta(raw_q)
+
+        q_low = raw_q.lower()
+        if matched_sector is None:
+            best_score = 0
+            for sec in SECTOR_CATALOG:
+                if market not in ("all", "macro") and sec.get("market_id") != market:
+                    continue
+                score = 0
+                for kw in [sec.get("name", ""), sec.get("short_name", ""), sec.get("description", ""), *(sec.get("keywords") or [])]:
+                    k = str(kw).lower().strip()
+                    if k and len(k) >= 2 and (k in q_low or any(seg in k for seg in q_low.split() if len(seg) >= 2)):
+                        score += 2
+                if score > best_score:
+                    best_score = score
+                    matched_sector = sec
+
+        # Fallback: first sector for that market
+        if matched_sector is None:
+            for sec in SECTOR_CATALOG:
+                if market in ("all", "macro") or sec.get("market_id") == market:
+                    matched_sector = sec
+                    break
+
+        sector_name = str((matched_sector or {}).get("name") or raw_q or "热门产业")
+        tickers = list((matched_sector or {}).get("tickers") or [])[:limit]
+
+        async def _probe_one(sym: str) -> dict[str, Any] | None:
+            try:
+                if is_equity_symbol(sym):
+                    meta = await self._fetch_equity_fundamentals(sym)
+                    if meta and meta.get("live_price") is not None:
+                        return {
+                            "symbol": sym,
+                            "name": meta.get("name") or sym,
+                            "industry": meta.get("industry") or sector_name,
+                            "price": meta.get("live_price"),
+                            "daily_change_pct": meta.get("daily_change_pct"),
+                            "pe_ttm": meta.get("pe_ttm") or meta.get("pe_dynamic"),
+                            "pb": meta.get("pb"),
+                            "roe_pct": meta.get("roe_pct"),
+                            "market_cap_yi": meta.get("market_cap_yi"),
+                            "net_profit_yoy_pct": meta.get("net_profit_yoy_pct"),
+                            "turnover_rate_pct": meta.get("turnover_rate_pct"),
+                        }
+                rows = await self._fetch_klines_cached(sym, "1d")
+                if rows and len(rows) >= 2:
+                    closes, _, _, _ = self._extract_ohlcv(rows)
+                    last_c = float(closes.iloc[-1])
+                    ret20 = float((closes.iloc[-1] / closes.iloc[-min(21, len(closes))] - 1.0) * 100.0)
+                    ret1 = float((closes.iloc[-1] / closes.iloc[-2] - 1.0) * 100.0)
+                    return {
+                        "symbol": sym,
+                        "name": sym,
+                        "industry": sector_name,
+                        "price": round(last_c, 4 if last_c < 1 else 2),
+                        "daily_change_pct": round(ret1, 2),
+                        "ret_20_pct": round(ret20, 2),
+                    }
+            except Exception:
+                return None
+            return None
+
+        probed = [x for x in await asyncio.gather(*(_probe_one(s) for s in tickers)) if x]
+        top_names = "、".join(
+            f"{c['name']}({c['symbol']}, 价{c['price']}, PE={c.get('pe_ttm') or '-'}, 市值{c.get('market_cap_yi') or '-'}亿)"
+            for c in probed[:4]
+        )
+        summary = (
+            f"产业「{sector_name}」横向扫描 {len(probed)} 家代表公司/标的：{top_names}"
+            if probed
+            else f"产业「{sector_name}」暂未拉取到实时成分标的快照"
+        )
+        return {
+            "sector": sector_name,
+            "market": market,
+            "candidates": probed,
+        }, summary
+
+    async def _tool_scan_market_leaderboard(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        import asyncio
+        from app.domain.manipulation import ManipulationCaseRecord
+        from app.models.scanner import MarketScannerHit
+        from app.services.equity_market_data import fetch_eastmoney_active_board
+
+        market = str(args.get("market") or "a_share").strip().lower()
+        board_type = str(args.get("board_type") or "active").strip().lower()
+        limit = max(4, min(int(args.get("limit") or 8), 12))
+
+        board_rows: list[dict[str, Any]] = []
+        if market in ("a_share", "hk_stock", "us_stock", "all"):
+            try:
+                raw_board = await asyncio.to_thread(fetch_eastmoney_active_board, market, limit=25)
+                if board_type == "momentum":
+                    raw_board.sort(key=lambda x: float(x.get("change_24h_pct") or 0.0), reverse=True)
+                for row in raw_board[:limit]:
+                    board_rows.append({
+                        "symbol": row["symbol"],
+                        "market": row["market_id"],
+                        "sector": row.get("sector_name") or "",
+                        "price": row["price"],
+                        "change_pct": round(float(row.get("change_24h_pct") or 0.0), 2),
+                        "turnover": row.get("quote_volume_24h"),
+                        "volume_ratio": row.get("volume_ratio"),
+                    })
+            except Exception as exc:
+                logger.debug("Eastmoney active board scan skipped: %s", exc)
+
+        # Also query AlphaLoop MarketScannerHit & ManipulationCaseRecord to highlight momentum + trap warnings
+        hits_q = self._db.query(MarketScannerHit)
+        if self._tenant_id is None:
+            hits_q = hits_q.filter(MarketScannerHit.tenant_id.is_(None))
+        else:
+            hits_q = hits_q.filter(MarketScannerHit.tenant_id == self._tenant_id)
+        if market not in ("all", "macro"):
+            hits_q = hits_q.filter(MarketScannerHit.market_id == market)
+        scanner_hits = [
+            {
+                "symbol": h.symbol,
+                "preset": h.preset_id,
+                "direction": h.direction,
+                "score": round(float(h.score or 0.0), 2),
+                "volume_ratio": round(float(h.volume_ratio or 1.0), 2),
+            }
+            for h in hits_q.order_by(MarketScannerHit.detected_at.desc()).limit(limit).all()
+        ]
+
+        trap_q = self._db.query(ManipulationCaseRecord)
+        if self._tenant_id is None:
+            trap_q = trap_q.filter(ManipulationCaseRecord.tenant_id.is_(None))
+        else:
+            trap_q = trap_q.filter(ManipulationCaseRecord.tenant_id == self._tenant_id)
+        trap_symbols = [
+            {"symbol": r.symbol, "type": r.manipulation_type, "stage": r.lifecycle_stage}
+            for r in trap_q.order_by(ManipulationCaseRecord.updated_at.desc()).limit(10).all()
+        ]
+
+        # Enrich top equity board items with Chinese names & valuation
+        if board_rows and market in ("a_share", "hk_stock", "all"):
+            metas = await asyncio.gather(*(self._fetch_equity_fundamentals(r["symbol"]) for r in board_rows[:5]))
+            for row, meta in zip(board_rows[:5], metas):
+                if meta:
+                    row["name"] = meta.get("name") or row["symbol"]
+                    row["industry"] = meta.get("industry") or row.get("sector")
+                    row["pe_ttm"] = meta.get("pe_ttm") or meta.get("pe_dynamic")
+                    row["market_cap_yi"] = meta.get("market_cap_yi")
+
+        top_str = "、".join(
+            f"{r.get('name') or r['symbol']}({r['symbol']} {r['change_pct']:+.2f}%)"
+            for r in board_rows[:4]
+        ) or "、".join(f"{h['symbol']}(扫描分{h['score']})" for h in scanner_hits[:4])
+        summary = (
+            f"榜单扫描({market}/{board_type}) 捕获 {len(board_rows)} 只活跃榜标的 + {len(scanner_hits)} 条扫描异动 + {len(trap_symbols)} 条雷达陷阱预警；头部：{top_str or '暂无'}"
+        )
+        return {
+            "market": market,
+            "board_type": board_type,
+            "leaderboard": board_rows,
+            "scanner_hits": scanner_hits,
+            "manipulation_traps": trap_symbols,
+        }, summary

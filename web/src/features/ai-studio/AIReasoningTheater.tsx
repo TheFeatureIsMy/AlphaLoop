@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import CallChip from "@/components/CallChip";
 import ThoughtLine from "@/components/ThoughtLine";
-import TextType from "@/components/reactbits/TextType/TextType";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { useResearchReport, useScannerHits } from "@/lib/hooks";
@@ -29,6 +28,12 @@ import {
  type AgentNodeSummary,
  type ReasoningStageFilter,
 } from "./AgentExecutionGraph";
+import {
+ extractLiveStage,
+ extractOrchestrationTrace,
+ type LiveDebateTurn,
+ type LiveToolCallItem,
+} from "./ReasoningProcessPanel";
 
 function toNodeStance(stance: string | undefined): AgentNodeSummary["stance"] {
  const s = (stance || "").toLowerCase();
@@ -165,20 +170,51 @@ export function AIReasoningTheater({
 
  const [selectedNodeId, setSelectedNodeId] = useState<AgentNodeId>("judge");
  const [stageFilter, setStageFilter] = useState<ReasoningStageFilter>("all");
- const [liveTick, setLiveTick] = useState(0);
 
+ // Real backend telemetry (zero fake timers / setInterval)
+ const liveStage = extractLiveStage(focusedRun);
+ const traceObj = extractOrchestrationTrace(focusedRun);
+ const realStage = (liveStage?.stage || (focusedRun?.status === "completed" ? "completed" : "")).toLowerCase();
+
+ const realToolCalls: LiveToolCallItem[] = useMemo(() => {
+ const fromTrace = Array.isArray(traceObj?.tool_calls) ? (traceObj.tool_calls as LiveToolCallItem[]) : [];
+ const fromLive = Array.isArray(liveStage?.tool_calls) ? liveStage.tool_calls : [];
+ return fromTrace.length >= fromLive.length ? fromTrace : fromLive;
+ }, [traceObj, liveStage]);
+
+ const realBriefs: Record<string, { label?: string; content?: string }> = useMemo(() => {
+ const fromTrace = (traceObj?.specialist_briefs && typeof traceObj.specialist_briefs === "object"
+   ? traceObj.specialist_briefs : {}) as Record<string, { label?: string; content?: string }>;
+ const fromLive = (liveStage?.specialist_briefs && typeof liveStage.specialist_briefs === "object"
+   ? liveStage.specialist_briefs : {}) as Record<string, { label?: string; content?: string }>;
+ return Object.keys(fromTrace).length >= Object.keys(fromLive).length ? fromTrace : fromLive;
+ }, [traceObj, liveStage]);
+
+ const realDebate: LiveDebateTurn[] = useMemo(() => {
+ const fromTrace = Array.isArray(traceObj?.debate_transcript) ? (traceObj.debate_transcript as LiveDebateTurn[]) : [];
+ const fromLive = Array.isArray(liveStage?.debate_transcript) ? liveStage.debate_transcript : [];
+ return fromTrace.length >= fromLive.length ? fromTrace : fromLive;
+ }, [traceObj, liveStage]);
+
+ const realTotalTokens = typeof traceObj?.total_tokens === "number" ? traceObj.total_tokens : null;
+ const realLatencyMs = typeof traceObj?.total_latency_ms === "number" ? traceObj.total_latency_ms : null;
+
+ // Auto-focus the currently executing real node as stages advance
  useEffect(() => {
  if (!isRunWorking) {
- setLiveTick(focusedRun?.status === "completed" ? 4 : 0);
  if (focusedRun?.status === "completed") setSelectedNodeId("judge");
  return;
-    }
- setLiveTick(1);
- const id = window.setInterval(() => {
- setLiveTick((prev) => (prev >= 3 ? 3 : prev + 1));
-    }, 2400);
- return () => window.clearInterval(id);
-  }, [isRunWorking, focusedRun?.status]);
+ }
+ if (realStage === "gathering_tools" || realStage === "specialists_running") {
+ setSelectedNodeId("market");
+ } else if (realStage === "debate_bull") {
+ setSelectedNodeId("bull");
+ } else if (realStage === "debate_bear") {
+ setSelectedNodeId("bear");
+ } else if (realStage === "cio_judging") {
+ setSelectedNodeId("judge");
+ }
+ }, [isRunWorking, focusedRun?.status, realStage]);
 
  const scopedHits = useMemo(
     () =>
@@ -229,25 +265,50 @@ export function AIReasoningTheater({
     : Math.round((focusedRun?.confidence ?? 0) * 100);
 
  const nodeSummaries = useMemo<Record<AgentNodeId, AgentNodeSummary>>(() => {
- const isCompleted = !busy && focusedRun?.status === "completed";
- const isFailed = !busy && (focusedRun?.status === "failed" || focusedRun?.status === "degraded");
+ const isCompleted = !isRunWorking && focusedRun?.status === "completed";
+ const isFailed = !isRunWorking && (focusedRun?.status === "failed" || focusedRun?.status === "degraded");
  const enabled = (key: string) => analysts.includes(key);
 
- const resolve = (
- stage: "analyst" | "debate" | "verdict",
- agentKey?: string
-    ): AgentNodeStatus => {
+ const hasBriefs = Object.keys(realBriefs).length > 0;
+ const bullTurn = realDebate.find((d) => d.speaker === "bull");
+ const bearTurn = realDebate.find((d) => d.speaker === "bear");
+
+ // Strictly driven by real backend stage transitions
+ const resolveNode = (node: AgentNodeId, agentKey?: string): AgentNodeStatus => {
  if (agentKey && !enabled(agentKey)) return "muted";
  if (isFailed) return "error";
  if (isCompleted) return "done";
- if (isRunWorking) {
- if (stage === "analyst" && liveTick <= 1) return "running";
- if (stage === "debate" && liveTick === 2) return "running";
- if (stage === "verdict" && liveTick >= 3) return "running";
+ if (!isRunWorking) return "standby";
+
+ if (node === "market" || node === "news" || node === "social" || node === "radar") {
+ if (hasBriefs || realStage === "debate_bull" || realStage === "debate_bear" || realStage === "cio_judging") {
+ return "done";
+ }
+ return "running";
+ }
+ if (node === "bull") {
+ if (bullTurn || realStage === "debate_bear" || realStage === "cio_judging") return "done";
+ if (realStage === "debate_bull" || realStage === "adversarial_debate") return "running";
  return "standby";
-      }
+ }
+ if (node === "bear") {
+ if (bearTurn || realStage === "cio_judging") return "done";
+ if (realStage === "debate_bear") return "running";
  return "standby";
-    };
+ }
+ if (node === "judge" || node === "dsl") {
+ if (realStage === "cio_judging") return "running";
+ return "standby";
+ }
+ return "standby";
+ };
+
+ const findToolSummary = (...toolNames: string[]) =>
+ realToolCalls.find((tc) => toolNames.includes(tc.tool))?.summary || "";
+
+ const quantBriefText = realBriefs.quant?.content || "";
+ const newsBriefText = realBriefs.news_macro?.content || "";
+ const radarBriefText = realBriefs.radar_risk?.content || "";
 
  const verdictRating = isRunWorking ? "待裁决" : report?.rating || focusedRun?.rating || "WAIT";
  const verdictStance: AgentNodeSummary["stance"] =
@@ -261,82 +322,76 @@ export function AIReasoningTheater({
 
  return {
  market: {
- status: resolve("analyst", "market"),
+ status: resolveNode("market", "market"),
  stance: toNodeStance(marketOp?.stance),
  confidence: marketOp?.confidence,
- metric: isRunWorking
-          ? `拉取 ${activeSymbol} 实时 K 线与技术快照…`
-          : marketOp?.reasoning?.slice(0, 56) || report?.facts?.[0]?.slice(0, 56) || `${activeSymbol} · 结构/ATR 快照`,
+ metric:
+ (quantBriefText || findToolSummary("get_price_and_technicals", "scan_industry_candidates", "scan_market_leaderboard") || marketOp?.reasoning || report?.facts?.[0] || `${activeSymbol} · 量化与估值取证`).slice(0, 62),
       },
  news: {
- status: resolve("analyst", "news"),
+ status: resolveNode("news", "news"),
  stance: toNodeStance(newsOp?.stance),
  confidence: newsOp?.confidence,
- metric: isRunWorking
-          ? `比对 ${focusMeta.shortLabel} 催化与上下文…`
-          : newsOp?.reasoning?.slice(0, 56) || report?.evidence?.[0]?.slice(0, 56) || `${focusMeta.shortLabel} 事件与 RAG 历史比对`,
+ metric:
+ (newsBriefText || findToolSummary("get_realtime_news", "search_rag_knowledge") || newsOp?.reasoning || `${focusMeta.shortLabel} 快讯公告与 RAG`).slice(0, 62),
       },
  social: {
- status: resolve("analyst", "social"),
+ status: resolveNode("social", "social"),
  stance: toNodeStance(socialOp?.stance),
  confidence: socialOp?.confidence,
  metric: !enabled("social")
-          ? "未勾选社交席位"
-          : isRunWorking
-          ? "评估情绪拥挤度斜率…"
-          : socialOp?.reasoning?.slice(0, 56) || "X 舆情与拥挤度斜率跟踪",
+          ? "未勾选情绪席位"
+          : (findToolSummary("get_sentiment_and_onchain", "scan_market_leaderboard") || socialOp?.reasoning || "大盘指数/恐慌贪婪与链上").slice(0, 62),
       },
  radar: {
- status: resolve("analyst", "fundamentals"),
+ status: resolveNode("radar", "fundamentals"),
  stance: toNodeStance(fundOp?.stance) ?? (report?.risk_level === "high" || report?.risk_level === "extreme" ? "bearish" : undefined),
  confidence: fundOp?.confidence,
- metric: isRunWorking
-          ? "审计 5 维识庄风险边界…"
-          : fundOp?.reasoning?.slice(0, 56) ||
-            (report?.risk_level ? `风险评级 ${report.risk_level} · ${(report.risk_warning || "").slice(0, 36)}` : "5层操纵防骗炮扫描门禁"),
+ metric:
+ (radarBriefText || findToolSummary("get_manipulation_radar", "get_app_signals_and_scanner") || fundOp?.reasoning || "反操纵雷达与风控审计").slice(0, 62),
       },
  bull: {
- status: resolve("debate"),
+ status: resolveNode("bull"),
  stance: "bullish",
  confidence: bullOp?.[1]?.confidence,
- metric: isRunWorking
-          ? `${resolvedModel} 构造多头论据 (${debateRounds}轮)…`
-          : bullOp?.[1]?.reasoning?.slice(0, 56) || `待验证顺势盈亏比 (${activeSymbol})`,
+ metric:
+ (bullTurn?.content || bullOp?.[1]?.reasoning || (realStage === "debate_bull" ? "多头研究员正在立论…" : "等待分析师简报汇总")).slice(0, 62),
       },
  bear: {
- status: resolve("debate"),
+ status: resolveNode("bear"),
  stance: "bearish",
  confidence: bearOp?.[1]?.confidence,
- metric: isRunWorking
-          ? `${resolvedModel} 反证与压力质询…`
-          : bearOp?.[1]?.reasoning?.slice(0, 56) || "流动性枯竭与回撤边界质询",
+ metric:
+ (bearTurn?.content || bearOp?.[1]?.reasoning || (realStage === "debate_bear" ? "空头质证官正在事前验尸…" : "等待多头立论后反驳")).slice(0, 62),
       },
  judge: {
- status: resolve("verdict"),
+ status: resolveNode("judge"),
  stance: verdictStance,
  confidence: report?.confidence ?? focusedRun?.confidence ?? undefined,
  metric: isRunWorking
-          ? "等待模型汇总多空仲裁…"
+          ? (realStage === "cio_judging" ? "CIO 正在综合证据与辩论裁决…" : "等待多空交锋收敛")
           : isCompleted
           ? `${verdictRating} · ${(report?.summary || "").slice(0, 44)}`
           : `${debateRounds} 轮对抗辩论综合仲裁`,
       },
  dsl: {
- status: resolve("verdict"),
+ status: resolveNode("dsl"),
  stance: verdictStance,
  confidence: report?.confidence,
  metric: isRunWorking
-          ? "等待输出四层结构化研报…"
+          ? "等待 CIO 终裁后生成四层研报…"
           : report?.trading_implication?.slice(0, 56) ||
             (report?.direction ? `方向 ${report.direction.toUpperCase()} · 可转为策略规则` : "四层隔离研报 & 策略规则草案"),
       },
     };
   }, [
- busy,
  focusedRun,
  analysts,
  isRunWorking,
- liveTick,
+ realStage,
+ realToolCalls,
+ realBriefs,
+ realDebate,
  marketOp,
  newsOp,
  socialOp,
@@ -347,108 +402,86 @@ export function AIReasoningTheater({
  activeSymbol,
  focusMeta.shortLabel,
  debateRounds,
- resolvedModel,
  ]);
 
  const traceSteps = useMemo(() => {
  if (isRunWorking) {
- return [
-        `[DAG Step 1] 并行唤醒 ${analysts.length} 席分析师抽取 ${activeSymbol} (${focusMeta.shortLabel}) 多维证据…`,
-        `[DAG Step 2] Bull vs Bear 开启 ${debateRounds} 轮交叉辩论（深度: ${effort}）…`,
-        `[DAG Step 3] Judge 仲裁校准置信度，并同步生成四层隔离研报与 DSL 草案…`,
- ];
+ const lines: string[] = [];
+ if (liveStage?.detail) lines.push(`[实时进度] ${liveStage.detail}`);
+ if (realToolCalls.length > 0) {
+ lines.push(`[工具账本] 已入账 ${realToolCalls.length} 条真实证据：${realToolCalls.slice(0, 3).map((t) => `${t.evidence_id} ${t.tool}(${t.latency_ms}ms)`).join(" · ")}`);
+ }
+ if (Object.keys(realBriefs).length > 0) {
+ lines.push(`[专精简报] ${Object.keys(realBriefs).length} 席分析师已完成独立取证简报`);
+ }
+ if (realDebate.length > 0) {
+ lines.push(`[对抗辩论] 已完成 ${realDebate.length} 轮真实发言（${realDebate.map((d) => d.label).join(" → ")}）`);
+ }
+ return lines.length > 0 ? lines : [`[等待后端响应] 已提交 ${activeSymbol} (${resolvedModel})，等待实盘工具返回…`];
     }
  if (report) {
  return [
-        `[事实基线] ${report.facts?.[0] || `完成 ${report.symbol} ${report.timeframe} 行情检验`}`,
-        `[模型解读] ${(report.model_interpretation || report.summary || "多智能体结构化归因完成").slice(0, 110)}`,
+        `[真实账本] 共调用 ${realToolCalls.length} 个实盘工具${realLatencyMs ? ` · 总耗时 ${(realLatencyMs / 1000).toFixed(1)}s` : ""}${realTotalTokens ? ` · 消耗 ${realTotalTokens.toLocaleString()} tokens` : ""}`,
+        `[对抗实录] ${Object.keys(realBriefs).length} 席专精简报 + ${realDebate.length} 轮真实多空交锋`,
         `[风控裁决] 评级 ${report.rating} · 置信 ${confPct}% · 风险等级 ${report.risk_level}`,
  ];
     }
  return [
-      `DAG 执行图已就绪：点击左侧任意智能体节点可预览其职责与输入边界（当前域：${focusMeta.label} · ${activeSymbol}）。`,
-      `推理深度「${effort}」（风控复核 ${riskRounds} 轮）+ ${analysts.length} 席并行取证 + ${debateRounds} 轮多空对抗辩论。`,
+      `DAG 执行图已就绪：所有节点状态与右侧详情均直连后端真实工具账本与辩论实录（无假动画）。`,
  ];
-  }, [isRunWorking, analysts.length, activeSymbol, focusMeta.shortLabel, focusMeta.label, debateRounds, riskRounds, effort, report, confPct]);
+  }, [isRunWorking, liveStage?.detail, realToolCalls, realBriefs, realDebate, activeSymbol, resolvedModel, report, realLatencyMs, realTotalTokens, confPct]);
+
+ const selectedNodeToolCalls = useMemo(() => {
+ const map: Record<AgentNodeId, string[]> = {
+ market: ["get_price_and_technicals", "get_factor_lab_scores", "scan_industry_candidates"],
+ news: ["get_realtime_news", "search_rag_knowledge"],
+ social: ["get_sentiment_and_onchain", "scan_market_leaderboard"],
+ radar: ["get_manipulation_radar", "get_app_signals_and_scanner", "recall_past_decisions"],
+ bull: [],
+ bear: [],
+ judge: [],
+ dsl: [],
+ };
+ const allowed = map[selectedNodeId] || [];
+ return realToolCalls.filter((tc) => allowed.includes(tc.tool));
+ }, [selectedNodeId, realToolCalls]);
 
  const selectedDetailText = useMemo(() => {
- if (isRunWorking) {
- const q = resolvedPrompt || `${activeSymbol} 综合多空辩论与风险审计`;
- switch (selectedNodeId) {
- case "market":
- return `正在抽取 ${activeSymbol} (${timeframeDisplay(focusedRun)}) 实时 K 线与 EMA/RSI/成交量结构，为「${q}」建立客观事实基线。`;
- case "news":
- case "social":
- case "radar":
- return `当前节点正在配合主模型（${resolvedModel}）校验「${q}」所需的催化事件、情绪拥挤度与流动性风险边界。`;
- case "bull":
- case "bear":
- return `多空席位将围绕「${q}」完成 ${debateRounds} 轮正反举证，并校验主要盈亏比与回撤失效位置。`;
- case "judge":
- case "dsl":
- return `主理裁决官将在分析师取证与 ${debateRounds} 轮多空对抗后（风控复核 ${riskRounds} 轮），输出「${q}」的最终评级与四层结构化研报。`;
-      }
-    }
  if (focusedRun?.status === "failed" || focusedRun?.status === "degraded") {
  return (
  report?.summary ||
  focusedRun?.error_message ||
  focusedRun?.final_decision ||
-        `Run #${focusedRun.id} 推演异常降级，请检查模型配置或重试。`
+        `Run #${focusedRun.id} 推演异常，请检查模型配置或重试。`
       );
     }
+ const bullTranscript = realDebate.filter((d) => d.speaker === "bull").map((d) => `【第${d.round}轮】${d.content}`).join("\n\n");
+ const bearTranscript = realDebate.filter((d) => d.speaker === "bear").map((d) => `【第${d.round}轮】${d.content}`).join("\n\n");
+
  switch (selectedNodeId) {
  case "market":
- return (
- marketOp?.reasoning ||
- report?.facts?.join("；") ||
-          `检查 ${activeSymbol} 在 ${meta.label} 的关键结构位、EMA/RSI 动量与流动性深度，形成无偏客观事实底座。`
-        );
+ return realBriefs.quant?.content || marketOp?.reasoning || (isRunWorking ? "正在并行采集实盘行情、基本面估值与因子指标…" : report?.facts?.join("；") || "暂无量化节点产出");
  case "news":
- return (
- newsOp?.reasoning ||
- report?.evidence?.[0] ||
-          `检索 ${focusMeta.shortLabel} 板块近期突发新闻催化，并在历史研报比对同类波动区间后的胜率分布。`
-        );
+ return realBriefs.news_macro?.content || newsOp?.reasoning || (isRunWorking ? "正在抓取东方财富7×24快讯、上市公司公告与 RAG 知识库…" : report?.evidence?.[0] || "暂无新闻公告节点产出");
  case "social":
- return (
- socialOp?.reasoning ||
- report?.evidence?.[1] ||
-          `追踪社媒与情绪面对该标的的拥挤度斜率，区分早期温和建仓与尾部过热噪音。`
-        );
+ return socialOp?.reasoning || selectedNodeToolCalls.map((t) => `[${t.evidence_id}] ${t.summary}`).join("\n") || (isRunWorking ? "正在拉取大盘指数情绪 / 恐慌贪婪指数与链上数据…" : "暂无情绪节点独立文本");
  case "radar":
- return (
- fundOp?.reasoning ||
- report?.risk_warning ||
-          `审计 ${activeSymbol} 操纵陷阱与异常风险边界，拦截高危假突破标的。`
-        );
+ return realBriefs.radar_risk?.content || fundOp?.reasoning || report?.risk_warning || (isRunWorking ? "正在审计反操纵雷达、信号冲突与历史决策记忆…" : "暂无风控节点产出");
  case "bull":
- return (
- bullOp?.[1]?.reasoning ||
-          `主张 ${activeSymbol} 顺势多头/突破收益空间，梳理突破确认位、分批止盈目标与最优盈亏比路径。`
-        );
+ return bullTranscript || bullOp?.[1]?.reasoning || (isRunWorking ? (realStage === "debate_bull" ? "Bull 多头研究员正在基于 [E#] 证据构建核心机会论点…" : "等待前序分析师简报完成后进入多头立论") : "暂无多头辩论记录");
  case "bear":
- return (
- bearOp?.[1]?.reasoning ||
-          `针对多头论据发起反证：核验失效止损距、突发黑天鹅相关性共振与 ${focusMeta.settlement} 约束下的流动性折价。`
-        );
+ return bearTranscript || bearOp?.[1]?.reasoning || (isRunWorking ? (realStage === "debate_bear" ? "Bear 空头质证官正在逐条拆解多头漏洞并做事前验尸…" : "等待多头立论完成后进入反方质证") : "暂无空头反驳记录");
  case "judge":
- return (
- report?.summary ||
- report?.model_interpretation ||
- focusedRun?.final_decision ||
-          `综合 ${debateRounds} 轮正反辩论得分与 ${riskRounds} 轮风控复核后由主理裁决官仲裁，校准最终评级与置信区间。`
-        );
+ return report?.summary || report?.model_interpretation || focusedRun?.final_decision || (isRunWorking ? (realStage === "cio_judging" ? "投委会主席正在综合全部证据账本与多空实录输出最终结构化裁决…" : "等待多空辩论收敛后进入终裁") : "暂无终裁结论");
  case "dsl":
- return (
- report?.trading_implication ||
-          `输出严格隔离的四层结构化研报，并生成可点击「导入回测」的 JSON DSL 规则草案，人工确认后方可进场。`
-        );
+ return report?.trading_implication || report?.strategy_impact || (isRunWorking ? "将在 CIO 终裁完成后生成可执行策略含义与回测草案…" : "暂无策略操作含义");
     }
   }, [
  isRunWorking,
- resolvedModel,
- resolvedPrompt,
+ realStage,
+ realBriefs,
+ realDebate,
+ selectedNodeToolCalls,
  focusedRun,
  selectedNodeId,
  marketOp,
@@ -456,22 +489,9 @@ export function AIReasoningTheater({
  socialOp,
  fundOp,
  report,
- activeSymbol,
- meta.label,
- meta.shortLabel,
- meta.settlement,
  bullOp,
  bearOp,
- debateRounds,
- riskRounds,
  ]);
-
- const toolStatus = (threshold: number) => {
- if (!focusedRun && !isRunWorking) return "idle" as const;
- if (focusedRun?.status === "failed" || focusedRun?.status === "degraded") return "error" as const;
- if (!isRunWorking && focusedRun?.status === "completed") return "done" as const;
- return liveTick >= threshold ? ("running" as const) : ("idle" as const);
-  };
 
  const selectedMeta = NODE_META[selectedNodeId];
 
@@ -622,42 +642,29 @@ export function AIReasoningTheater({
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 font-mono text-[11px] text-text-2">
             <span className="flex items-center gap-1.5">
               <Cpu className="size-3.5 text-accent-text" />
-              实时工具遥测：
+              真实工具调用账本（{realToolCalls.length} 条）：
             </span>
             <div className="flex flex-wrap gap-1.5">
-              <CallChip
- icon="search"
- name="market_snapshot"
- argument={`${focusMeta.shortLabel}:${activeSymbol}`}
- status={toolStatus(1)}
- expectedMs={900}
- showTimer={false}
- size={24}
- surfaceColor="var(--surface)"
- color="var(--text-2)"
-              />
-              <CallChip
+              {realToolCalls.length > 0 ? (
+                realToolCalls.slice(0, 6).map((tc) => (
+                  <CallChip
+ key={`${tc.evidence_id}-${tc.tool}`}
  icon="terminal"
- name="manipulation_guard"
- argument="L1-L5-audit"
- status={toolStatus(2)}
- expectedMs={1200}
+ name={`${tc.evidence_id} ${tc.tool}`}
+ argument={`${tc.latency_ms}ms`}
+ status="done"
+ expectedMs={tc.latency_ms}
  showTimer={false}
  size={24}
  surfaceColor="var(--surface)"
  color="var(--text-2)"
-              />
-              <CallChip
- icon="file"
- name="rag_memory"
- argument={`rounds:${debateRounds}`}
- status={toolStatus(3)}
- expectedMs={1400}
- showTimer={false}
- size={24}
- surfaceColor="var(--surface)"
- color="var(--text-2)"
-              />
+                  />
+                ))
+              ) : (
+                <span className="text-[11px] text-text-3">
+                  {isRunWorking ? "正在并发调用实盘行情/公告/因子工具…" : "发起推演后将展示每次真实工具调用与耗时"}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -694,20 +701,36 @@ export function AIReasoningTheater({
             </div>
 
             <div className="rounded-xl border border-border bg-card p-3.5">
-              <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-text-2">
-                <Activity className="size-3.5 text-accent-text" />
-                当前节点推演依据 &amp; 结论摘要
+              <div className="mb-1.5 flex items-center justify-between gap-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-text-2">
+                <span className="flex items-center gap-1.5">
+                  <Activity className="size-3.5 text-accent-text" />
+                  当前节点真实推演输出
+                </span>
+                {realTotalTokens != null && (
+                  <span className="text-[10.5px] text-text-3">
+                    {realTotalTokens.toLocaleString()} tok
+                    {realLatencyMs ? ` · ${(realLatencyMs / 1000).toFixed(1)}s` : ""}
+                  </span>
+                )}
               </div>
-              <div className="min-h-[68px] text-[13px] leading-relaxed text-text">
-                <TextType
- key={`${selectedNodeId}-${focusedRun?.id ?? "idle"}-${focusedRun?.status ?? "none"}-${report?.summary?.slice(0, 24) ?? "noreport"}`}
- text={selectedDetailText}
- typingSpeed={14}
- loop={false}
- showCursor={false}
-                />
+              <div className="max-h-[220px] min-h-[72px] overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-relaxed text-text">
+                {selectedDetailText}
               </div>
-              <p className="mt-2.5 border-t border-border pt-2 text-[11px] leading-snug text-text-2">
+              {selectedNodeToolCalls.length > 0 && (
+                <div className="mt-2.5 space-y-1.5 border-t border-border pt-2.5">
+                  <div className="font-mono text-[10.5px] font-semibold text-text-3">
+                    该节点调用的实盘证据：
+                  </div>
+                  {selectedNodeToolCalls.map((tc) => (
+                    <div key={`${tc.evidence_id}-${tc.tool}`} className="rounded-md border border-border bg-surface px-2.5 py-1.5 text-[11px] text-text-2">
+                      <span className="mr-1.5 font-mono font-bold text-bull">[{tc.evidence_id}]</span>
+                      <span className="mr-1.5 font-mono text-text-3">{tc.tool} ({tc.latency_ms}ms)</span>
+                      <span>{tc.summary}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="mt-2.5 border-t border-border pt-2 text-[11px] leading-snug text-text-3">
                 {selectedMeta.desc}
               </p>
             </div>

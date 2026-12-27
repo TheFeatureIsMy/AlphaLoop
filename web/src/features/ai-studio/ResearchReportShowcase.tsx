@@ -222,6 +222,9 @@ export function ResearchReportShowcase({
     if (!raw || typeof raw !== "object") return null;
     return raw as {
       engine?: string;
+      research_mode?: string;
+      research_horizon?: string;
+      investment_philosophy?: string | null;
       llm_error?: string | null;
       skills_applied?: string[];
       tool_calls?: Array<{
@@ -238,10 +241,38 @@ export function ResearchReportShowcase({
         stance: string;
         content: string;
       }>;
+      discovered_picks?: Array<{
+        symbol: string;
+        name?: string;
+        role_in_chain?: string;
+        metric?: string;
+        thesis?: string;
+        catalyst?: string;
+        risk?: string;
+        horizon?: string;
+      }>;
       total_tokens?: number;
       total_latency_ms?: number;
     };
   }, [focusedRun]);
+
+  const discoveredPicks = useMemo(
+    () => (Array.isArray(orchTrace?.discovered_picks) ? orchTrace.discovered_picks : []),
+    [orchTrace]
+  );
+
+  const researchModeBadge = useMemo(() => {
+    const cfg = focusedRun?.runtime_config as Record<string, unknown> | undefined;
+    const mode = String(cfg?.research_mode || orchTrace?.research_mode || "");
+    const phil = String(cfg?.investment_philosophy || orchTrace?.investment_philosophy || "");
+    const horizon = String(cfg?.research_horizon || orchTrace?.research_horizon || "");
+    if (mode === "philosophy") return phil ? `投资理念 · ${phil}` : "投资理念大师研判";
+    if (mode === "industry_discovery") return "产业前景 · 潜力公司挖掘";
+    if (mode === "board_screening") return "热门榜单 · 短期异动掘金";
+    if (horizon === "long") return "标的研判 · 中长线配置";
+    if (horizon === "short") return "标的研判 · 短期波段";
+    return "";
+  }, [focusedRun, orchTrace]);
  const bearScore = bearEntry ? Math.round((bearEntry[1].confidence ?? 0.5) * 100) : 50;
  const scoreSum = Math.max(1, bullScore + bearScore);
  const bullSharePct = Math.round((bullScore / scoreSum) * 100);
@@ -645,6 +676,13 @@ export function ResearchReportShowcase({
                       );
                     })()}
 
+                    {researchModeBadge && (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent-soft px-3 py-0.5 font-mono text-[11px] font-semibold text-accent-text">
+                        <Sparkles className="size-3" />
+                        {researchModeBadge}
+                      </div>
+                    )}
+
                     {report.trading_implication && (
                       <div className="flex items-start gap-2.5 rounded-xl border border-border bg-surface/85 px-4 py-3 text-[13px] leading-relaxed text-text-2">
                         <ArrowUpRight className="mt-0.5 size-4 shrink-0 text-accent-text" />
@@ -737,6 +775,90 @@ export function ResearchReportShowcase({
                     </div>
                   </div>
                 </section>
+
+                {/* 1a. Discovered Candidate Picks Matrix (Industry Discovery / Board Screening) */}
+                {discoveredPicks.length > 0 && (
+                  <section className="space-y-3 rounded-2xl border border-accent/30 bg-card p-5 shadow-card">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="size-4 text-accent-text" />
+                        <span className="font-display text-[15px] font-bold text-text">
+                          AI 挖掘候选标的清单（{discoveredPicks.length} 只）
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] text-text-3">
+                        点击任意标的卡片可一键发起深度单标的多 Agent 研判
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                      {discoveredPicks.map((pick, idx) => (
+                        <div
+                          key={`${pick.symbol}-${idx}`}
+                          className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-surface p-3.5 transition hover:border-accent/45"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <SymbolIcon symbol={pick.symbol} size={22} />
+                                <div className="min-w-0">
+                                  <div className="truncate font-display text-[14px] font-bold text-text">
+                                    {pick.name || pick.symbol}
+                                  </div>
+                                  <div className="font-mono text-[11px] text-text-3">
+                                    {pick.symbol}
+                                    {pick.role_in_chain ? ` · ${pick.role_in_chain}` : ""}
+                                  </div>
+                                </div>
+                              </div>
+                              {pick.horizon && (
+                                <span className="shrink-0 rounded-md border border-accent/30 bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
+                                  {pick.horizon}
+                                </span>
+                              )}
+                            </div>
+                            {pick.metric && (
+                              <div className="rounded-md bg-card px-2.5 py-1 font-mono text-[11px] text-bull">
+                                {pick.metric}
+                              </div>
+                            )}
+                            {pick.thesis && (
+                              <p className="text-[12px] leading-relaxed text-text">
+                                <span className="font-semibold text-text-2">核心逻辑：</span>
+                                {pick.thesis}
+                              </p>
+                            )}
+                            {pick.catalyst && (
+                              <p className="text-[11.5px] leading-relaxed text-text-2">
+                                <span className="font-semibold text-accent-text">催化：</span>
+                                {pick.catalyst}
+                              </p>
+                            )}
+                            {pick.risk && (
+                              <p className="text-[11.5px] leading-relaxed text-bear/90">
+                                <span className="font-semibold">风险：</span>
+                                {pick.risk}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-end gap-2 border-t border-border pt-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onTriggerRun(
+                                  pick.symbol,
+                                  `@${pick.symbol} 深度分析 ${pick.name || pick.symbol} 当前估值、趋势结构、风险边界与操作计划`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent-soft px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent/20"
+                            >
+                              深度研判此标的 <ArrowRight className="size-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 {/* 1b. Cross-Sectional Sector / Macro Leaders Anchors (Perplexity Finance style) */}
                 {sectorAnchors.length > 0 && (

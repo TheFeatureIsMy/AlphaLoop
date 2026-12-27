@@ -1,14 +1,20 @@
-"""Multi-Agent Research Orchestrator v3 (TradingAgents 2026 Kernel + AlphaLoop Native Tools/MCP).
+"""Multi-Agent Research Orchestrator v3.1 (Fast Parallel Tool Gathering + 4 Research Modes + Live Trace).
 
 Pipeline:
-  Stage 1 (Parallel Specialists): quant / news_macro / radar_risk each run a real
-          multi-step Tool-Calling Loop against AlphaLoop's EvidenceLedger (klines+compute,
-          realtime news, sentiment/onchain, anti-manipulation radar, signals/scanner,
-          factor lab, RAG knowledge base, past decision reflection memory).
-  Stage 2 (Adversarial Debate): Bull Researcher -> Bear Devil's Advocate (Thesis-Review
-          & Pre-Mortem) arguing over the exact same [E#] EvidenceLedger across 1..2 rounds.
-  Stage 3 (CIO Judge): Synthesizes all specialist reports, debate transcript, and mounted
-          market Skills into a strictly validated ResearchReportData + orchestration trace.
+  Stage 0/1a (Parallel Tool Gathering, ~1.5s):
+      Concurrently executes all real data/compute tools for active specialists + mode-specific
+      discovery tools (`scan_industry_candidates` / `scan_market_leaderboard`) and records
+      sequential `[E#]` entries into the EvidenceLedger, streaming them immediately to `on_stage`.
+  Stage 1b (Parallel Specialists, ~10s):
+      All specialists synthesize grounded, evidence-cited Chinese briefs concurrently in ONE
+      LLM pass each (avoiding 3-4x sequential tool-calling roundtrip timeouts).
+  Stage 2 (Adversarial Bull vs Bear Debate):
+      Bull Researcher -> Bear Devil's Advocate (Thesis-Review & Pre-Mortem) arguing over the
+      exact same `[E#]` EvidenceLedger, streaming each speaker live via `on_stage`.
+  Stage 3 (CIO Judge):
+      Synthesizes all specialist reports, debate transcript, research mode directive, and
+      mounted market Skills into a strictly validated ResearchReportData + optional
+      `discovered_picks` + full orchestration trace.
 """
 from __future__ import annotations
 
@@ -26,10 +32,22 @@ from app.services.llm_service import LLMResponse, LLMService
 from app.services.research import report_builder
 from app.services.research.report_builder import (
     _compute_kline_metrics,
+    _decode_report_dict,
     _fetch_macro_anchor_summary,
     _fetch_sector_anchor_summary,
     _parse_report_json,
 )
+from app.services.research.spec_loader import (
+    AgentSpec,
+    load_effective_agent_specs,
+    select_skills_for_market,
+)
+from app.services.research.tool_registry import (
+    EvidenceLedger,
+    ResearchToolRegistry,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class ResearchLLMError(RuntimeError):
@@ -38,23 +56,63 @@ class ResearchLLMError(RuntimeError):
     def __init__(self, message: str, *, trace: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.trace = trace or {}
-from app.services.research.spec_loader import (
-    AgentSpec,
-    load_agent_specs,
-    load_effective_agent_specs,
-    select_skills_for_market,
-)
-from app.services.research.tool_registry import (
-    EvidenceLedger,
-    ResearchToolRegistry,
-    openai_tools_for,
-)
 
-logger = logging.getLogger(__name__)
+
+_MODE_LABELS: dict[str, str] = {
+    "target_trading": "标的交易与配置研判",
+    "philosophy": "投资理念大师框架研判",
+    "industry_discovery": "产业前景与潜力公司挖掘",
+    "board_screening": "热门榜单与短期异动掘金",
+}
+
+_HORIZON_LABELS: dict[str, str] = {
+    "short": "短期波段（1–10 个交易日）",
+    "medium": "中期趋势（2–8 周）",
+    "long": "中长线配置（3–12 个月）",
+}
 
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def _build_mode_directive(
+    *,
+    research_mode: str,
+    research_horizon: str,
+    investment_philosophy: str | None,
+) -> str:
+    mode = (research_mode or "target_trading").strip().lower()
+    horizon_cn = _HORIZON_LABELS.get(research_horizon, _HORIZON_LABELS["medium"])
+
+    if mode == "philosophy":
+        phil = (investment_philosophy or "巴菲特价值护城河（护城河、ROE/现金流、安全边际与长期复利）").strip()
+        return (
+            f"【投研模式：投资理念大师框架研判｜选定理念：{phil}｜评估视角：{horizon_cn}】\n"
+            f"- 严禁退化成短线 K 线/T+1 追涨杀跌建议！必须严格站在「{phil}」的核心原则与检查清单下审视标的。\n"
+            "- 重点拆解：商业模式护城河、ROE/盈利增速与估值安全边际（PE/PB/市值）、管理层与治理公告、周期位置与逆向赔率。\n"
+            "- 结论须明确回答：以该投资理念衡量，当前是否具备「好生意 + 好价格 + 安全边际」，以及长期持有/分批建仓或放弃的核心理由。"
+        )
+    if mode == "industry_discovery":
+        return (
+            f"【投研模式：产业前景与潜力公司挖掘｜评估视角：{horizon_cn}】\n"
+            "- 核心目标不是单只标的短线择时，而是：拆解该产业/赛道的景气周期、上中下游价值分配与技术/产能壁垒，并基于 `[E#]` 产业扫描证据横向对比多家公司，挖掘 **3–5 家最具潜力的候选公司/标的**。\n"
+            "- CIO 最终 JSON 除常规字段外，**必须额外包含 `discovered_picks` 数组**（3–5 条），每条格式：\n"
+            '  `{"symbol":"代码如300750.SZ","name":"中文名","role_in_chain":"产业链定位","metric":"估值/涨跌关键数据 [E#]","thesis":"核心看多与差异化壁垒","catalyst":"近期催化","risk":"核心风险与证伪点","horizon":"中长期/中期"}`'
+        )
+    if mode == "board_screening":
+        return (
+            f"【投研模式：热门榜单与短期异动掘金｜评估视角：{horizon_cn}】\n"
+            "- 核心目标是：基于 `[E#]` 实时成交活跃榜/异动榜、全市场扫描器命中记录与反操纵雷达，**先剔除高危拉砸/流动性陷阱标的**，再筛选出 **3–5 只短期可重点跟踪的高赔率候选标的**。\n"
+            "- CIO 最终 JSON 除常规字段外，**必须额外包含 `discovered_picks` 数组**（3–5 条），每条格式：\n"
+            '  `{"symbol":"代码","name":"名称","role_in_chain":"榜单/异动标签","metric":"涨幅/量比/成交额 [E#]","thesis":"短期资金与结构逻辑","catalyst":"触发确认条件","risk":"失效止损与识庄预警","horizon":"短线1-5日"}`'
+        )
+    return (
+        f"【投研模式：标的交易与配置研判｜主周期：{horizon_cn}】\n"
+        f"- 请以「{horizon_cn}」为主视角，同时在 `trading_implication` 中清晰分层给出：\n"
+        "  1) **近期交易节奏（1–10日）**：观察入场位、放量/破位确认条件、失效止损位与仓位上限；\n"
+        "  2) **中长线配置视角（1–12个月）**：结合基本面估值（PE/PB/ROE/增速）、行业景气与回撤安全边际判断是否值得左侧分批或右侧趋势配置。"
+    )
 
 
 def _default_args_for_tool(
@@ -82,139 +140,122 @@ def _default_args_for_tool(
         return {"query": q[:160], "top_k": 4}
     if tool_name == "recall_past_decisions":
         return {"symbol": symbol, "limit": 4}
+    if tool_name == "scan_industry_candidates":
+        q = symbol if symbol.upper().startswith("SECTOR:") else (user_prompt or symbol)
+        return {"query": q[:160], "market": market, "limit": 6}
+    if tool_name == "scan_market_leaderboard":
+        board_type = "momentum" if any(k in (user_prompt or "") for k in ("涨幅", "强势", "动量", "异动")) else "active"
+        return {"market": market, "board_type": board_type, "limit": 8}
     return {"symbol": symbol}
 
 
-async def _run_specialist_loop(
+async def _gather_specialist_evidence(
+    spec: AgentSpec,
+    *,
+    registry: ResearchToolRegistry,
+    symbol: str,
+    market: str,
+    timeframe: str,
+    user_prompt: str,
+    extra_tools: list[str] | None = None,
+) -> list[str]:
+    """Execute all tools for one specialist concurrently and return formatted `[E#]` blocks."""
+    sym_u = symbol.strip().upper()
+    is_non_ticker = sym_u.startswith(("SECTOR:", "BOARD:", "INDUSTRY:")) or sym_u in ("MACRO", "ALL-MARKET")
+    tool_names = list(dict.fromkeys([*spec.tools, *(extra_tools or [])]))
+    if is_non_ticker:
+        # Skip single-ticker OHLCV/factor tools when analyzing a broad industry or market board
+        tool_names = [t for t in tool_names if t not in ("get_price_and_technicals", "get_factor_lab_scores")]
+
+    async def _run_one(tname: str) -> str:
+        targs = _default_args_for_tool(
+            tname, symbol=symbol, market=market, timeframe=timeframe, user_prompt=user_prompt
+        )
+        res = await registry.execute(tname, targs, agent=spec.name)
+        return (
+            f"[{res.get('evidence_id')}] {tname}: {res.get('summary')}\n"
+            f"{json.dumps(res.get('data'), ensure_ascii=False)[:1400]}"
+        )
+
+    if not tool_names:
+        return []
+    return list(await asyncio.gather(*(_run_one(t) for t in tool_names)))
+
+
+async def _synthesize_specialist_brief(
     spec: AgentSpec,
     *,
     llm_service: LLMService,
-    registry: ResearchToolRegistry,
+    evidence_blocks: list[str],
     symbol: str,
     market: str,
     timeframe: str,
     analysis_date: str,
     user_prompt: str,
+    mode_directive: str,
     skills_block: str,
     extra_context: str,
     llm_provider: str | None,
 ) -> tuple[str, int]:
-    """Run one specialist agent with real multi-step Tool-Calling + deterministic recovery."""
-    total_tokens = 0
-    tool_schemas = openai_tools_for(spec.tools)
-    system_content = f"{spec.instructions}\n\nMOUNTED MARKET SKILLS:\n{skills_block}".strip()
+    """Run ONE fast, grounded LLM synthesis call for a specialist using pre-gathered `[E#]` evidence."""
+    system_content = f"{spec.instructions}\n\n{mode_directive}\n\nMOUNTED MARKET SKILLS:\n{skills_block}".strip()
+    evidence_text = "\n\n".join(evidence_blocks) if evidence_blocks else "暂无外部工具返回数据"
     user_content = (
-        f"标的：{symbol}（市场：{market}，周期：{timeframe}，日期：{analysis_date}）\n"
-        f"{('用户追问：' + user_prompt + chr(10)) if user_prompt else ''}"
-        f"{('前置行情/宏观上下文：' + extra_context + chr(10)) if extra_context else ''}"
-        "请先调用你的工具收集真实数据，然后输出简明、带 [E#] 引用的中文专业简报。"
+        f"标的/主题：{symbol}（市场：{market}，周期：{timeframe}，日期：{analysis_date}）\n"
+        f"{('用户问题：' + user_prompt + chr(10)) if user_prompt else ''}"
+        f"{('前置行情/板块上下文：' + extra_context + chr(10)) if extra_context else ''}"
+        "\n以下为系统刚刚实时采集并编号的工具证据（严禁编造外部数字，每条核心判断必须引用 `[E#]`）：\n"
+        f"{evidence_text}\n\n"
+        "请直接输出简明、高信息密度、严格围绕本次投研模式的中文专业简报（220–380字）。"
     )
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_content},
-        {"role": "user", "content": user_content},
-    ]
-
-    called_tools: set[str] = set()
-    native_tools_failed = False
-
-    if tool_schemas:
-        for _step in range(min(spec.steps, 4)):
-            try:
-                resp = await llm_service.chat(
-                    messages,
-                    temperature=0.2,
-                    max_tokens=1200,
-                    provider_name=llm_provider,
-                    role=spec.tier,
-                    tools=tool_schemas,
-                    tool_choice="auto",
-                )
-                total_tokens += resp.tokens_used
-            except Exception as exc:
-                logger.info("Specialist %s native tool-calling fallback (%s)", spec.name, exc)
-                native_tools_failed = True
-                break
-
-            if resp.tool_calls:
-                messages.append({
-                    "role": "assistant",
-                    "content": resp.content or "",
-                    "tool_calls": [
-                        {
-                            "id": tc["id"],
-                            "type": "function",
-                            "function": {
-                                "name": tc["name"],
-                                "arguments": json.dumps(tc.get("arguments") or {}, ensure_ascii=False),
-                            },
-                        }
-                        for tc in resp.tool_calls
-                    ],
-                })
-                for tc in resp.tool_calls[:4]:
-                    tname = str(tc.get("name") or "")
-                    if tname not in spec.tools:
-                        tool_res = {"error": f"Tool '{tname}' not allowed for specialist {spec.name}"}
-                    else:
-                        called_tools.add(tname)
-                        targs = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
-                        if not targs:
-                            targs = _default_args_for_tool(
-                                tname, symbol=symbol, market=market, timeframe=timeframe, user_prompt=user_prompt
-                            )
-                        tool_res = await registry.execute(tname, targs, agent=spec.name)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": str(tc["id"]),
-                        "content": json.dumps(tool_res, ensure_ascii=False)[:3500],
-                    })
-                continue
-
-            # Model responded with final text; if it called at least one tool, we're done!
-            if resp.content and called_tools:
-                return resp.content.strip(), total_tokens
-            # Otherwise model skipped tools — run deterministic recovery below so it's grounded!
-            break
-
-    # Deterministic recovery: execute any uncalled tools for this specialist, then synthesize once
-    missing_tools = [t for t in spec.tools if t not in called_tools]
-    evidence_blocks: list[str] = []
-    for tname in missing_tools:
-        targs = _default_args_for_tool(
-            tname, symbol=symbol, market=market, timeframe=timeframe, user_prompt=user_prompt
+    try:
+        resp = await llm_service.chat(
+            [
+                {"role": "system", "content": system_content},
+                {"role": "user", "content": user_content},
+            ],
+            temperature=0.25,
+            max_tokens=1100,
+            provider_name=llm_provider,
+            role=spec.tier,
         )
-        res = await registry.execute(tname, targs, agent=spec.name)
-        evidence_blocks.append(f"[{res.get('evidence_id')}] {tname}: {res.get('summary')}\n{json.dumps(res.get('data'), ensure_ascii=False)[:1400]}")
+        if resp.content and resp.content.strip():
+            return resp.content.strip(), resp.tokens_used
+    except Exception as exc:
+        logger.warning("Specialist %s synthesis failed: %s", spec.name, exc)
 
-    if evidence_blocks:
-        synth_messages = [
-            {"role": "system", "content": system_content},
-            {
-                "role": "user",
-                "content": (
-                    f"{user_content}\n\n"
-                    "以下为系统为你采集并编号的真实工具证据（严禁编造外部数字，必须引用 [E#]）：\n"
-                    + "\n\n".join(evidence_blocks)
-                ),
-            },
-        ]
-        try:
-            resp = await llm_service.chat(
-                synth_messages,
-                temperature=0.25,
-                max_tokens=1000,
-                provider_name=llm_provider,
-                role=spec.tier,
-            )
-            total_tokens += resp.tokens_used
-            if resp.content:
-                return resp.content.strip(), total_tokens
-        except Exception as exc:
-            logger.warning("Specialist %s synthesis fallback failed: %s", spec.name, exc)
+    # Honest factual summary of raw tool lines if this single specialist errored
+    return (f"{spec.label} 证据摘要：" + "；".join(b.splitlines()[0] for b in evidence_blocks)[:400]), 0
 
-    # Pure deterministic evidence summary if LLM completely failed
-    fallback_lines = [e.summary for e in registry.ledger.entries if e.agent == spec.name]
-    return ("；".join(fallback_lines) or f"{spec.label} 暂无可用证据"), total_tokens
+
+def _extract_discovered_picks(raw_content: str) -> list[dict[str, Any]]:
+    """Extract optional structured `discovered_picks` list from CIO JSON output."""
+    try:
+        data = _decode_report_dict(raw_content)
+    except Exception:
+        return []
+    raw_picks = data.get("discovered_picks")
+    if not isinstance(raw_picks, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_picks[:8]:
+        if not isinstance(item, dict):
+            continue
+        sym = str(item.get("symbol") or "").strip()
+        name = str(item.get("name") or sym).strip()
+        if not sym and not name:
+            continue
+        out.append({
+            "symbol": sym or name,
+            "name": name or sym,
+            "role_in_chain": str(item.get("role_in_chain") or item.get("tag") or "").strip(),
+            "metric": str(item.get("metric") or "").strip(),
+            "thesis": str(item.get("thesis") or "").strip(),
+            "catalyst": str(item.get("catalyst") or "").strip(),
+            "risk": str(item.get("risk") or "").strip(),
+            "horizon": str(item.get("horizon") or "").strip(),
+        })
+    return out
 
 
 async def run_multi_agent_research(
@@ -230,19 +271,30 @@ async def run_multi_agent_research(
     llm_provider: str | None = None,
     max_debate_rounds: int = 1,
     max_risk_rounds: int = 1,
+    research_mode: str = "target_trading",
+    research_horizon: str = "medium",
+    investment_philosophy: str | None = None,
     tenant_id: int | None = None,
     on_stage: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[ResearchReportData, LLMResponse | None, str, str, dict[str, Any]]:
-    """Execute the full TradingAgents v3 multi-agent research pipeline."""
+    """Execute the fast TradingAgents v3.1 multi-agent research pipeline with live trace streaming."""
     run_start = time.monotonic()
     clean_q = (user_prompt or "").strip()
     sym_u = symbol.strip().upper()
     is_sector = sym_u.startswith("SECTOR:")
+    is_board = sym_u.startswith(("BOARD:", "INDUSTRY:"))
     is_macro = sym_u in ("MACRO", "ALL-MARKET") or market.strip().lower() == "macro"
+    mode = (research_mode or "target_trading").strip().lower()
+    horizon = (research_horizon or "medium").strip().lower()
 
     specs = load_effective_agent_specs(db)
     skills = select_skills_for_market(market)
     skills_block = "\n\n".join(f"### Skill: {s.name}\n{s.instructions}" for s in skills)
+    mode_directive = _build_mode_directive(
+        research_mode=mode,
+        research_horizon=horizon,
+        investment_philosophy=investment_philosophy,
+    )
 
     ledger = EvidenceLedger()
     tool_reg = ResearchToolRegistry(db, tenant_id=tenant_id, ledger=ledger)
@@ -250,19 +302,17 @@ async def run_multi_agent_research(
     # ── Stage 0: Prefetch baseline market snapshot for UI header strip ──
     market_metrics: dict[str, Any] | None = None
     extra_context = ""
-    prefetched_rows: list | None = None
     try:
         if is_sector:
             extra_context, market_metrics = await _fetch_sector_anchor_summary(symbol, timeframe)
         elif is_macro:
             extra_context, market_metrics = await _fetch_macro_anchor_summary(timeframe)
-        else:
+        elif not is_board:
             prefetched_rows = await report_builder.fetch_public_klines(symbol, timeframe)
             if prefetched_rows:
                 tool_reg._kline_cache[(sym_u, timeframe)] = prefetched_rows
                 market_metrics = _compute_kline_metrics(symbol, timeframe, prefetched_rows)
     except Exception:
-        prefetched_rows = None
         market_metrics = None
 
     def _emit_stage(stage: str, detail: str, extra: dict[str, Any] | None = None) -> None:
@@ -271,16 +321,23 @@ async def run_multi_agent_research(
         payload: dict[str, Any] = {
             "stage": stage,
             "detail": detail,
+            "research_mode": mode,
+            "research_horizon": horizon,
+            "investment_philosophy": investment_philosophy,
             "market_snapshot": market_metrics,
             "skills_applied": [s.name for s in skills],
             "tool_calls": ledger.to_trace_list(),
+            "elapsed_ms": int((time.monotonic() - run_start) * 1000),
         }
         if extra:
             payload.update(extra)
         on_stage(payload)
 
-    # ── Stage 1: Parallel Specialist Tool-Calling Research ──
-    _emit_stage("specialists_gathering", "专精分析师并发调用行情、快讯、反操纵雷达、因子库与 RAG 工具…")
+    # ── Stage 1a: Concurrent Real Tool Gathering (~1.5–2.5s) ──
+    _emit_stage(
+        "gathering_tools",
+        f"并行采集实盘行情、基本面估值、快讯公告、反操纵雷达与因子证据（{_MODE_LABELS.get(mode, mode)}）…",
+    )
 
     active_specialists: list[AgentSpec] = []
     if "quant" in specs and specs["quant"].enabled and (not selected_analysts or "market" in selected_analysts):
@@ -293,7 +350,6 @@ async def run_multi_agent_research(
         active_specialists.append(specs["news_macro"])
     if "radar_risk" in specs and specs["radar_risk"].enabled:
         active_specialists.append(specs["radar_risk"])
-    # Merge any active user-configured custom specialist agents from the Agent Studio
     for sp in specs.values():
         if not sp.is_builtin and sp.enabled and sp.stage == "specialist":
             active_specialists.append(sp)
@@ -302,17 +358,52 @@ async def run_multi_agent_research(
             specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs and specs[k].enabled
         ] or [specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs]
 
+    # Attach mode-specific discovery tools to the right specialist
+    def _mode_extra_tools(sp_name: str) -> list[str]:
+        if mode == "industry_discovery" and sp_name in ("quant", "news_macro"):
+            return ["scan_industry_candidates"] if sp_name == "quant" else []
+        if mode == "board_screening" and sp_name == "quant":
+            return ["scan_market_leaderboard"]
+        return []
+
+    evidence_lists = await asyncio.gather(
+        *(
+            _gather_specialist_evidence(
+                sp,
+                registry=tool_reg,
+                symbol=symbol,
+                market=market,
+                timeframe=timeframe,
+                user_prompt=clean_q,
+                extra_tools=_mode_extra_tools(sp.name),
+            )
+            for sp in active_specialists
+        ),
+        return_exceptions=True,
+    )
+
+    specialist_evidence_map: dict[str, list[str]] = {}
+    for sp, ev in zip(active_specialists, evidence_lists):
+        specialist_evidence_map[sp.name] = ev if isinstance(ev, list) else []
+
+    # ── Stage 1b: Parallel Specialist Synthesis (1 concurrent LLM pass per specialist) ──
+    _emit_stage(
+        "specialists_running",
+        f"已收集 {len(ledger.entries)} 条实盘证据，{len(active_specialists)} 席专精分析师正在并行撰写研判简报…",
+    )
+
     specialist_results = await asyncio.gather(
         *(
-            _run_specialist_loop(
+            _synthesize_specialist_brief(
                 sp,
                 llm_service=llm_service,
-                registry=tool_reg,
+                evidence_blocks=specialist_evidence_map.get(sp.name, []),
                 symbol=symbol,
                 market=market,
                 timeframe=timeframe,
                 analysis_date=analysis_date,
                 user_prompt=clean_q,
+                mode_directive=mode_directive,
                 skills_block=skills_block,
                 extra_context=extra_context,
                 llm_provider=llm_provider,
@@ -326,7 +417,7 @@ async def run_multi_agent_research(
     specialist_briefs: dict[str, dict[str, str]] = {}
     for sp, res in zip(active_specialists, specialist_results):
         if isinstance(res, Exception):
-            brief_text = f"{sp.label} 执行降级：{str(res)[:120]}"
+            brief_text = f"{sp.label} 执行异常：{str(res)[:120]}"
         else:
             brief_text, tok = res
             total_tokens += tok
@@ -337,26 +428,25 @@ async def run_multi_agent_research(
         f"## {info['label']} ({key})\n{info['content']}" for key, info in specialist_briefs.items()
     )
 
-    # ── Stage 2: Genuine Multi-Round Adversarial Bull vs Bear Debate ──
+    # ── Stage 2: Genuine Multi-Round Adversarial Bull vs Bear Debate (live-streamed per speaker) ──
     rounds = max(1, min(int(max_debate_rounds or 1), 2))
     debate_transcript: list[dict[str, Any]] = []
     bull_spec = specs.get("bull_researcher")
     bear_spec = specs.get("bear_devil_advocate")
 
-    _emit_stage(
-        "adversarial_debate",
-        f"Bull 多头研究员与 Bear 反方质证官正在进行 {rounds} 轮对抗辩论（含事前验尸）…",
-        {"specialist_briefs": specialist_briefs},
-    )
-
     prior_bull = ""
     prior_bear = ""
     for rd in range(1, rounds + 1):
-        # Bull turn
         if bull_spec is not None:
+            _emit_stage(
+                "debate_bull",
+                f"第 {rd}/{rounds} 轮对抗：Bull 多头研究员正在构建做多/机会立论…",
+                {"specialist_briefs": specialist_briefs, "debate_transcript": list(debate_transcript)},
+            )
             bull_user = (
-                f"标的：{symbol}（市场：{market}，周期：{timeframe}）\n"
+                f"标的/主题：{symbol}（市场：{market}，周期：{timeframe}）\n"
                 f"{('用户问题：' + clean_q + chr(10)) if clean_q else ''}"
+                f"{mode_directive}\n\n"
                 f"### 专精分析师简报\n{briefs_compiled}\n\n"
                 f"### 证据索引\n{evidence_summary_text}\n"
             )
@@ -385,11 +475,16 @@ async def run_multi_agent_research(
                 "content": prior_bull,
             })
 
-        # Bear Devil's Advocate turn (receives Bull's actual verbatim thesis!)
         if bear_spec is not None:
+            _emit_stage(
+                "debate_bear",
+                f"第 {rd}/{rounds} 轮对抗：Bear 空头反方质证官正在逐条拆解漏洞与事前验尸…",
+                {"specialist_briefs": specialist_briefs, "debate_transcript": list(debate_transcript)},
+            )
             bear_user = (
-                f"标的：{symbol}（市场：{market}，周期：{timeframe}）\n"
+                f"标的/主题：{symbol}（市场：{market}，周期：{timeframe}）\n"
                 f"{('用户问题：' + clean_q + chr(10)) if clean_q else ''}"
+                f"{mode_directive}\n\n"
                 f"### 专精分析师简报\n{briefs_compiled}\n\n"
                 f"### 证据索引\n{evidence_summary_text}\n\n"
                 f"### 第 {rd} 轮 Bull 多头原话立论（请逐条拆解漏洞并做事前验尸）\n{prior_bull}\n"
@@ -401,7 +496,7 @@ async def run_multi_agent_research(
                         {"role": "user", "content": bear_user},
                     ],
                     temperature=0.3,
-                    max_tokens=1200,
+                    max_tokens=1100,
                     provider_name=llm_provider,
                     role=bear_spec.tier,
                 )
@@ -420,8 +515,8 @@ async def run_multi_agent_research(
     # ── Stage 3: CIO Judge Final Synthesis ──
     _emit_stage(
         "cio_judging",
-        "投委会主席（CIO）正在综合证据账本与多空辩论实录给出最终裁决…",
-        {"specialist_briefs": specialist_briefs, "debate_transcript": debate_transcript},
+        "投委会主席（CIO）正在综合全部证据账本与多空交锋实录生成最终结构化报告…",
+        {"specialist_briefs": specialist_briefs, "debate_transcript": list(debate_transcript)},
     )
 
     debate_text = "\n\n".join(
@@ -429,19 +524,21 @@ async def run_multi_agent_research(
     )
     cio_spec = specs["cio_judge"]
     cio_user = (
-        f"请对标的 {symbol}（市场：{market}，周期：{timeframe}，日期：{analysis_date}）作出最终投委会裁决。\n"
+        f"请对标的/主题 {symbol}（市场：{market}，周期：{timeframe}，日期：{analysis_date}）作出最终投委会裁决。\n"
         f"{('用户核心问题：' + clean_q + chr(10)) if clean_q else ''}"
         f"风控审查深度：{max_risk_rounds} 轮。\n\n"
+        f"=== 本次投研模式与输出框架 ===\n{mode_directive}\n\n"
         f"=== 挂载的市场技能规则 ===\n{skills_block}\n\n"
         f"=== 证据账本（所有事实必须引用 [E#]） ===\n{evidence_summary_text}\n\n"
         f"=== 专精分析师简报 ===\n{briefs_compiled}\n\n"
         f"=== Bull vs Bear 真对抗辩论实录 ===\n{debate_text}\n\n"
-        "请严格按 System Prompt 定义的 JSON Schema 输出完整中文裁决（不要输出 Markdown 代码块标记）。"
+        "请严格按 System Prompt 定义的 JSON Schema 输出完整中文裁决（纯 JSON，不要输出 Markdown 代码块标记，每个字符串字段请用单个字符串不要拆成数组）。"
     )
     input_hash = _sha256(cio_user)
 
     final_llm_resp: LLMResponse | None = None
     cio_error: str | None = None
+    discovered_picks: list[dict[str, Any]] = []
     try:
         final_llm_resp = await llm_service.chat(
             [
@@ -457,10 +554,10 @@ async def run_multi_agent_research(
         final_llm_resp.tokens_used = total_tokens
         final_llm_resp.latency_ms = int((time.monotonic() - run_start) * 1000)
         output_hash = _sha256(final_llm_resp.content)
+        discovered_picks = _extract_discovered_picks(final_llm_resp.content)
         try:
             report = _parse_report_json(final_llm_resp.content, symbol, market, timeframe)
         except Exception as parse_exc:
-            # Salvage rich LLM prose + Bull/Bear transcript instead of throwing it away on a JSON format hiccup
             logger.warning("CIO judge JSON parse fallback (%s): salvaging prose", parse_exc)
             prose = (final_llm_resp.content or "").strip()
             from app.schemas.research_v2 import AgentOpinion
@@ -504,11 +601,15 @@ async def run_multi_agent_research(
         logger.warning("CIO judge synthesis failed (%s): %s", type(exc).__name__, exc)
         failed_trace = {
             "engine": "tradingagents_v3_native",
+            "research_mode": mode,
+            "research_horizon": horizon,
+            "investment_philosophy": investment_philosophy,
             "skills_applied": [s.name for s in skills],
             "specialists": [sp.name for sp in active_specialists],
             "tool_calls": ledger.to_trace_list(),
             "specialist_briefs": specialist_briefs,
             "debate_transcript": debate_transcript,
+            "discovered_picks": [],
             "llm_error": cio_error,
             "total_tokens": total_tokens,
             "total_latency_ms": int((time.monotonic() - run_start) * 1000),
@@ -526,11 +627,15 @@ async def run_multi_agent_research(
 
     orchestration_trace = {
         "engine": "tradingagents_v3_native",
+        "research_mode": mode,
+        "research_horizon": horizon,
+        "investment_philosophy": investment_philosophy,
         "skills_applied": [s.name for s in skills],
         "specialists": [sp.name for sp in active_specialists],
         "tool_calls": ledger.to_trace_list(),
         "specialist_briefs": specialist_briefs,
         "debate_transcript": debate_transcript,
+        "discovered_picks": discovered_picks,
         "llm_error": cio_error,
         "total_tokens": total_tokens,
         "total_latency_ms": int((time.monotonic() - run_start) * 1000),
