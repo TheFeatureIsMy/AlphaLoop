@@ -124,6 +124,8 @@ def _walk_and_clear(node):
     from app.middleware.rate_limiter import RateLimitMiddleware
     if isinstance(node, RateLimitMiddleware):
         node.requests.clear()
+        if hasattr(node, "auth_requests"):
+            node.auth_requests.clear()
         return
     inner = getattr(node, "app", None)
     if inner:

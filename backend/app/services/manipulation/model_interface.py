@@ -124,8 +124,25 @@ class MLStagePredictor(ManipulationModel):
                 import lightgbm as lgb
                 return lgb.LGBMClassifier(n_estimators=40, num_leaves=15, verbosity=-1, random_state=42)
             except (ImportError, OSError):
-                from sklearn.ensemble import GradientBoostingClassifier
-                return GradientBoostingClassifier(n_estimators=40, max_depth=3, random_state=42)
+                try:
+                    from sklearn.ensemble import GradientBoostingClassifier
+                    return GradientBoostingClassifier(n_estimators=40, max_depth=3, random_state=42)
+                except (ImportError, OSError):
+                    class _NumpyCentroidClassifier:
+                        def fit(self, X_arr, y_arr):
+                            self._classes = sorted(set(int(v) for v in y_arr))
+                            self._centroids = np.array([X_arr[y_arr == c].mean(axis=0) for c in self._classes], dtype=float)
+                            self._scale = np.maximum(X_arr.std(axis=0), 1e-6)
+                            return self
+
+                        def predict_proba(self, X_arr):
+                            dists = np.linalg.norm((X_arr[:, None, :] - self._centroids[None, :, :]) / self._scale[None, None, :], axis=2)
+                            logits = -dists
+                            logits = logits - logits.max(axis=1, keepdims=True)
+                            exps = np.exp(logits)
+                            return exps / np.maximum(exps.sum(axis=1, keepdims=True), 1e-9)
+
+                    return _NumpyCentroidClassifier()
 
         keys = sorted({k for d in feature_dicts for k, v in d.items() if isinstance(v, (int, float))})
         if not keys:

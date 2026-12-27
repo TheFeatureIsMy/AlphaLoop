@@ -16,15 +16,17 @@ _AUTH_SENSITIVE_PATHS = {"/auth/login", "/auth/register", "/auth/refresh"}
 
 def resolve_client_ip(request: Request) -> str:
     """Prefer Cloudflare's verified client IP header, then X-Forwarded-For, then socket IP."""
-    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    headers = getattr(request, "headers", None) or {}
+    cf_ip = (headers.get("cf-connecting-ip") or "").strip()
     if cf_ip:
         return cf_ip
-    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    xff = (headers.get("x-forwarded-for") or "").strip()
     if xff:
         first = xff.split(",")[0].strip()
         if first:
             return first
-    return request.client.host if request.client else "unknown"
+    client = getattr(request, "client", None)
+    return client.host if client else "unknown"
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):

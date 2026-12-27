@@ -53,7 +53,7 @@ test("create strategy and submit backtest", async ({ page, request }) => {
   await page.getByText("E2E Strategy", { exact: true }).click();
   await page.getByRole("radio", { name: "回测" }).click();
   await page.getByRole("button", { name: "启动回测" }).click();
-  await expect(page.getByText("回测已提交", { exact: false })).toBeVisible();
+  await expect(page.getByText("回测已提交", { exact: false }).first()).toBeVisible();
 });
 
 test("accept invite and login as the new user", async ({ browser, request }) => {

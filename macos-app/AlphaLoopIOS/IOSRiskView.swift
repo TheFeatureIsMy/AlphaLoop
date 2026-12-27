@@ -209,7 +209,7 @@ struct IOSRiskView: View {
                 Button(role: .destructive) {
                     confirmBlock = true
                 } label: {
-                    Label("紧急禁止新开仓 (Kill Switch)", systemImage: "hand.raised.fill")
+                    Label("禁止新开仓", systemImage: "hand.raised.fill")
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)

@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -368,38 +368,48 @@ def create_scanner_profile(
 
 @router.post("/profiles/bootstrap")
 def bootstrap_scanner_profiles(
+    background_tasks: BackgroundTasks,
     auto_paper: bool = Query(default=True),
     run_now: bool = Query(default=False),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    from app.database import SessionLocal
     from app.services.workstation_schedulers import ensure_default_scanner_profiles
 
     tid = _tenant_int(tenant_raw)
     profiles = ensure_default_scanner_profiles(db, tenant_id=tid, auto_paper=auto_paper)
-    scans_executed = 0
-    if run_now:
-        svc = MarketScannerService()
-        for p in profiles:
-            if not p.get("enabled"):
-                continue
-            try:
-                svc.run_scan(
-                    db,
-                    tenant_id=tid,
-                    profile_id=uuid.UUID(p["id"]),
-                    preset_id="volume_surge" if p["market_id"] == "crypto" else "rs_leaders",
-                    market_id=p["market_id"],
-                    top_k=5,
-                    cooldown_minutes=60,
-                    auto_signal=True,
-                    auto_paper=auto_paper,
-                )
-                scans_executed += 1
-            except Exception:
-                pass
     db.commit()
-    return {"profiles": profiles, "scans_executed": scans_executed}
+    enabled_profiles = [p for p in profiles if p.get("enabled")]
+    scans_scheduled = len(enabled_profiles) if run_now else 0
+    if run_now and enabled_profiles:
+        def _run_bg_scans() -> None:
+            bg_db = SessionLocal()
+            try:
+                svc = MarketScannerService()
+                for p in enabled_profiles:
+                    try:
+                        svc.run_scan(
+                            bg_db,
+                            tenant_id=tid,
+                            profile_id=uuid.UUID(p["id"]),
+                            preset_id="volume_surge" if p["market_id"] == "crypto" else "rs_leaders",
+                            market_id=p["market_id"],
+                            top_k=5,
+                            cooldown_minutes=60,
+                            auto_signal=True,
+                            auto_paper=auto_paper,
+                        )
+                    except Exception:
+                        pass
+                bg_db.commit()
+            except Exception:
+                bg_db.rollback()
+            finally:
+                bg_db.close()
+
+        background_tasks.add_task(_run_bg_scans)
+    return {"profiles": profiles, "scans_executed": scans_scheduled}
 
 
 @router.delete("/profiles/{profile_id}")

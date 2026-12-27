@@ -364,6 +364,8 @@ class DailyOrderDigestScheduler:
                     continue
                 try:
                     await send_daily_order_digest(db, tenant_id=tid, hours=24, mark_sent=True)
+                    from app.services.order_ticket_notifier import save_signal_push_config
+                    save_signal_push_config(db, tid, {"last_daily_sent_date": today_str}, updated_by="daily_digest_scheduler")
                     dispatched += 1
                 except Exception as exc:
                     logger.warning("Daily order digest failed for tenant %s: %s", tid, exc)

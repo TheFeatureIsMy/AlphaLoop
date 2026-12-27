@@ -91,7 +91,8 @@ class CLSNewsProvider:
         )
         if status != 200 or not isinstance(data, dict):
             return None
-        roll = ((data.get("data") or {}).get("fastNewsList") or [])
+        d = data.get("data") or {}
+        roll = d.get("fastNewsList") or d.get("roll_data") or []
         items = []
         texts = []
         for row in roll[: cfg.limit]:
