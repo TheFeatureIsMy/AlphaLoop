@@ -89,6 +89,12 @@ def _is_protocol_unsupported_error(status: int, body: str) -> bool:
 
 def _format_packy_error(url: str, model: str, status: int, body: str) -> RuntimeError:
     low = (body or "").lower()
+    if "分组冲突" in (body or "") or "group conflict" in low:
+        return RuntimeError(
+            f"PACKYAPI 令牌分组冲突（当前 API Key 在 PackyCode 控制台同时勾选了同一供应商的多个分组，导致全部模型均无法调用）。"
+            f"请前往 PackyCode「令牌管理 → 编辑令牌 → 分组」取消重复供应商分组（如 gemini-slb 与 gemini 只能保留其一）后重试。"
+            f"原始回执：{body[:200]}"
+        )
     if status == 402 or "insufficient_balance" in low or "insufficient_quota" in low:
         return RuntimeError(
             f"PACKYAPI [{url} | model={model}] API error {status}"

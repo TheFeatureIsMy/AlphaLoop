@@ -103,12 +103,36 @@ class ProviderHealthService:
             return self._record_error(row, f"adapter exception: {str(exc)[:200]}")
 
         now = datetime.now(timezone.utc)
+        # Do not let a lightweight metadata probe (e.g. GET /models) falsely flip a
+        # provider back to "active" when a previous full completion test recorded an
+        # upstream error (such as token group conflict or 402 insufficient balance).
+        if (
+            lightweight
+            and result.success
+            and row.status == ProviderStatus.ERROR.value
+            and row.last_error
+        ):
+            row.last_sync_at = now
+            row.latency_ms = result.latency_ms
+            if result.rate_limit:
+                row.rate_limit_remaining = result.rate_limit.remaining
+                row.rate_limit_reset_at = result.rate_limit.reset_at
+            db.flush()
+            return HealthCheckResult(
+                success=False,
+                status=ProviderStatus.ERROR,
+                latency_ms=result.latency_ms,
+                error=row.last_error,
+                rate_limit=result.rate_limit,
+                checked_at=now,
+            )
+
         status = _derive_status(result, enabled=row.enabled, last_sync=now)
         row.status = status
         row.is_active = (status == ProviderStatus.ACTIVE.value)
         row.last_sync_at = now
         row.latency_ms = result.latency_ms
-        row.last_error = (result.error or "")[:200] if not result.success else None
+        row.last_error = (result.error or "")[:400] if not result.success else None
         if result.rate_limit:
             row.rate_limit_remaining = result.rate_limit.remaining
             row.rate_limit_reset_at = result.rate_limit.reset_at

@@ -614,5 +614,31 @@ class TestPackyAPILoginAndDiscovery:
                 res_manual = await svc.test_from_row(db, row, lightweight=False)
                 assert res_manual.success is True
                 assert chat_called is True
+
+                # If a prior full test left status='error' with last_error (e.g. token group conflict),
+                # a subsequent lightweight GET /models success MUST NOT erase it back to 'active'.
+                row.status = "error"
+                row.is_active = False
+                row.last_error = "PACKYAPI 令牌分组冲突"
+                db.commit()
+
+                res_bg2 = await svc.test_from_row(db, row, lightweight=True)
+                assert res_bg2.success is False
+                assert row.status == "error"
+                assert "分组冲突" in (row.last_error or "")
         finally:
             db.close()
+
+    def test_packyapi_group_conflict_error_gives_actionable_guide(self):
+        from app.services.providers.categories.llm.packyapi import _format_packy_error
+
+        err = _format_packy_error(
+            "https://www.packyapi.ai/v1/messages",
+            "claude-sonnet-4-6",
+            400,
+            '{"error":{"code":"model_not_found","message":"分组冲突：分组 \\"gemini-slb\\" 与 \\"gemini\\" 都覆盖供应商 \\"Google\\"，只能保留其一"}}',
+        )
+        msg = str(err)
+        assert "令牌分组冲突" in msg
+        assert "令牌管理" in msg
+        assert "gemini-slb" in msg

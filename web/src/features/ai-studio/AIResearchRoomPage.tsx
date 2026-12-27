@@ -157,6 +157,10 @@ export default function AIResearchRoomPage() {
   const activeModelDisplay = String(
     (activeLlmProvider?.config as Record<string, unknown> | undefined)?.model || chosenModelKey
   );
+  const isLlmHealthy = Boolean(
+    activeLlmProvider && activeLlmProvider.enabled !== false && String(activeLlmProvider.status) === "active"
+  );
+  const llmLastError = activeLlmProvider?.last_error ? String(activeLlmProvider.last_error) : null;
 
   const hasActiveRun = useMemo(
     () => (runs ?? []).some((r) => r.status === "running" || r.status === "pending"),
@@ -362,10 +366,10 @@ export default function AIResearchRoomPage() {
   }, [researchMode, sectors, meta.label]);
 
   return (
-    <div className="flex min-h-[calc(100vh-112px)] w-full">
-      {/* Left Clean Thread Sidebar (Perplexity / Deep Research style, zero card soup) */}
+    <div className="flex min-h-0 w-full flex-1 overflow-hidden">
+      {/* Left Clean Thread Sidebar — viewport-locked so top & bottom tools never scroll out of view */}
       {!zenMode && (
-        <aside className="hidden w-[252px] shrink-0 flex-col justify-between border-r border-border bg-bg/40 px-3 py-4 lg:flex">
+        <aside className="hidden h-full w-[252px] shrink-0 flex-col justify-between overflow-hidden border-r border-border bg-bg/40 px-3 py-4 lg:flex">
           <div className="flex min-h-0 flex-1 flex-col space-y-3">
             <button
               type="button"
@@ -463,8 +467,8 @@ export default function AIResearchRoomPage() {
             </div>
           </div>
 
-          {/* Quiet Bottom Tools & Model Status */}
-          <div className="mt-3 space-y-1 border-t border-border pt-3 text-[12px]">
+          {/* Pinned Bottom Tools & Model Status (Always visible inside viewport-locked sidebar) */}
+          <div className="mt-3 shrink-0 space-y-1 border-t border-border pt-3 text-[12px]">
             <button
               type="button"
               onClick={() => setWorkspaceTab(workspaceTab === "factors" ? "debate" : "factors")}
@@ -489,10 +493,19 @@ export default function AIResearchRoomPage() {
             </button>
             <Link
               to="/settings?tab=connections&group=model"
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-text-3 transition hover:bg-surface/50 hover:text-text"
+              title={llmLastError || undefined}
+              className={cn(
+                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition hover:bg-surface/50",
+                isLlmHealthy ? "text-text-3 hover:text-text" : activeLlmProvider ? "text-bear" : "text-warn"
+              )}
             >
               <span className="flex min-w-0 items-center gap-2">
-                <span className={cn("size-1.5 shrink-0 rounded-full", activeLlmProvider ? "bg-bull" : "bg-warn")} />
+                <span
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    isLlmHealthy ? "bg-bull" : activeLlmProvider ? "bg-bear" : "bg-warn"
+                  )}
+                />
                 <span className="truncate font-mono text-[11px]">{activeModelDisplay}</span>
               </span>
               <Settings2 className="size-3 shrink-0" />
@@ -501,10 +514,10 @@ export default function AIResearchRoomPage() {
         </aside>
       )}
 
-      {/* Main Content Stage */}
-      <main className="flex min-w-0 flex-1 flex-col">
+      {/* Main Content Stage — scrolls independently from the pinned left sidebar */}
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Compact Mobile / Sub-View Switch Bar */}
-        <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5 lg:hidden">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5 lg:hidden">
           <button
             type="button"
             onClick={() => {
@@ -533,20 +546,20 @@ export default function AIResearchRoomPage() {
         </div>
 
         {workspaceTab === "factors" && (
-          <div className="w-full px-6 py-5">
+          <div className="min-h-0 w-full flex-1 overflow-y-auto px-6 py-5">
             <FactorLabPanel />
           </div>
         )}
 
         {workspaceTab === "rag" && (
-          <div className="w-full px-6 py-5">
+          <div className="min-h-0 w-full flex-1 overflow-y-auto px-6 py-5">
             <RagWorkspacePanel />
           </div>
         )}
 
         {workspaceTab === "debate" && (
-          <div className="flex flex-1 flex-col justify-between">
-            <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
               {composingNew || !focusedRun ? (
                 /* ═══ State A: Clean Centered Perplexity / Deep Research Home ═══ */
                 <div className="mx-auto flex max-w-[740px] flex-col justify-center py-6 sm:py-12">
@@ -650,7 +663,12 @@ export default function AIResearchRoomPage() {
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
                       <div className="flex items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1 font-mono text-[11.5px] text-text-2">
-                          <span className={cn("size-1.5 rounded-full", activeLlmProvider ? "bg-bull" : "bg-warn")} />
+                          <span
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              isLlmHealthy ? "bg-bull" : activeLlmProvider ? "bg-bear" : "bg-warn"
+                            )}
+                          />
                           {activeModelDisplay}
                         </span>
                         <button
@@ -793,9 +811,9 @@ export default function AIResearchRoomPage() {
               )}
             </div>
 
-            {/* Sticky Bottom Follow-Up Input Bar (Visible on completed/failed thread, hidden while running) */}
+            {/* Docked Bottom Follow-Up Input Bar (Visible on completed/failed thread, hidden while running) */}
             {!composingNew && focusedRun && !busy && (
-              <div className="sticky bottom-0 border-t border-border bg-bg/92 px-5 py-3 backdrop-blur-sm sm:px-8">
+              <div className="shrink-0 border-t border-border bg-bg/92 px-5 py-3 backdrop-blur-sm sm:px-8">
                 <div className="mx-auto flex max-w-[880px] items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 focus-within:border-accent/55">
                   <SymbolIcon symbol={focusedRun.symbol} size={18} />
                   <input

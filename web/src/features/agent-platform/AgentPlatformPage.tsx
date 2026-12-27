@@ -145,9 +145,9 @@ export default function AgentPlatformPage() {
   );
 
   return (
-    <div className="flex min-h-[calc(100vh-112px)] w-full flex-col">
+    <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
       {/* Minimal Studio Header Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5 sm:px-7">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5 sm:px-7">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-display text-[18px] font-bold tracking-[-0.015em] text-text">
             Agent 编排台
@@ -209,9 +209,9 @@ export default function AgentPlatformPage() {
 
       {/* TAB 1: Master-Detail Pipeline Studio (Linear / Agents Studio style, ZERO popup modals) */}
       {tab === "pipeline" && (
-        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           {/* Left Pipeline Roster */}
-          <aside className="w-full shrink-0 border-b border-border bg-bg/40 px-3 py-4 lg:w-[296px] lg:border-r lg:border-b-0">
+          <aside className="max-h-[40vh] w-full shrink-0 overflow-y-auto border-b border-border bg-bg/40 px-3 py-4 lg:max-h-none lg:w-[296px] lg:border-r lg:border-b-0">
             {activeAgents.length === 0 ? (
               <div className="space-y-3 px-2 py-8 text-center">
                 <p className="text-[13px] text-text-2">尚未初始化标准多智体编队</p>
@@ -365,8 +365,8 @@ export default function AgentPlatformPage() {
 
       {/* TAB 2: Market Skills (Clean Split Viewer) */}
       {tab === "skills" && (
-        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          <aside className="w-full shrink-0 border-b border-border bg-bg/40 px-3 py-4 lg:w-[296px] lg:border-r lg:border-b-0">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+          <aside className="max-h-[36vh] w-full shrink-0 overflow-y-auto border-b border-border bg-bg/40 px-3 py-4 lg:max-h-none lg:w-[296px] lg:border-r lg:border-b-0">
             <div className="space-y-1">
               {(catalog?.skills ?? []).map((sk) => {
                 const active = selectedSkill?.name === sk.name;
@@ -421,7 +421,8 @@ export default function AgentPlatformPage() {
 
       {/* TAB 3: Execution History Table (Flat, clean, zero card nesting) */}
       {tab === "runs" && (
-        <div className="mx-auto w-full max-w-[1040px] px-5 py-6 sm:px-8">
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-[1040px] px-5 py-6 sm:px-8">
           {(tasks ?? []).length === 0 ? (
             <div className="py-16 text-center text-[13px] text-text-3">
               暂无 Agent 巡检或试跑任务记录。在「角色编排」右侧点击「立即试跑」即可触发一次真实推演。
@@ -519,6 +520,7 @@ export default function AgentPlatformPage() {
               </table>
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

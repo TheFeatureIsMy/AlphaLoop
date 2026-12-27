@@ -93,10 +93,16 @@ export default function ResearchStatsPage() {
     [paperResp]
   );
 
-  const activeLlmLabel = useMemo(() => {
+  const llmSummary = useMemo(() => {
     const llms = (providers ?? []).filter((p) => String(p.category) === "llm");
     const primary = llms.find((p) => p.enabled !== false && String(p.status) === "active") ?? llms[0];
-    return primary ? String(primary.provider_name ?? primary.name ?? "") : null;
+    if (!primary) return { label: null as string | null, healthy: false, error: null as string | null };
+    const st = String(primary.status ?? "");
+    return {
+      label: String(primary.provider_name ?? primary.name ?? ""),
+      healthy: primary.enabled !== false && st === "active",
+      error: primary.last_error ? String(primary.last_error) : null,
+    };
   }, [providers]);
 
   const handleRefreshPaper = () => {
@@ -116,7 +122,9 @@ export default function ResearchStatsPage() {
         openPositions={openPositionsCount}
         refreshingPaper={refreshPaper.isPending}
         onRefreshPaper={handleRefreshPaper}
-        activeLlmLabel={activeLlmLabel}
+        activeLlmLabel={llmSummary.label}
+        activeLlmHealthy={llmSummary.healthy}
+        activeLlmError={llmSummary.error}
         mlTrained={Boolean(mlStats?.ml_model_status?.is_trained)}
         mlSampleCount={sampleCount}
         mlMinSamples={minSamples}
@@ -278,13 +286,13 @@ export default function ResearchStatsPage() {
           )}
 
           {tab === "ai" && (
-            <div className="pb-6">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <AIResearchRoomPage />
             </div>
           )}
 
           {tab === "agents" && (
-            <div className="pb-6">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <AgentPlatformPage />
             </div>
           )}

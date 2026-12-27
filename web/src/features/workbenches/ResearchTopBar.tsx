@@ -15,6 +15,8 @@ export interface ResearchTopBarProps {
   refreshingPaper: boolean;
   onRefreshPaper: () => void;
   activeLlmLabel?: string | null;
+  activeLlmHealthy?: boolean;
+  activeLlmError?: string | null;
   mlTrained?: boolean;
   mlSampleCount?: number;
   mlMinSamples?: number;
@@ -28,6 +30,8 @@ export function ResearchTopBar({
   refreshingPaper,
   onRefreshPaper,
   activeLlmLabel,
+  activeLlmHealthy = false,
+  activeLlmError,
   mlTrained,
   mlSampleCount = 0,
   mlMinSamples = 20,
@@ -137,16 +141,30 @@ export function ResearchTopBar({
         {(activeTab === "ai" || activeTab === "agents") && (
           <Link
             to="/settings?tab=connections&group=model"
+            title={activeLlmError || undefined}
             className={cn(
               "inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1 font-mono text-[11px] transition",
-              activeLlmLabel
+              activeLlmLabel && activeLlmHealthy
                 ? "border-border bg-card text-text-2 hover:border-accent/55 hover:text-text"
+                : activeLlmLabel
+                ? "border-bear/45 bg-bear-soft text-bear hover:border-bear"
                 : "border-warn/45 bg-warn/10 text-warn hover:border-warn"
             )}
           >
-            <span className={cn("size-1.5 rounded-full", activeLlmLabel ? "bg-bull" : "bg-warn")} />
-            <span>{activeLlmLabel ? `${activeLlmLabel} 已联机` : "配置大模型密钥"}</span>
-            <Settings2 className="size-3 text-text-3" />
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                activeLlmLabel && activeLlmHealthy ? "bg-bull" : activeLlmLabel ? "bg-bear" : "bg-warn"
+              )}
+            />
+            <span>
+              {activeLlmLabel && activeLlmHealthy
+                ? `${activeLlmLabel} 已联机`
+                : activeLlmLabel
+                ? `${activeLlmLabel} 连接异常`
+                : "配置大模型密钥"}
+            </span>
+            <Settings2 className="size-3 opacity-75" />
           </Link>
         )}
 
