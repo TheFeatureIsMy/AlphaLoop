@@ -169,7 +169,23 @@ def load_effective_agent_specs(db: Any | None = None) -> dict[str, AgentSpec]:
             base = specs[name]
             tools = list(row.allowed_tools) if isinstance(row.allowed_tools, list) and row.allowed_tools else base.tools
             tier = (row.model or "").strip() or base.tier
-            instructions = (row.system_prompt or "").strip() or base.instructions
+            db_prompt = (row.system_prompt or "").strip()
+            # Built-in specs upgrade across releases (e.g. V4 institutional report schema).
+            # If a DB row holds an older auto-seeded built-in prompt (missing V4 schema for cio_judge,
+            # or legacy boilerplate for specialists), prefer the upgraded file spec so users automatically
+            # receive V4 capabilities without losing custom user edits.
+            legacy_seeded_prefixes = (
+                "You are the Chief Investment Officer (CIO) & Risk Judge of AlphaLoop Investment Committee.",
+                "You are AlphaLoop's Senior Quantitative & Market Structure Analyst.",
+                "You are AlphaLoop's News, Macro & Catalyst Intelligence Analyst.",
+                "You are AlphaLoop's Risk, Manipulation Radar & Signal Audit Officer.",
+            )
+            is_stale_builtin = (
+                not db_prompt
+                or any(db_prompt.startswith(p) for p in legacy_seeded_prefixes)
+                or (name == "cio_judge" and "verdict_headline" not in db_prompt)
+            )
+            instructions = base.instructions if is_stale_builtin else db_prompt
             steps = max(1, min(int(row.max_turns or base.steps), 12))
             specs[name] = AgentSpec(
                 name=base.name,

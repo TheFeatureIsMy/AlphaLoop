@@ -273,10 +273,11 @@ def _build_market_metrics_panel(ledger: EvidenceLedger) -> dict[str, Any]:
         elif e.tool_name == "get_factor_lab_scores":
             panel["factors"] = {
                 "hurst": d.get("hurst_exponent"),
-                "z_score": d.get("z_score"),
+                "z_score": d.get("z_score_20") if d.get("z_score_20") is not None else d.get("z_score"),
                 "momentum_20": d.get("momentum_20"),
                 "rsv20": d.get("alpha158_rsv20"),
                 "corr_pv20": d.get("alpha158_corr_pv20"),
+                "vwap_deviation": d.get("vwap_deviation"),
             }
         elif e.tool_name == "get_asset_profile_and_news":
             if isinstance(d.get("profile"), dict) and d["profile"]:
@@ -287,10 +288,16 @@ def _build_market_metrics_panel(ledger: EvidenceLedger) -> dict[str, Any]:
             panel["price_tech"] = {
                 "last_close": d.get("last_close"),
                 "daily_change_pct": d.get("daily_change_pct"),
-                "rsi14": d.get("rsi_14"),
-                "ann_vol_pct": d.get("annualized_volatility_pct"),
+                "window_high": d.get("window_high"),
+                "window_low": d.get("window_low"),
+                "ema7": d.get("ema7"),
+                "ema20": d.get("ema20"),
+                "ema60": d.get("ema60"),
+                "rsi14": d.get("rsi14") if d.get("rsi14") is not None else d.get("rsi_14"),
+                "macd_hist": d.get("macd_hist"),
+                "ann_vol_pct": d.get("annualized_vol_pct") if d.get("annualized_vol_pct") is not None else d.get("annualized_volatility_pct"),
                 "max_dd_pct": d.get("max_drawdown_pct"),
-                "var_95_pct": d.get("var_95_1d_pct"),
+                "var_95_pct": d.get("var_95_1bar_pct") if d.get("var_95_1bar_pct") is not None else d.get("var_95_1d_pct"),
                 "vol_ratio": d.get("volume_ratio"),
             }
     return panel

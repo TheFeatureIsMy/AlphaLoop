@@ -814,7 +814,7 @@ class ResearchToolRegistry:
             closes, highs, lows, vols = self._extract_ohlcv(cached_rows)
             if len(closes) >= 15:
                 ret1 = abs(float(closes.iloc[-1] / closes.iloc[-2] - 1.0) * 100.0) if closes.iloc[-2] > 0 else 0.0
-                avg_v = float(vols.iloc[-20:-1].mean()) if len(vols) >= 20 else float(vols.iloc[:-1].mean())
+                avg_v = float(vols.tail(20).mean()) if len(vols) else 0.0
                 vratio = float(vols.iloc[-1] / avg_v) if avg_v > 0 else 1.0
                 bar_range = float(highs.iloc[-1] - lows.iloc[-1])
                 upper_wick_ratio = (
@@ -1461,6 +1461,15 @@ class ResearchToolRegistry:
             except Exception:
                 return {}
 
+        _SEO_NOISE_PATTERNS = (
+            "实时汇率", "今日价格", "汇率与计算", "转换为", "兑 ", "price today", "live price",
+            "price prediction", "calculator", "converter", "币价，图表", "实时行情",
+        )
+
+        def _is_seo_price_junk(title: str) -> bool:
+            low = title.lower()
+            return any(pat in low for pat in _SEO_NOISE_PATTERNS)
+
         async def _fetch_targeted_google_news(session: aiohttp.ClientSession, q_str: str, zh: bool = False) -> list[dict[str, str]]:
             try:
                 params = (
@@ -1475,22 +1484,28 @@ class ResearchToolRegistry:
                     xml_txt = await r.text()
                 root = ET.fromstring(xml_txt)
                 items: list[dict[str, str]] = []
-                for item in root.findall(".//item")[:5]:
+                for item in root.findall(".//item")[:14]:
                     title = (item.findtext("title") or "").strip()
                     pub = (item.findtext("pubDate") or "").strip()
                     src = (item.findtext("source") or "").strip()
-                    if title:
+                    if title and not _is_seo_price_junk(title):
                         items.append({"title": title, "published": pub[:22], "source": src})
+                        if len(items) >= 5:
+                            break
                 return items
             except Exception:
                 return []
 
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
             if market == "crypto":
-                cg_task = _fetch_coingecko_profile(session)
-                en_news_task = _fetch_targeted_google_news(session, f"{base} crypto OR token OR Binance", zh=False)
-                zh_news_task = _fetch_targeted_google_news(session, f"{base} 加密货币 OR 代币", zh=True)
-                profile, en_news, zh_news = await asyncio.gather(cg_task, en_news_task, zh_news_task)
+                profile = await _fetch_coingecko_profile(session)
+                proj_name = str(profile.get("name") or "").strip()
+                q_en = f'"{proj_name}" OR "{base}" (listing OR airdrop OR launch OR Sui OR DeFi OR Binance OR funding)' if proj_name and proj_name.upper() != base else f'{base} crypto (listing OR airdrop OR Binance OR news)'
+                q_zh = f'"{proj_name}" OR {base} (上线 OR 暴涨 OR 公告 OR 融资 OR 生态)' if proj_name and proj_name.upper() != base else f'{base} (上线 OR 暴涨 OR 公告 OR 代币)'
+                en_news, zh_news = await asyncio.gather(
+                    _fetch_targeted_google_news(session, q_en, zh=False),
+                    _fetch_targeted_google_news(session, q_zh, zh=True),
+                )
                 targeted_news = (zh_news[:3] + en_news[:4])[:6]
             else:
                 fund = await self._fetch_equity_fundamentals(symbol)
