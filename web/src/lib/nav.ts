@@ -1,4 +1,5 @@
 import {
+  BookOpenCheck,
   Brain,
   Cpu,
   LayoutGrid,
@@ -26,17 +27,18 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "核心工作区",
     routes: [
-      { id: "dashboard", path: "/", label: "作战终端", icon: LayoutGrid, shortcut: 1, implemented: true },
+      { id: "dashboard", path: "/", label: "盘面与机会", icon: LayoutGrid, shortcut: 1, implemented: true },
       { id: "radar", path: "/radar", label: "全景雷达", icon: Radar, shortcut: 2, implemented: true },
-      { id: "quantFactory", path: "/factory", label: "策略工坊", icon: Cpu, shortcut: 3, implemented: true },
-      { id: "tradeRisk", path: "/trade", label: "实盘与风控", icon: Shield, shortcut: 4, implemented: true },
-      { id: "researchStats", path: "/research", label: "投研与战绩", icon: Brain, shortcut: 5, implemented: true },
+      { id: "researchStats", path: "/research", label: "深度投研", icon: Brain, shortcut: 3, implemented: true },
+      { id: "quantFactory", path: "/factory", label: "策略工坊", icon: Cpu, shortcut: 4, implemented: true },
+      { id: "tradeRisk", path: "/trade", label: "实盘与风控", icon: Shield, shortcut: 5, implemented: true },
+      { id: "journal", path: "/journal", label: "战绩与复盘", icon: BookOpenCheck, shortcut: 6, implemented: true },
     ],
   },
   {
-    label: "系统",
+    label: "平台与配置",
     routes: [
-      { id: "settingsHub", path: "/settings", label: "连接与设置", icon: Settings, shortcut: 6, implemented: true },
+      { id: "settingsHub", path: "/settings", label: "连接与引擎", icon: Settings, shortcut: 7, implemented: true },
     ],
   },
 ];

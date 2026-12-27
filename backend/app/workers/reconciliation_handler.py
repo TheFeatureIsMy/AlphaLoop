@@ -19,19 +19,41 @@ def _to_uuid(val: Any) -> uuid_mod.UUID:
     return val if isinstance(val, uuid_mod.UUID) else uuid_mod.UUID(str(val))
 
 
-def _fetch_freqtrade_positions() -> list[dict]:
-    """Attempt to get open positions from Freqtrade via REST API."""
+def _fetch_exchange_positions(session: Session) -> list[dict]:
+    """Fetch open positions from Freqtrade or fall back to unified direct brokers (OKX/Alpaca/Futu)."""
     try:
         from app.services.freqtrade_client import FreqtradeClient
 
         client = FreqtradeClient()
         result = asyncio.run(client.get_status())
-        if isinstance(result, list):
+        if isinstance(result, list) and result:
             return result
         if isinstance(result, dict) and not result.get("error"):
-            return result.get("result", []) if "result" in result else []
+            res_list = result.get("result", []) if "result" in result else []
+            if res_list:
+                return res_list
     except Exception as exc:
-        logger.warning("Could not fetch Freqtrade positions: %s", exc)
+        logger.debug("Freqtrade position probe skipped during reconciliation: %s", exc)
+
+    # Unified multi-asset direct broker fallback
+    try:
+        from app.services.broker_execution_service import BrokerExecutionService
+
+        ov = asyncio.run(BrokerExecutionService().get_overview(session, tenant_id=None))
+        direct = []
+        for p in ov.get("positions") or []:
+            direct.append(
+                {
+                    "pair": p.get("symbol"),
+                    "amount": float(p.get("qty") or 0),
+                    "open_rate": float(p.get("avg_entry_price") or 0),
+                    "is_short": str(p.get("side") or "long").lower() == "short",
+                    "provider": p.get("provider"),
+                }
+            )
+        return direct
+    except Exception as exc:
+        logger.warning("Could not fetch direct broker positions during reconciliation: %s", exc)
     return []
 
 
@@ -57,8 +79,8 @@ class StartReconciliationHandler(CommandHandler):
         event_id = event.id
 
         try:
-            # Step 2: Fetch Freqtrade positions (best-effort)
-            freqtrade_positions = _fetch_freqtrade_positions()
+            # Step 2: Fetch live positions from Freqtrade or unified direct brokers
+            freqtrade_positions = _fetch_exchange_positions(session)
 
             # Step 3: Execute reconciliation (compare positions, compute drift)
             drift_summary = service.execute(event_id, freqtrade_positions)

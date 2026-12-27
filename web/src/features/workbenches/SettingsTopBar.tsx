@@ -1,8 +1,8 @@
-import { Activity, Menu, Plug, SlidersHorizontal } from "lucide-react";
+import { Activity, Bot, Menu, Plug, SlidersHorizontal } from "lucide-react";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
 import { cn } from "@/lib/utils";
 
-export type SettingsTabId = "connections" | "workstation" | "services";
+export type SettingsTabId = "connections" | "ai-engine" | "workstation" | "services";
 
 export interface SettingsTopBarProps {
   activeTab: SettingsTabId;
@@ -15,7 +15,8 @@ export interface SettingsTopBarProps {
 
 const NAV_ITEMS = [
   { id: "connections" as const, label: "交易所 / 券商 / 模型与情报源", icon: Plug },
-  { id: "workstation" as const, label: "工作站偏好 & 告警规则", icon: SlidersHorizontal },
+  { id: "ai-engine" as const, label: "AI 引擎与知识库", icon: Bot },
+  { id: "workstation" as const, label: "工作站偏好 & 告警", icon: SlidersHorizontal },
   { id: "services" as const, label: "服务健康状态", icon: Activity },
 ];
 

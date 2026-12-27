@@ -1,14 +1,51 @@
 import SwiftUI
 
+private struct IOSDeploymentsResponse: Decodable {
+    let deployments: [IOSDeploymentItem]
+}
+
+private struct IOSDeploymentItem: Decodable, Identifiable {
+    let id: Int
+    let name: String
+    let symbols: [String]
+    let timeframe: String
+    let brokerProvider: String
+    let status: String
+    let totalOrders: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, symbols, timeframe, status
+        case brokerProvider = "broker_provider"
+        case totalOrders = "total_orders"
+    }
+}
+
+private struct IOSBrokerOrderResp: Decodable {
+    let orderId: String?
+    let status: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case orderId = "order_id"
+    }
+}
+
 struct IOSExecutionView: View {
     let client: LiveNetworkClient
 
     @State private var data: OrdersPositionsBFFResponse?
+    @State private var deployments: [IOSDeploymentItem] = []
     @State private var isLoading = false
     @State private var error: String?
     @State private var pending: PendingAction?
     @State private var batch: BatchKind?
     @State private var busy = false
+    @State private var showQuickOrder = false
+    @State private var orderSymbol = "BTC/USDT"
+    @State private var orderSide = "buy"
+    @State private var orderQty = "0.01"
+    @State private var orderProvider = "paper"
+    @State private var orderMsg: String?
 
     enum BatchKind: String, Identifiable {
         case cancelAll, closeAll
@@ -66,6 +103,9 @@ struct IOSExecutionView: View {
                             }
 
                             batchControlCard(data)
+                            if !deployments.isEmpty {
+                                deploymentsCard
+                            }
                             ordersCard(data)
                             positionsCard(data)
                         } else if !isLoading {
@@ -146,7 +186,118 @@ struct IOSExecutionView: View {
                     color: data.positions.isEmpty ? IOSTheme.textSecondary : IOSTheme.bull
                 )
             }
+            Button {
+                showQuickOrder.toggle()
+            } label: {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(IOSTheme.accent)
+            }
         }
+        .sheet(isPresented: $showQuickOrder) {
+            quickOrderSheet
+        }
+    }
+
+    private var deploymentsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            IOSSectionLabel(text: "统一自动托管策略 (\(deployments.count))")
+            ForEach(deployments) { dep in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(dep.name)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(IOSTheme.text)
+                        Text("\(dep.brokerProvider.uppercased()) · \(dep.symbols.joined(separator: ", ")) · \(dep.timeframe)")
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(IOSTheme.textSecondary)
+                    }
+                    Spacer()
+                    ObsidianPill(
+                        text: dep.status.uppercased(),
+                        color: dep.status == "active" ? IOSTheme.bull : IOSTheme.warning
+                    )
+                }
+                .padding(10)
+                .background(IOSTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .iosCard()
+    }
+
+    private var quickOrderSheet: some View {
+        NavigationStack {
+            Form {
+                Section("快捷委托 (统一 OMS)") {
+                    TextField("标的 (如 BTC/USDT, NVDA)", text: $orderSymbol)
+                        .textInputAutocapitalization(.characters)
+                    Picker("方向", selection: $orderSide) {
+                        Text("买入 / 做多").tag("buy")
+                        Text("卖出 / 做空").tag("sell")
+                    }
+                    .pickerStyle(.segmented)
+                    TextField("数量", text: $orderQty)
+                        .keyboardType(.decimalPad)
+                    Picker("执行通道", selection: $orderProvider) {
+                        Text("Paper 统一模拟").tag("paper")
+                        Text("OKX V5").tag("okx")
+                        Text("Alpaca 美股").tag("alpaca")
+                        Text("富途港美股").tag("futu")
+                    }
+                }
+                if let orderMsg {
+                    Section {
+                        Text(orderMsg).font(IOSTheme.mono).foregroundStyle(IOSTheme.accent)
+                    }
+                }
+            }
+            .navigationTitle("快捷风控下单")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showQuickOrder = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("提交") {
+                        Task { await submitQuickOrder() }
+                    }
+                    .disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func submitQuickOrder() async {
+        guard let qty = Double(orderQty), qty > 0 else {
+            orderMsg = "请输入有效数量"
+            return
+        }
+        busy = true
+        orderMsg = nil
+        do {
+            struct QuickOrderBody: Encodable {
+                let symbol: String
+                let side: String
+                let qty: Double
+                let order_type: String
+                let provider_name: String
+            }
+            let resp: IOSBrokerOrderResp = try await client.post(
+                "/api/v2/brokers/orders",
+                body: QuickOrderBody(
+                    symbol: orderSymbol.trimmingCharacters(in: .whitespaces).uppercased(),
+                    side: orderSide,
+                    qty: qty,
+                    order_type: "market",
+                    provider_name: orderProvider
+                )
+            )
+            orderMsg = "已提交 #\(resp.orderId ?? "ok") (\(resp.status ?? "ok"))"
+            await load()
+        } catch {
+            orderMsg = "下单失败：\(error.localizedDescription)"
+        }
+        busy = false
     }
 
     private func batchControlCard(_ data: OrdersPositionsBFFResponse) -> some View {
@@ -274,6 +425,9 @@ struct IOSExecutionView: View {
         error = nil
         do {
             data = try await api.getOrdersPositions()
+            if let depResp: IOSDeploymentsResponse = try? await client.get("/api/v2/execution/deployments") {
+                deployments = depResp.deployments
+            }
         } catch {
             self.error = error.localizedDescription
         }

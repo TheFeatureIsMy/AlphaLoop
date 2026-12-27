@@ -28,6 +28,7 @@ import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { FadeIn } from "@/components/effects/FadeIn";
+import { V3ExecutionToolsPanel } from "./V3ExecutionToolsPanel";
 import {
   useBrokerOverview,
   useBrokerStatus,
@@ -322,6 +323,11 @@ export default function ExecutionCenterPage({
           </div>
         </FadeIn>
       )}
+
+      {/* AlphaLoop V3 Unified R-Multiple Position Sizer & Managed Multi-Asset Strategy Deployments */}
+      <FadeIn index={1}>
+        <V3ExecutionToolsPanel />
+      </FadeIn>
 
       {/* Main Asymmetric 2-Column Execution Desk */}
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.6fr)_380px]">

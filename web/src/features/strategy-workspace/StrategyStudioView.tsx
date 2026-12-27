@@ -51,6 +51,7 @@ import {
   type WorkspaceBindingItem,
 } from "./StrategyBindingsPanel";
 import { DeepTearsheetPanel, StrategyEvolutionPanel } from "./StudioDeepDiagnostics";
+import { V3RobustnessAndDeployPanel } from "./V3RobustnessAndDeployPanel";
 import { TradeReplayDrawer, type BacktestTradeRecord } from "./TradeReplayDrawer";
 import {
   RANK_LABEL,
@@ -966,9 +967,18 @@ export function StrategyStudioView({
               />
             )}
 
-            {/* Tab 2: Institutional Deep Tearsheet + Monthly Return Heatmap */}
+            {/* Tab 2: Institutional Deep Tearsheet + Monthly Return Heatmap + V3 Robustness & Deploy */}
             {intelTab === "tearsheet" && (
               <div className="space-y-5">
+                <V3RobustnessAndDeployPanel
+                  strategyId={strategyId}
+                  strategyVersionId={latestVersionId}
+                  strategyName={strategyName ?? "未命名策略"}
+                  dsl={dsl}
+                  symbols={symbols}
+                  timeframe={String(dsl?.timeframe ?? "1d")}
+                  initialCapital={capital}
+                />
                 <DeepTearsheetPanel resultObj={resObj} curve={fullCurve} selectedRunId={selectedRunId} />
                 <StudioMonthlyHeatmap curve={fullCurve} />
               </div>

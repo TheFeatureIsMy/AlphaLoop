@@ -34,6 +34,8 @@ class BackgroundLoops:
         self._market_scanner = None
         self._paper_mtm = None
         self._daily_order_digest = None
+        self._dsl_runner = None
+        self._price_alerts = None
         self._ticker_task: asyncio.Task | None = None
         self._leader_task: asyncio.Task | None = None
         self._is_leader = False
@@ -74,7 +76,9 @@ class BackgroundLoops:
             pass
 
     async def _start_singleton_loops(self) -> None:
+        from app.services.alert_engine_service import PriceAlertEvaluatorScheduler
         from app.services.audit_cleanup import AuditCleanupScheduler
+        from app.services.live_dsl_runner import LiveDSLRunnerScheduler
         from app.services.providers.scheduler import ProviderHealthScheduler
         from app.services.quota_warnings import QuotaWarningScheduler
         from app.services.session_cleanup import SessionCleanupScheduler
@@ -88,32 +92,47 @@ class BackgroundLoops:
             ScheduledAgentRunner,
         )
 
-        self._sched = ProviderHealthScheduler()
-        await self._sched.start()
-        self._runtime_health = TenantRuntimeHealthScheduler()
-        await self._runtime_health.start()
-        self._session_cleanup = SessionCleanupScheduler()
-        await self._session_cleanup.start()
-        self._audit_cleanup = AuditCleanupScheduler()
-        await self._audit_cleanup.start()
-        self._quota_warnings = QuotaWarningScheduler()
-        await self._quota_warnings.start()
-        self._subscription_expiry = SubscriptionExpiryScheduler()
-        await self._subscription_expiry.start()
-        self._manip_watcher = ManipulationWatcherScheduler()
-        await self._manip_watcher.start()
-        self._agent_scheduler = ScheduledAgentRunner()
-        await self._agent_scheduler.start()
-        self._market_scanner = MarketScannerScheduler()
-        await self._market_scanner.start()
-        self._paper_mtm = PaperSignalMarkToMarketScheduler()
-        await self._paper_mtm.start()
-        self._daily_order_digest = DailyOrderDigestScheduler()
-        await self._daily_order_digest.start()
-        self._trade_sync = TradeSyncLoop()
-        await self._trade_sync.start()
-        self._ticker_task = asyncio.create_task(run_binance_ticker_stream())
-        logger.info("Singleton background loops started on leader %s", self._instance_id)
+        role = (getattr(settings, "worker_role", "all") or "all").strip().lower()
+        run_exec = role in ("all", "exec")
+        run_data = role in ("all", "data")
+        run_compute = role in ("all", "compute")
+
+        if run_data:
+            self._sched = ProviderHealthScheduler()
+            await self._sched.start()
+            self._runtime_health = TenantRuntimeHealthScheduler()
+            await self._runtime_health.start()
+            self._manip_watcher = ManipulationWatcherScheduler()
+            await self._manip_watcher.start()
+            self._market_scanner = MarketScannerScheduler()
+            await self._market_scanner.start()
+            self._ticker_task = asyncio.create_task(run_binance_ticker_stream())
+
+        if run_compute:
+            self._session_cleanup = SessionCleanupScheduler()
+            await self._session_cleanup.start()
+            self._audit_cleanup = AuditCleanupScheduler()
+            await self._audit_cleanup.start()
+            self._quota_warnings = QuotaWarningScheduler()
+            await self._quota_warnings.start()
+            self._subscription_expiry = SubscriptionExpiryScheduler()
+            await self._subscription_expiry.start()
+            self._agent_scheduler = ScheduledAgentRunner()
+            await self._agent_scheduler.start()
+            self._daily_order_digest = DailyOrderDigestScheduler()
+            await self._daily_order_digest.start()
+
+        if run_exec:
+            self._paper_mtm = PaperSignalMarkToMarketScheduler()
+            await self._paper_mtm.start()
+            self._dsl_runner = LiveDSLRunnerScheduler(interval_s=60.0)
+            await self._dsl_runner.start()
+            self._price_alerts = PriceAlertEvaluatorScheduler(interval_s=30.0)
+            await self._price_alerts.start()
+            self._trade_sync = TradeSyncLoop()
+            await self._trade_sync.start()
+
+        logger.info("Singleton background loops started on leader %s (role=%s)", self._instance_id, role)
 
     async def _stop_singleton_loops(self) -> None:
         if self._trade_sync is not None:
@@ -129,7 +148,8 @@ class BackgroundLoops:
         for attr in (
             "_sched", "_runtime_health", "_session_cleanup",
             "_audit_cleanup", "_quota_warnings", "_subscription_expiry",
-            "_manip_watcher", "_agent_scheduler", "_market_scanner", "_paper_mtm", "_daily_order_digest",
+            "_manip_watcher", "_agent_scheduler", "_market_scanner",
+            "_paper_mtm", "_daily_order_digest", "_dsl_runner", "_price_alerts",
         ):
             scheduler = getattr(self, attr)
             if scheduler is not None:

@@ -22,6 +22,7 @@ import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import WarmTooltip from "@/components/WarmTooltip";
 import { useShadowWindows, useStructureMatrix } from "@/lib/hooks";
+import { useActiveContext } from "@/lib/activeContext";
 import { formatPrice, formatStatusCn } from "@/lib/format";
 import { useTheme } from "@/theme/ThemeProvider";
 import type { MarketStructureResponse, MatrixCell, PaperSignalPosition } from "@/lib/types";
@@ -176,6 +177,11 @@ export function SymbolChartDrawer({
     lastBar && firstBar && firstBar.open > 0
       ? ((lastBar.close - firstBar.open) / firstBar.open) * 100
       : row?.change_24h_pct ?? null;
+
+  const { setActiveSymbol } = useActiveContext();
+  useEffect(() => {
+    if (open && symbol) setActiveSymbol(symbol);
+  }, [open, symbol, setActiveSymbol]);
 
   const { isCnPolarity } = useTheme();
   const activeZones = (structure?.zones ?? []).filter((z) => z.status === "active");
@@ -371,6 +377,13 @@ export function SymbolChartDrawer({
             <VoltButton size="sm" variant="ghost" onClick={() => onJumpAI(symbol)}>
               <Brain className="size-3.5 text-accent-text" /> AI 研判
             </VoltButton>
+            <Link
+              to={`/trade?tab=execution&symbol=${encodeURIComponent(symbol)}`}
+              onClick={onClose}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-accent/40 bg-accent-soft px-2.5 text-[11.5px] font-semibold text-accent-text transition hover:bg-accent/20"
+            >
+              风控下单 →
+            </Link>
           </div>
         </div>
       }

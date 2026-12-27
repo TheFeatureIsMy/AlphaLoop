@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SwiftUI
 
 struct IOSRiskView: View {
@@ -56,12 +57,12 @@ struct IOSRiskView: View {
             .toolbar(.hidden, for: .navigationBar)
             .task { await load() }
             .confirmationDialog("确认禁止新开仓？", isPresented: $confirmBlock, titleVisibility: .visible) {
-                Button("确认禁止", role: .destructive) {
-                    Task { await block() }
+                Button("Face ID / 确认禁止", role: .destructive) {
+                    Task { await runWithBiometric(reason: "验证身份以启用风控锁仓") { await block() } }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("该操作会立即生效并持久化。")
+                Text("该操作会立即生效并持久化，拦截所有直连券商与策略开仓。")
             }
             .overlay {
                 if busy { ProgressView().padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12)) }
@@ -193,9 +194,9 @@ struct IOSRiskView: View {
         VStack(alignment: .leading, spacing: 8) {
             if isBlocked {
                 Button {
-                    Task { await unblock() }
+                    Task { await runWithBiometric(reason: "验证身份以解除风控锁定") { await unblock() } }
                 } label: {
-                    Text("解除禁止新开仓")
+                    Label("Face ID 解除禁止新开仓", systemImage: "faceid")
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -208,7 +209,7 @@ struct IOSRiskView: View {
                 Button(role: .destructive) {
                     confirmBlock = true
                 } label: {
-                    Text("禁止新开仓")
+                    Label("紧急禁止新开仓 (Kill Switch)", systemImage: "hand.raised.fill")
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -240,11 +241,34 @@ struct IOSRiskView: View {
         isLoading = false
     }
 
+    private func runWithBiometric(reason: String, action: @escaping () async -> Void) async {
+        let context = LAContext()
+        var authError: NSError?
+        // On Simulator or devices without enrolled Face ID / Touch ID, allow direct execution
+        // after the confirmation dialog so CI and dev builds remain usable.
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            await action()
+            return
+        }
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            if ok {
+                await action()
+            }
+        } catch {
+            self.error = "身份验证未通过：\(error.localizedDescription)"
+        }
+    }
+
     private func block() async {
         busy = true
         error = nil
         do {
-            _ = try await api.blockNewEntries(reason: "ios_manual")
+            _ = try await api.blockNewEntries(reason: "ios_biometric_manual")
+            let _: [String: String]? = try? await client.post(
+                "/api/v2/emergency/stop",
+                body: ["reason": "ios_biometric_manual"]
+            )
             await load()
         } catch {
             self.error = error.localizedDescription
@@ -257,6 +281,10 @@ struct IOSRiskView: View {
         error = nil
         do {
             _ = try await api.unblock()
+            let _: [String: String]? = try? await client.post(
+                "/api/v2/emergency/resume",
+                body: ["reason": "ios_biometric_resume"]
+            )
             await load()
         } catch {
             self.error = error.localizedDescription

@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
+import { ActiveContextBar } from "@/components/shell/ActiveContextBar";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
@@ -11,6 +12,7 @@ import { LiveIgnitionDrawer } from "@/components/shell/LiveIgnitionDrawer";
 import { PageHeader } from "@/components/shell/PageHeader";
 import { VoltTickerTape } from "@/components/shell/VoltTickerTape";
 import { InviteAcceptPage, LoginPage } from "@/features/auth";
+import { ActiveContextProvider } from "@/lib/activeContext";
 import { getAuthToken } from "@/lib/api";
 import { MarketScopeProvider } from "@/lib/market";
 import { ALL_ROUTES } from "@/lib/nav";
@@ -35,6 +37,9 @@ const TradeRiskPage = lazy(() =>
 );
 const ResearchStatsPage = lazy(() =>
   import("@/features/workbenches").then((m) => ({ default: m.ResearchStatsPage }))
+);
+const JournalWorkbenchPage = lazy(() =>
+  import("@/features/workbenches").then((m) => ({ default: m.JournalWorkbenchPage }))
 );
 const SettingsHubPage = lazy(() =>
   import("@/features/workbenches").then((m) => ({ default: m.SettingsHubPage }))
@@ -73,10 +78,11 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
   ["/risk", "/trade?tab=risk"],
   ["/stop-protection", "/trade?tab=risk&sub=stops"],
   ["/circuit-breakers", "/trade?tab=risk&sub=breakers"],
-  ["/signals", "/research?tab=signals"],
+  ["/signals", "/journal?tab=signals"],
   ["/ai-research", "/research?tab=ai"],
-  ["/agent-platform", "/research?tab=ai"],
+  ["/agent-platform", "/settings?tab=ai-engine&sub=agents"],
   ["/sentiment", "/research?tab=sentiment"],
+  ["/alerts", "/journal?tab=alerts"],
 ];
 
 const EXTRA_ROUTES: Record<string, ComponentType> = {
@@ -84,6 +90,7 @@ const EXTRA_ROUTES: Record<string, ComponentType> = {
   quantFactory: QuantFactoryPage,
   tradeRisk: TradeRiskPage,
   researchStats: ResearchStatsPage,
+  journal: JournalWorkbenchPage,
   settingsHub: SettingsHubPage,
 };
 
@@ -123,6 +130,7 @@ function ShellFrame({
     pathname.startsWith("/radar") ||
     pathname.startsWith("/research") ||
     pathname.startsWith("/trade") ||
+    pathname.startsWith("/journal") ||
     pathname.startsWith("/settings");
 
   const shellBody = (
@@ -144,6 +152,7 @@ function ShellFrame({
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <VoltTickerTape />
+          <ActiveContextBar />
           <ReleaseUpdateBanner />
           {!hasDedicatedTopBar && (
             <GlobalStatusBar
@@ -246,18 +255,20 @@ function Shell() {
 
   return (
     <ToastProvider>
-      <MarketScopeProvider>
-        <ThesisProvider>
-          <ZenProvider>
-            <ShellFrame
-              paletteOpen={paletteOpen}
-              setPaletteOpen={setPaletteOpen}
-              ignitionOpen={ignitionOpen}
-              setIgnitionOpen={setIgnitionOpen}
-            />
-          </ZenProvider>
-        </ThesisProvider>
-      </MarketScopeProvider>
+      <ActiveContextProvider>
+        <MarketScopeProvider>
+          <ThesisProvider>
+            <ZenProvider>
+              <ShellFrame
+                paletteOpen={paletteOpen}
+                setPaletteOpen={setPaletteOpen}
+                ignitionOpen={ignitionOpen}
+                setIgnitionOpen={setIgnitionOpen}
+              />
+            </ZenProvider>
+          </ThesisProvider>
+        </MarketScopeProvider>
+      </ActiveContextProvider>
     </ToastProvider>
   );
 }

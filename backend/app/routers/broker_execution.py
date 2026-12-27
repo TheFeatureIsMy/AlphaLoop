@@ -34,6 +34,8 @@ class BrokerOrderRequest(BaseModel):
     limit_price: float | None = Field(default=None, gt=0)
     time_in_force: Literal["day", "gtc", "ioc", "fok", "post_only"] = "day"
     provider_name: str | None = Field(default=None, max_length=32)
+    stop_loss: float | None = Field(default=None, gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
     td_mode: Literal["cash", "cross", "isolated"] | None = None
     pos_side: Literal["long", "short", "net"] | None = None
     tgt_ccy: Literal["base_ccy", "quote_ccy"] | None = None
@@ -138,6 +140,26 @@ async def submit_broker_order(
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
+    if (body.provider_name or "").strip().lower() == "paper":
+        from app.services.providers.categories.cex.paper import PaperBrokerService
+
+        try:
+            res = await PaperBrokerService().place_paper_order(
+                db,
+                tenant_id=tenant_id,
+                symbol=body.symbol,
+                side=body.side,
+                qty=body.qty,
+                limit_price=body.limit_price,
+                stop_loss=body.stop_loss,
+                take_profit=body.take_profit,
+                reduce_only=body.reduce_only,
+            )
+            db.commit()
+            return res
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
     svc = BrokerExecutionService()
     try:
         return await svc.place_order(

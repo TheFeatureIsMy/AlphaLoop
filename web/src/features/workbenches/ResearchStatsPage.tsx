@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Award } from "lucide-react";
 import CountUp from "@/components/CountUp";
@@ -82,9 +82,18 @@ export default function ResearchStatsPage() {
   const navigate = useNavigate();
   const { notify } = useToast();
   const { zenMode } = useZenMode();
-  const [tab, setTab] = useUrlTab<ResearchTabId>("signals", TABS);
+  const [tab, setTab] = useUrlTab<ResearchTabId>("ai", TABS);
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
   const { market } = useMarketScope();
+
+  // Seamless redirect for legacy AI Engine / RAG bookmarks moved into Settings -> AI Engine
+  useEffect(() => {
+    if (tab === "agents") {
+      navigate("/settings?tab=ai-engine&sub=agents", { replace: true });
+    } else if (tab === "rag") {
+      navigate("/settings?tab=ai-engine&sub=rag", { replace: true });
+    }
+  }, [tab, navigate]);
   const { data: stats } = useSignalSourceStats();
   const { data: paperResp } = usePaperSignalPositions(undefined, false);
   const { data: providers } = useAdminProviders();

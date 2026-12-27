@@ -35,6 +35,32 @@ struct IOSDashboardView: View {
             VStack(alignment: .leading, spacing: 14) {
                 pageHeader
                 statusStrip
+                NavigationLink {
+                    IOSResearchAndSignalsView(client: client)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(IOSTheme.accent)
+                            .frame(width: 34, height: 34)
+                            .background(IOSTheme.accent.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("AI 研报 · 信号审批 · 实时告警")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(IOSTheme.text)
+                            Text("查看 V5 多智体结论、一键模拟跟踪与推送挂单")
+                                .font(IOSTheme.monoLabel)
+                                .foregroundStyle(IOSTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(IOSTheme.textMuted)
+                    }
+                    .iosCard(accentBorder: IOSTheme.accent.opacity(0.35))
+                }
+                .buttonStyle(.plain)
                 heroCard
                 accountCard
                 runtimeCard

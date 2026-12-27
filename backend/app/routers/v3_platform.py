@@ -1,0 +1,523 @@
+"""AlphaLoop V3 Unified Platform API Router.
+
+Provides:
+- Managed Multi-Asset DSL Strategy Deployments (/api/v2/execution/deployments)
+- Institutional R-Multiple Position Sizer (/api/v2/brokers/position-size)
+- Portfolio Equity Curve, Correlation Matrix & Trading Journal (/api/v2/journal/*)
+- Custom Price/Indicator/Drawdown Alert Rules (/api/v2/alerts-v2/*)
+- Backtest IS/OOS Robustness & 2D Parameter Grid + Python Export (/api/v2/backtest/robustness, /export-python)
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models.v3_execution import PriceAlertRule, StrategyDeployment, TradeJournalEntry
+from app.security.deps import get_current_tenant_id, parse_tenant_int
+from app.services.alert_engine_service import AlertEngineService
+from app.services.backtest_robustness_service import export_dsl_to_python, run_robustness_suite
+from app.services.live_dsl_runner import LiveDSLStrategyRunner
+from app.services.order_ticket_notifier import normalize_market_id
+from app.services.portfolio_journal_service import PortfolioJournalService
+from app.services.position_sizer import compute_position_size
+from app.services.providers.categories.cex.paper import PaperBrokerService
+
+router = APIRouter(tags=["alphaloop-v3"])
+
+
+# ── Schemas ──────────────────────────────────────────────────────────
+
+class DeploymentCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    strategy_id: str | None = None
+    strategy_version_id: str | None = None
+    dsl: dict[str, Any] = Field(default_factory=dict)
+    symbols: list[str] = Field(default_factory=lambda: ["BTC/USDT"])
+    timeframe: str = Field(default="1h", max_length=16)
+    broker_provider: Literal["paper", "okx", "alpaca", "futu", "longport", "qmt_bridge"] = "paper"
+    execution_mode: Literal["paper", "broker_demo", "live"] = "paper"
+    capital_budget: float = Field(default=10000.0, gt=0)
+    risk_per_trade_pct: float = Field(default=1.0, gt=0, le=15.0)
+    max_open_positions: int = Field(default=3, ge=1, le=20)
+    stop_loss_pct: float = Field(default=3.0, gt=0.1, le=50.0)
+    take_profit_pct: float = Field(default=6.0, gt=0.2, le=200.0)
+
+
+class PositionSizeRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=32)
+    side: Literal["buy", "sell", "long", "short"] = "buy"
+    entry_price: float = Field(gt=0)
+    stop_loss: float = Field(gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
+    account_equity: float = Field(gt=0)
+    risk_pct: float = Field(default=1.0, gt=0, le=25.0)
+    leverage: float = Field(default=1.0, ge=1.0, le=50.0)
+    max_position_pct: float = Field(default=35.0, ge=1.0, le=100.0)
+    hk_lot_size: int = Field(default=100, ge=1, le=100000)
+
+
+class JournalEntryUpsertRequest(BaseModel):
+    trade_ref: str = Field(min_length=1, max_length=96)
+    account_mode: Literal["paper", "broker_demo", "live"] = "paper"
+    symbol: str = Field(min_length=1, max_length=32)
+    side: str = "long"
+    entry_price: float = 0.0
+    exit_price: float | None = None
+    pnl_usd: float = 0.0
+    pnl_pct: float = 0.0
+    r_multiple: float | None = None
+    mfe_pct: float | None = None
+    mae_pct: float | None = None
+    setup_tag: str | None = Field(default=None, max_length=64)
+    mistake_tags: list[str] = Field(default_factory=list)
+    notes: str = ""
+    linked_research_run_id: int | None = None
+
+
+class PriceAlertCreateRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=32)
+    condition_type: Literal[
+        "price_above",
+        "price_below",
+        "change_pct_above",
+        "change_pct_below",
+        "rsi_below",
+        "rsi_above",
+        "drawdown_above",
+    ]
+    threshold: float
+    channels: list[str] = Field(default_factory=lambda: ["inbox"])
+    note: str = Field(default="", max_length=256)
+    cooldown_minutes: int = Field(default=30, ge=1, le=1440)
+
+
+class PriceAlertUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    threshold: float | None = None
+    channels: list[str] | None = None
+    note: str | None = None
+    cooldown_minutes: int | None = None
+
+
+class RobustnessRequest(BaseModel):
+    dsl: dict[str, Any]
+    symbols: list[str] | None = None
+    timeframe: str | None = None
+    initial_capital: float = Field(default=10000.0, gt=0)
+    max_open_trades: int = Field(default=4, ge=1, le=20)
+    fee: float = Field(default=0.001, ge=0, le=0.05)
+    slippage_bps: float = Field(default=5.0, ge=0, le=100.0)
+    is_ratio: float = Field(default=0.7, ge=0.5, le=0.85)
+    stoploss_grid: list[float] | None = None
+    take_profit_grid: list[float] | None = None
+    allow_offline_benchmark: bool = False
+
+
+class ExportPythonRequest(BaseModel):
+    name: str = "AlphaLoopStrategy"
+    dsl: dict[str, Any]
+
+
+def _serialize_deployment(d: StrategyDeployment) -> dict[str, Any]:
+    return {
+        "id": d.id,
+        "name": d.name,
+        "strategy_id": d.strategy_id,
+        "strategy_version_id": d.strategy_version_id,
+        "symbols": d.symbols or [],
+        "timeframe": d.timeframe,
+        "broker_provider": d.broker_provider,
+        "execution_mode": d.execution_mode,
+        "status": d.status,
+        "capital_budget": d.capital_budget,
+        "risk_per_trade_pct": d.risk_per_trade_pct,
+        "max_open_positions": d.max_open_positions,
+        "stop_loss_pct": d.stop_loss_pct,
+        "take_profit_pct": d.take_profit_pct,
+        "last_evaluated_at": d.last_evaluated_at.isoformat() if d.last_evaluated_at else None,
+        "last_signal": d.last_signal,
+        "last_error": d.last_error,
+        "total_orders": d.total_orders,
+        "realized_pnl": d.realized_pnl,
+        "created_at": d.created_at.isoformat() if d.created_at else None,
+    }
+
+
+def _serialize_alert(r: PriceAlertRule) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "symbol": r.symbol,
+        "market": r.market,
+        "condition_type": r.condition_type,
+        "threshold": r.threshold,
+        "channels": r.channels or ["inbox"],
+        "note": r.note or "",
+        "enabled": bool(r.enabled),
+        "cooldown_minutes": r.cooldown_minutes,
+        "last_triggered_at": r.last_triggered_at.isoformat() if r.last_triggered_at else None,
+        "last_observed_value": r.last_observed_value,
+        "trigger_count": int(r.trigger_count or 0),
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+
+
+# ── 1. Managed Multi-Asset Strategy Deployments ──────────────────────
+
+@router.get("/api/v2/execution/deployments")
+def list_deployments(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    q = db.query(StrategyDeployment)
+    if tid is not None:
+        q = q.filter((StrategyDeployment.tenant_id == tid) | (StrategyDeployment.tenant_id.is_(None)))
+    rows = q.order_by(StrategyDeployment.created_at.desc()).limit(100).all()
+    return {"deployments": [_serialize_deployment(r) for r in rows], "total": len(rows)}
+
+
+@router.post("/api/v2/execution/deployments", status_code=201)
+def create_deployment(
+    body: DeploymentCreateRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    dsl_data = dict(body.dsl or {})
+    # Auto-hydrate DSL from StrategyVersion if strategy_version_id is provided and dsl empty
+    if not dsl_data and body.strategy_version_id:
+        try:
+            import uuid
+            from app.domain.strategy import StrategyVersion
+
+            ver = db.get(StrategyVersion, uuid.UUID(body.strategy_version_id))
+            if ver is not None and isinstance(ver.rule_dsl, dict):
+                dsl_data = dict(ver.rule_dsl)
+        except Exception:
+            pass
+
+    syms = [s.strip().upper() for s in (body.symbols or dsl_data.get("symbols") or ["BTC/USDT"]) if str(s).strip()]
+    dep = StrategyDeployment(
+        tenant_id=tid,
+        name=body.name.strip(),
+        strategy_id=body.strategy_id,
+        strategy_version_id=body.strategy_version_id,
+        dsl_snapshot=dsl_data,
+        symbols=syms,
+        timeframe=body.timeframe or str(dsl_data.get("timeframe") or "1h"),
+        broker_provider=body.broker_provider,
+        execution_mode=body.execution_mode,
+        status="active",
+        capital_budget=body.capital_budget,
+        risk_per_trade_pct=body.risk_per_trade_pct,
+        max_open_positions=body.max_open_positions,
+        stop_loss_pct=body.stop_loss_pct,
+        take_profit_pct=body.take_profit_pct,
+    )
+    db.add(dep)
+    db.commit()
+    db.refresh(dep)
+    return _serialize_deployment(dep)
+
+
+@router.post("/api/v2/execution/deployments/{deployment_id}/{action}")
+async def control_deployment(
+    deployment_id: int,
+    action: Literal["pause", "resume", "stop", "run-now"],
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    dep = db.get(StrategyDeployment, deployment_id)
+    if dep is None or (tid is not None and dep.tenant_id not in (None, tid)):
+        raise HTTPException(status_code=404, detail="Deployment not found")
+
+    if action == "pause":
+        dep.status = "paused"
+        db.commit()
+        return {"deployment": _serialize_deployment(dep), "action": "paused"}
+    if action == "resume":
+        dep.status = "active"
+        dep.last_error = None
+        db.commit()
+        return {"deployment": _serialize_deployment(dep), "action": "resumed"}
+    if action == "stop":
+        dep.status = "stopped"
+        db.commit()
+        return {"deployment": _serialize_deployment(dep), "action": "stopped"}
+
+    # run-now: immediate evaluation cycle
+    res = await LiveDSLStrategyRunner().evaluate_deployment(db, dep, dry_evaluate=False)
+    db.commit()
+    db.refresh(dep)
+    return {"deployment": _serialize_deployment(dep), "evaluation": res}
+
+
+@router.delete("/api/v2/execution/deployments/{deployment_id}")
+def delete_deployment(
+    deployment_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    dep = db.get(StrategyDeployment, deployment_id)
+    if dep is None or (tid is not None and dep.tenant_id not in (None, tid)):
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    db.delete(dep)
+    db.commit()
+    return {"deleted": deployment_id}
+
+
+# ── 2. Position Sizer & Unified Paper Account ────────────────────────
+
+@router.post("/api/v2/brokers/position-size")
+def calculate_position_size(body: PositionSizeRequest):
+    try:
+        res = compute_position_size(
+            symbol=body.symbol,
+            side=body.side,
+            entry_price=body.entry_price,
+            stop_loss=body.stop_loss,
+            take_profit=body.take_profit,
+            account_equity=body.account_equity,
+            risk_pct=body.risk_pct,
+            leverage=body.leverage,
+            max_position_pct=body.max_position_pct,
+            hk_lot_size=body.hk_lot_size,
+        )
+        return res.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/api/v2/brokers/paper/account")
+async def get_paper_broker_account(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    return await PaperBrokerService().get_account_summary(db, tenant_id=tid)
+
+
+# ── 3. Trading Journal, Unified Equity Curve & Correlation Matrix ────
+
+@router.get("/api/v2/journal/overview")
+async def get_journal_overview(
+    account_mode: Literal["all", "paper", "broker_demo", "live"] = Query(default="all"),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    data = await PortfolioJournalService().get_overview(db, tenant_id=tid, account_mode=account_mode)
+    db.commit()
+    return data
+
+
+@router.post("/api/v2/journal/snapshot")
+async def trigger_equity_snapshot(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    snap = await PortfolioJournalService().capture_daily_snapshot(db, tenant_id=tid)
+    db.commit()
+    return {
+        "date": snap.snapshot_date,
+        "total_equity_usd": snap.total_equity_usd,
+        "broker_equity_usd": snap.broker_equity_usd,
+        "paper_equity_usd": snap.paper_equity_usd,
+        "daily_pnl_usd": snap.daily_pnl_usd,
+        "drawdown_pct": snap.drawdown_pct,
+        "breakdown": snap.breakdown_json,
+    }
+
+
+@router.post("/api/v2/journal/entries")
+def upsert_journal_entry(
+    body: JournalEntryUpsertRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    q = db.query(TradeJournalEntry).filter(TradeJournalEntry.trade_ref == body.trade_ref)
+    if tid is not None:
+        q = q.filter((TradeJournalEntry.tenant_id == tid) | (TradeJournalEntry.tenant_id.is_(None)))
+    row = q.first()
+    if row is None:
+        row = TradeJournalEntry(
+            tenant_id=tid,
+            trade_ref=body.trade_ref,
+            account_mode=body.account_mode,
+            symbol=body.symbol.strip().upper(),
+            market=normalize_market_id(None, body.symbol),
+            side=body.side,
+            entry_price=body.entry_price,
+            exit_price=body.exit_price,
+            pnl_usd=body.pnl_usd,
+            pnl_pct=body.pnl_pct,
+            r_multiple=body.r_multiple,
+            mfe_pct=body.mfe_pct,
+            mae_pct=body.mae_pct,
+            setup_tag=body.setup_tag,
+            mistake_tags=body.mistake_tags,
+            notes=body.notes,
+            linked_research_run_id=body.linked_research_run_id,
+            closed_at=datetime.now(timezone.utc),
+        )
+        db.add(row)
+    else:
+        row.setup_tag = body.setup_tag
+        row.mistake_tags = body.mistake_tags
+        row.notes = body.notes
+        if body.mfe_pct is not None:
+            row.mfe_pct = body.mfe_pct
+        if body.mae_pct is not None:
+            row.mae_pct = body.mae_pct
+        if body.r_multiple is not None:
+            row.r_multiple = body.r_multiple
+    db.commit()
+    db.refresh(row)
+    return {
+        "id": row.id,
+        "trade_ref": row.trade_ref,
+        "setup_tag": row.setup_tag,
+        "mistake_tags": row.mistake_tags or [],
+        "notes": row.notes,
+        "mfe_pct": row.mfe_pct,
+        "mae_pct": row.mae_pct,
+    }
+
+
+# ── 4. Real-Time Price / Indicator / Drawdown Alerts ─────────────────
+
+@router.get("/api/v2/alerts-v2")
+def list_price_alerts(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    q = db.query(PriceAlertRule)
+    if tid is not None:
+        q = q.filter((PriceAlertRule.tenant_id == tid) | (PriceAlertRule.tenant_id.is_(None)))
+    rows = q.order_by(PriceAlertRule.created_at.desc()).limit(100).all()
+    return {"alerts": [_serialize_alert(r) for r in rows], "total": len(rows)}
+
+
+@router.post("/api/v2/alerts-v2", status_code=201)
+def create_price_alert(
+    body: PriceAlertCreateRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    clean_sym = body.symbol.strip().upper()
+    rule = PriceAlertRule(
+        tenant_id=tid,
+        symbol=clean_sym,
+        market=normalize_market_id(None, clean_sym),
+        condition_type=body.condition_type,
+        threshold=float(body.threshold),
+        channels=body.channels or ["inbox"],
+        note=body.note.strip(),
+        cooldown_minutes=body.cooldown_minutes,
+        enabled=True,
+    )
+    db.add(rule)
+    db.commit()
+    db.refresh(rule)
+    return _serialize_alert(rule)
+
+
+@router.patch("/api/v2/alerts-v2/{alert_id}")
+def update_price_alert(
+    alert_id: int,
+    body: PriceAlertUpdateRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    rule = db.get(PriceAlertRule, alert_id)
+    if rule is None or (tid is not None and rule.tenant_id not in (None, tid)):
+        raise HTTPException(status_code=404, detail="Alert rule not found")
+    if body.enabled is not None:
+        rule.enabled = body.enabled
+    if body.threshold is not None:
+        rule.threshold = float(body.threshold)
+    if body.channels is not None:
+        rule.channels = body.channels
+    if body.note is not None:
+        rule.note = body.note
+    if body.cooldown_minutes is not None:
+        rule.cooldown_minutes = body.cooldown_minutes
+    db.commit()
+    db.refresh(rule)
+    return _serialize_alert(rule)
+
+
+@router.post("/api/v2/alerts-v2/{alert_id}/evaluate")
+async def evaluate_price_alert_now(
+    alert_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    rule = db.get(PriceAlertRule, alert_id)
+    if rule is None or (tid is not None and rule.tenant_id not in (None, tid)):
+        raise HTTPException(status_code=404, detail="Alert rule not found")
+    res = await AlertEngineService().evaluate_rule(db, rule)
+    db.commit()
+    db.refresh(rule)
+    return {"alert": _serialize_alert(rule), "result": res}
+
+
+@router.delete("/api/v2/alerts-v2/{alert_id}")
+def delete_price_alert(
+    alert_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    rule = db.get(PriceAlertRule, alert_id)
+    if rule is None or (tid is not None and rule.tenant_id not in (None, tid)):
+        raise HTTPException(status_code=404, detail="Alert rule not found")
+    db.delete(rule)
+    db.commit()
+    return {"deleted": alert_id}
+
+
+# ── 5. Backtest Anti-Overfitting Robustness & Python Export ──────────
+
+@router.post("/api/v2/backtest/robustness")
+def run_backtest_robustness(
+    body: RobustnessRequest,
+    db: Session = Depends(get_db),
+):
+    result = run_robustness_suite(
+        db,
+        dsl=body.dsl,
+        symbols=body.symbols,
+        timeframe=body.timeframe,
+        initial_capital=body.initial_capital,
+        max_open_trades=body.max_open_trades,
+        fee=body.fee,
+        slippage_bps=body.slippage_bps,
+        is_ratio=body.is_ratio,
+        stoploss_grid=body.stoploss_grid,
+        take_profit_grid=body.take_profit_grid,
+        allow_offline_benchmark=body.allow_offline_benchmark,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=422, detail=result.get("error") or "Robustness suite failed")
+    return result
+
+
+@router.post("/api/v2/backtest/export-python")
+def export_strategy_python(body: ExportPythonRequest):
+    code = export_dsl_to_python(body.name, body.dsl)
+    safe_file = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in body.name.lower()).strip("_") or "strategy"
+    return {"filename": f"{safe_file}.py", "code": code}

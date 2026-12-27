@@ -88,6 +88,7 @@ async def lifespan(app: FastAPI):
     import app.domain.manipulation  # noqa: F401
     import app.domain.paper_signal  # noqa: F401
     import app.models.scanner  # noqa: F401
+    import app.models.v3_execution  # noqa: F401
     init_db()
     # Restore the manual "block new entries" lock; a restart must not re-enable
     # trading silently.
@@ -241,3 +242,7 @@ app.include_router(scanner_router_module.router)
 # Risk lookup (binding picker for ⌘4 panel) — list active risk policy versions + capital pools
 from app.routers.risk_lookup import router as risk_lookup_router
 app.include_router(risk_lookup_router)
+
+# AlphaLoop V3 unified platform (managed DSL deployments, R-sizer, journal, alerts-v2, robustness)
+from app.routers import v3_platform as v3_platform_router_module
+app.include_router(v3_platform_router_module.router)

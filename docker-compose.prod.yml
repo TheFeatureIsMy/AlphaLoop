@@ -35,6 +35,7 @@ services:
       TENANT_DATA_ROOT: /var/lib/alphaloop/tenants
       APP_ENV: production
       AUTH_REQUIRED: "true"
+      WORKER_ROLE: ${WORKER_ROLE:-all}
       BACKGROUND_LOOPS_ENABLED: "false"
     depends_on:
       postgres:
@@ -58,6 +59,7 @@ services:
       PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:?set PULSEDESK_ENCRYPTION_KEY}
       APP_ENV: production
       AUTH_REQUIRED: "true"
+      WORKER_ROLE: ${WORKER_ROLE:-all}
     volumes:
       - ./freqtrade/user_data:/freqtrade/user_data
       - tenantdata:/var/lib/alphaloop/tenants

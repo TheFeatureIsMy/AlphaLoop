@@ -46,6 +46,7 @@ async def _run() -> None:
     import app.domain.manipulation  # noqa: F401
     import app.domain.inference  # noqa: F401
     import app.domain.mcp  # noqa: F401
+    import app.models.v3_execution  # noqa: F401
 
     from app.database import init_db
 

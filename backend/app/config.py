@@ -71,6 +71,9 @@ class Settings(BaseSettings):
 
     auth_required: bool = True
     background_loops_enabled: bool = True
+    # SLA-isolated worker role: "all" (single worker), "exec" (orders/risk/alerts/dsl),
+    # "data" (ticker/scanner/radar/health), or "compute" (backtest/agents/maintenance).
+    worker_role: str = "all"
     tenant_audit_retention_days: int = 365
     tenant_audit_cleanup_interval_hours: int = 24
     tenant_audit_archive_dir: str = ""

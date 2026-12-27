@@ -53,7 +53,7 @@ export function ResearchTopBar({
         </button>
 
         <h1 className="shrink-0 whitespace-nowrap font-display text-[15.5px] font-extrabold tracking-tight text-text">
-          投研与战绩
+          深度投研
         </h1>
 
         <span className="hidden h-4 w-px shrink-0 bg-border xl:block" aria-hidden="true" />
@@ -99,24 +99,22 @@ export function ResearchTopBar({
         </div>
       </div>
 
-      {/* Center: Mathematically Pinned 4-Tab Pill Navigation (Zero Horizontal Shift Across Tabs) */}
+      {/* Center: Streamlined Pure Alpha Research Tabs (Agents/RAG moved to Settings -> AI Engine; Journal moved to /journal) */}
       <div className="flex min-w-0 items-center overflow-x-auto justify-self-center">
         <SpringPillTabs
           size="sm"
           value={activeTab}
           onChange={(id) => onChangeTab(id as ResearchTabId)}
           items={[
+            { id: "ai", label: "AI 多智体研报", icon: Brain },
+            { id: "factors", label: "Qlib 因子选股", icon: FlaskConical },
+            { id: "sentiment", label: "情绪与催化", icon: Flame },
             {
               id: "signals",
-              label: "信号与战绩",
+              label: "信号池",
               badge: totalPositions > 0 ? totalPositions : undefined,
               icon: Radio,
             },
-            { id: "ai", label: "AI 投研", icon: Brain },
-            { id: "factors", label: "因子实验室", icon: FlaskConical },
-            { id: "rag", label: "RAG 知识库", icon: BookOpen },
-            { id: "agents", label: "Agent 编排", icon: Bot },
-            { id: "sentiment", label: "市场情绪", icon: Flame },
           ]}
         />
       </div>
