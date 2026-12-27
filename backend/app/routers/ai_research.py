@@ -27,6 +27,9 @@ from app.schemas.research_v2 import (
     GenerateDraftRequest,
     ResearchReportResponse,
     ResearchRunCreateV2,
+    ResolveTargetRequest,
+    ResolveTargetResponse,
+    SetDefaultModelRequest,
     SignalCandidateResponse,
     StrategyDraftResponse,
 )
@@ -391,16 +394,123 @@ def publish_research_signal(run_id: int, db: Session = Depends(get_db)):
 # ══════════════════════════════════════════════════════════════════════
 
 
+@router.post("/v2/resolve-target", response_model=ResolveTargetResponse)
+async def resolve_research_target(request: ResolveTargetRequest):
+    """Resolve user prompt against live CEX/DEX/Equity registries before starting a run."""
+    from app.services.research.symbol_resolver import resolve_target_candidates
+
+    return await resolve_target_candidates(
+        request.prompt,
+        market_hint=request.market_hint,
+        research_mode=request.research_mode,
+    )
+
+
+@router.get("/v2/models")
+async def list_research_models(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Return configured LLM providers & discoverable models for the inline Research model switcher."""
+    from app.services.providers.base import ProviderCategory
+    from app.services.providers.config_service import ProviderConfigService
+    from app.services.providers.llm_discovery import fetch_llm_models
+
+    tid = _tenant_int(tenant_raw)
+    cfg_svc = ProviderConfigService()
+    rows = cfg_svc.list(db, category=ProviderCategory.LLM.value, tenant_id=tid)
+    providers_out: list[dict] = []
+    for row in rows:
+        cfg = dict(row.config or {})
+        creds = cfg_svc.decrypt_credentials(row) or {}
+        discovered: list[dict] = []
+        if row.enabled and (creds.get("api_key") or row.provider_name in ("ollama", "local_bridge")):
+            try:
+                disc = await fetch_llm_models(
+                    provider_name=row.provider_name,
+                    base_url=str(cfg.get("base_url") or ""),
+                    api_key=str(creds.get("api_key") or ""),
+                )
+                discovered = list(disc.get("models") or [])[:40]
+            except Exception:
+                discovered = []
+        providers_out.append({
+            "id": row.id,
+            "provider_name": row.provider_name,
+            "instance_name": row.instance_name,
+            "enabled": bool(row.enabled),
+            "status": row.status,
+            "last_error": row.last_error,
+            "current_model": str(cfg.get("model") or ""),
+            "base_url": str(cfg.get("base_url") or ""),
+            "models": discovered,
+        })
+    return {"providers": providers_out}
+
+
+@router.post("/v2/default-model")
+def set_research_default_model(
+    request: SetDefaultModelRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Update the active LLM provider's default model directly from the Research composer."""
+    from app.services.providers.base import ProviderCategory
+    from app.services.providers.config_service import ProviderConfigService
+
+    tid = _tenant_int(tenant_raw)
+    cfg_svc = ProviderConfigService()
+    rows = cfg_svc.list(db, category=ProviderCategory.LLM.value, tenant_id=tid)
+    target = None
+    if request.provider_id is not None:
+        target = next((r for r in rows if r.id == request.provider_id), None)
+    elif request.provider_name:
+        target = next((r for r in rows if r.provider_name == request.provider_name), None)
+    if target is None:
+        target = next((r for r in rows if r.enabled), rows[0] if rows else None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="未找到已配置的大模型连接")
+    new_cfg = dict(target.config or {})
+    new_cfg["model"] = request.model.strip()
+    target.config = new_cfg
+    db.commit()
+    return {"updated": True, "provider_id": target.id, "provider_name": target.provider_name, "model": new_cfg["model"]}
+
+
+@router.post("/v2/runs/{run_id}/cancel")
+def cancel_research_run_v2(run_id: int, db: Session = Depends(get_db)):
+    """Abort an in-flight research run immediately and unlock the composer."""
+    run = db.query(AIResearchRun).filter(AIResearchRun.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+    task = _background_research_tasks.pop(run_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+    if run.status in ("running", "pending"):
+        cfg = dict(run.runtime_config or {})
+        cfg["live_stage"] = {"stage": "cancelled", "detail": "研究已由用户手动终止"}
+        run.runtime_config = cfg
+        run.status = "cancelled"
+        run.error_message = "已由用户手动终止"
+        run.completed_at = _utcnow()
+        db.commit()
+    return {"cancelled": True, "run_id": run_id, "status": run.status}
+
+
 @router.post("/v2/runs", response_model=AIResearchRunResponse, status_code=status.HTTP_201_CREATED)
 async def create_research_run_v2(request: ResearchRunCreateV2, db: Session = Depends(get_db)):
     """Create a v2 research run with structured output, research mode, and prompt-aware symbol resolution."""
     from app.services.research.symbol_resolver import resolve_symbol_and_market
 
-    resolved_symbol, resolved_market = await resolve_symbol_and_market(
-        request.user_prompt,
-        explicit_symbol=request.symbol,
-        explicit_market=request.market,
-    )
+    if request.asset_subtype and request.symbol and request.symbol.upper() not in ("AUTO", ""):
+        resolved_symbol = request.symbol.strip().upper()
+        resolved_market = request.market or "crypto"
+    else:
+        resolved_symbol, resolved_market = await resolve_symbol_and_market(
+            request.user_prompt,
+            explicit_symbol=request.symbol,
+            explicit_market=request.market,
+        )
     if request.research_mode == "board_screening" and (request.symbol or "").upper() in ("AUTO", "BOARD", ""):
         resolved_symbol = f"BOARD:{resolved_market.upper()}"
     elif request.research_mode == "industry_discovery" and (request.symbol or "").upper() in ("AUTO", "INDUSTRY", "") and not resolved_symbol.upper().startswith("SECTOR:"):
@@ -415,6 +525,7 @@ async def create_research_run_v2(request: ResearchRunCreateV2, db: Session = Dep
             "version": "v2",
             "selected_analysts": request.selected_analysts,
             "llm_provider": request.llm_provider,
+            "llm_model": request.llm_model,
             "deep_think_llm": request.deep_think_llm,
             "quick_think_llm": request.quick_think_llm,
             "max_debate_rounds": request.max_debate_rounds,
@@ -424,6 +535,8 @@ async def create_research_run_v2(request: ResearchRunCreateV2, db: Session = Dep
             "research_mode": request.research_mode,
             "research_horizon": request.research_horizon,
             "investment_philosophy": request.investment_philosophy,
+            "asset_subtype": request.asset_subtype,
+            "asset_meta": request.asset_meta,
         },
         status="pending",
     )
@@ -460,12 +573,17 @@ async def _execute_research_in_background(run_id: int, tenant_raw: str | None) -
             selected_analysts=config.get("selected_analysts", ["market", "social", "news", "fundamentals"]),
             user_prompt=config.get("user_prompt"),
             llm_provider=config.get("llm_provider"),
+            llm_model=config.get("llm_model"),
             max_debate_rounds=int(config.get("max_debate_rounds") or 1),
             max_risk_rounds=int(config.get("max_risk_rounds") or 1),
             research_mode=str(config.get("research_mode") or "target_trading"),
             research_horizon=str(config.get("research_horizon") or "medium"),
             investment_philosophy=config.get("investment_philosophy"),
+            asset_subtype=config.get("asset_subtype"),
+            asset_meta=config.get("asset_meta"),
         )
+    except asyncio.CancelledError:
+        _log.info("Background research run #%s cancelled by user", run_id)
     except Exception as exc:
         _log.warning("Background research run #%s failed: %s", run_id, exc)
     finally:
@@ -521,11 +639,14 @@ async def execute_research_run_v2(
             selected_analysts=config.get("selected_analysts", ["market", "social", "news", "fundamentals"]),
             user_prompt=config.get("user_prompt"),
             llm_provider=config.get("llm_provider"),
+            llm_model=config.get("llm_model"),
             max_debate_rounds=int(config.get("max_debate_rounds") or 1),
             max_risk_rounds=int(config.get("max_risk_rounds") or 1),
             research_mode=str(config.get("research_mode") or "target_trading"),
             research_horizon=str(config.get("research_horizon") or "medium"),
             investment_philosophy=config.get("investment_philosophy"),
+            asset_subtype=config.get("asset_subtype"),
+            asset_meta=config.get("asset_meta"),
         )
     except RuntimeError as exc:
         raise HTTPException(

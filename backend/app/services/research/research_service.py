@@ -48,16 +48,21 @@ class ResearchService:
         selected_analysts: list[str],
         user_prompt: str | None = None,
         llm_provider: str | None = None,
+        llm_model: str | None = None,
         max_debate_rounds: int = 1,
         max_risk_rounds: int = 1,
         research_mode: str = "target_trading",
         research_horizon: str = "medium",
         investment_philosophy: str | None = None,
+        asset_subtype: str | None = None,
+        asset_meta: dict[str, Any] | None = None,
     ) -> ResearchReportModel:
+        import asyncio as _asyncio
+
         run.status = "running"
         run.started_at = datetime.now(timezone.utc)
         cfg = dict(run.runtime_config or {})
-        cfg["live_stage"] = {"stage": "fetching_market", "detail": "正在连接实盘数据源与基础行情…", "market_snapshot": None}
+        cfg["live_stage"] = {"stage": "fetching_market", "detail": "正在匹配市场专属技能与实盘工具…", "market_snapshot": None}
         run.runtime_config = cfg
         self._db.commit()
 
@@ -80,14 +85,26 @@ class ResearchService:
                 selected_analysts=selected_analysts,
                 user_prompt=user_prompt,
                 llm_provider=llm_provider,
+                llm_model=llm_model,
                 max_debate_rounds=max_debate_rounds,
                 max_risk_rounds=max_risk_rounds,
                 research_mode=research_mode,
                 research_horizon=research_horizon,
                 investment_philosophy=investment_philosophy,
+                asset_subtype=asset_subtype,
+                asset_meta=asset_meta,
                 tenant_id=safe_tenant_id,
                 on_stage=_update_stage,
             )
+        except _asyncio.CancelledError:
+            cancel_cfg = dict(run.runtime_config or {})
+            cancel_cfg["live_stage"] = {"stage": "cancelled", "detail": "研究已由用户手动终止"}
+            run.runtime_config = cancel_cfg
+            run.status = "cancelled"
+            run.error_message = "已由用户手动终止"
+            run.completed_at = datetime.now(timezone.utc)
+            self._db.commit()
+            raise
         except Exception as exc:
             err_msg = str(exc)[:500]
             failed_cfg = dict(run.runtime_config or {})

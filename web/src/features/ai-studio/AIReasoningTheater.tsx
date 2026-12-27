@@ -326,7 +326,7 @@ export function AIReasoningTheater({
  stance: toNodeStance(marketOp?.stance),
  confidence: marketOp?.confidence,
  metric:
- (quantBriefText || findToolSummary("get_price_and_technicals", "scan_industry_candidates", "scan_market_leaderboard") || marketOp?.reasoning || report?.facts?.[0] || `${activeSymbol} · 量化与估值取证`).slice(0, 62),
+ (quantBriefText || findToolSummary("get_crypto_derivatives_and_dex", "get_equity_fundamentals_and_flow", "get_price_and_technicals", "scan_industry_candidates", "scan_market_leaderboard") || marketOp?.reasoning || report?.facts?.[0] || `${activeSymbol} · 量化与估值取证`).slice(0, 62),
       },
  news: {
  status: resolveNode("news", "news"),
@@ -433,7 +433,7 @@ export function AIReasoningTheater({
 
  const selectedNodeToolCalls = useMemo(() => {
  const map: Record<AgentNodeId, string[]> = {
- market: ["get_price_and_technicals", "get_factor_lab_scores", "scan_industry_candidates"],
+ market: ["get_price_and_technicals", "get_crypto_derivatives_and_dex", "get_equity_fundamentals_and_flow", "get_factor_lab_scores", "scan_industry_candidates"],
  news: ["get_realtime_news", "search_rag_knowledge"],
  social: ["get_sentiment_and_onchain", "scan_market_leaderboard"],
  radar: ["get_manipulation_radar", "get_app_signals_and_scanner", "recall_past_decisions"],

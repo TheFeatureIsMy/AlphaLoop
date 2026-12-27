@@ -62,6 +62,9 @@ export interface LiveStagePayload {
  research_mode?: string;
  research_horizon?: string;
  investment_philosophy?: string | null;
+ market_profile?: string;
+ asset_subtype?: string | null;
+ routed_tools?: string[];
  market_snapshot?: LiveMarketSnapshot | null;
  skills_applied?: string[];
  tool_calls?: LiveToolCallItem[];

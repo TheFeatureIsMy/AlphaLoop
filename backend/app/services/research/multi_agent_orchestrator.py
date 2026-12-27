@@ -146,7 +146,59 @@ def _default_args_for_tool(
     if tool_name == "scan_market_leaderboard":
         board_type = "momentum" if any(k in (user_prompt or "") for k in ("涨幅", "强势", "动量", "异动")) else "active"
         return {"market": market, "board_type": board_type, "limit": 8}
+    if tool_name == "get_crypto_derivatives_and_dex":
+        return {"symbol": symbol}
+    if tool_name == "get_equity_fundamentals_and_flow":
+        return {"symbol": symbol, "market": market}
     return {"symbol": symbol}
+
+
+_MARKET_PROFILE_LABELS: dict[str, str] = {
+    "crypto_dex": "Crypto 链上 DEX 代币",
+    "crypto_perp": "Crypto 永续合约",
+    "crypto_cex": "Crypto CEX 现货/衍生品",
+    "crypto": "Crypto 加密市场",
+    "a_share": "沪深 A 股（T+1）",
+    "hk_stock": "香港联交所港股",
+    "us_stock": "美国股票市场",
+    "macro": "全市场宏观/跨资产",
+}
+
+
+def _route_specialist_tools_for_market(
+    spec_name: str,
+    base_tools: list[str],
+    *,
+    market: str,
+    asset_subtype: str | None,
+    mode: str,
+    is_non_ticker: bool,
+) -> list[str]:
+    """Select market- and asset-specific tools instead of running identical generic tools everywhere."""
+    mkt = (market or "crypto").strip().lower()
+    sub = (asset_subtype or "").strip().lower()
+    tools = list(base_tools)
+
+    if mode == "industry_discovery" and spec_name == "quant":
+        tools.append("scan_industry_candidates")
+    elif mode == "board_screening" and spec_name == "quant":
+        tools.append("scan_market_leaderboard")
+
+    if not is_non_ticker:
+        if mkt == "crypto":
+            if spec_name == "quant":
+                if "get_crypto_derivatives_and_dex" not in tools:
+                    tools.insert(0, "get_crypto_derivatives_and_dex")
+                # DEX-only tokens don't have CEX klines; skip failing factor_lab/price calls if pure DEX
+                if sub == "crypto_dex":
+                    tools = [t for t in tools if t not in ("get_price_and_technicals", "get_factor_lab_scores")]
+        elif mkt in ("a_share", "hk_stock", "us_stock"):
+            if spec_name == "quant" and "get_equity_fundamentals_and_flow" not in tools:
+                tools.append("get_equity_fundamentals_and_flow")
+    else:
+        tools = [t for t in tools if t not in ("get_price_and_technicals", "get_factor_lab_scores")]
+
+    return list(dict.fromkeys(tools))
 
 
 async def _gather_specialist_evidence(
@@ -157,20 +209,21 @@ async def _gather_specialist_evidence(
     market: str,
     timeframe: str,
     user_prompt: str,
-    extra_tools: list[str] | None = None,
+    routed_tools: list[str] | None = None,
+    asset_subtype: str | None = None,
+    asset_meta: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Execute all tools for one specialist concurrently and return formatted `[E#]` blocks."""
-    sym_u = symbol.strip().upper()
-    is_non_ticker = sym_u.startswith(("SECTOR:", "BOARD:", "INDUSTRY:")) or sym_u in ("MACRO", "ALL-MARKET")
-    tool_names = list(dict.fromkeys([*spec.tools, *(extra_tools or [])]))
-    if is_non_ticker:
-        # Skip single-ticker OHLCV/factor tools when analyzing a broad industry or market board
-        tool_names = [t for t in tool_names if t not in ("get_price_and_technicals", "get_factor_lab_scores")]
+    """Execute market-routed tools for one specialist concurrently and return `[E#]` blocks."""
+    tool_names = list(routed_tools if routed_tools is not None else spec.tools)
 
     async def _run_one(tname: str) -> str:
         targs = _default_args_for_tool(
             tname, symbol=symbol, market=market, timeframe=timeframe, user_prompt=user_prompt
         )
+        if tname == "get_crypto_derivatives_and_dex":
+            targs["asset_subtype"] = asset_subtype or "crypto_cex"
+            if asset_meta:
+                targs["asset_meta"] = asset_meta
         res = await registry.execute(tname, targs, agent=spec.name)
         return (
             f"[{res.get('evidence_id')}] {tname}: {res.get('summary')}\n"
@@ -196,6 +249,7 @@ async def _synthesize_specialist_brief(
     skills_block: str,
     extra_context: str,
     llm_provider: str | None,
+    llm_model: str | None = None,
 ) -> tuple[str, int]:
     """Run ONE fast, grounded LLM synthesis call for a specialist using pre-gathered `[E#]` evidence."""
     system_content = f"{spec.instructions}\n\n{mode_directive}\n\nMOUNTED MARKET SKILLS:\n{skills_block}".strip()
@@ -218,6 +272,7 @@ async def _synthesize_specialist_brief(
             max_tokens=1100,
             provider_name=llm_provider,
             role=spec.tier,
+            model_override=llm_model,
         )
         if resp.content and resp.content.strip():
             return resp.content.strip(), resp.tokens_used
@@ -269,11 +324,14 @@ async def run_multi_agent_research(
     selected_analysts: list[str],
     user_prompt: str | None = None,
     llm_provider: str | None = None,
+    llm_model: str | None = None,
     max_debate_rounds: int = 1,
     max_risk_rounds: int = 1,
     research_mode: str = "target_trading",
     research_horizon: str = "medium",
     investment_philosophy: str | None = None,
+    asset_subtype: str | None = None,
+    asset_meta: dict[str, Any] | None = None,
     tenant_id: int | None = None,
     on_stage: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[ResearchReportData, LLMResponse | None, str, str, dict[str, Any]]:
@@ -284,12 +342,17 @@ async def run_multi_agent_research(
     is_sector = sym_u.startswith("SECTOR:")
     is_board = sym_u.startswith(("BOARD:", "INDUSTRY:"))
     is_macro = sym_u in ("MACRO", "ALL-MARKET") or market.strip().lower() == "macro"
+    is_non_ticker = is_sector or is_board or is_macro
     mode = (research_mode or "target_trading").strip().lower()
     horizon = (research_horizon or "medium").strip().lower()
 
     specs = load_effective_agent_specs(db)
-    skills = select_skills_for_market(market)
+    skills = select_skills_for_market(market, asset_subtype=asset_subtype)
     skills_block = "\n\n".join(f"### Skill: {s.name}\n{s.instructions}" for s in skills)
+    market_profile_label = _MARKET_PROFILE_LABELS.get(
+        (asset_subtype or market or "crypto").lower(),
+        _MARKET_PROFILE_LABELS.get((market or "crypto").lower(), market),
+    )
     mode_directive = _build_mode_directive(
         research_mode=mode,
         research_horizon=horizon,
@@ -307,13 +370,15 @@ async def run_multi_agent_research(
             extra_context, market_metrics = await _fetch_sector_anchor_summary(symbol, timeframe)
         elif is_macro:
             extra_context, market_metrics = await _fetch_macro_anchor_summary(timeframe)
-        elif not is_board:
+        elif not is_board and (asset_subtype or "").lower() != "crypto_dex":
             prefetched_rows = await report_builder.fetch_public_klines(symbol, timeframe)
             if prefetched_rows:
                 tool_reg._kline_cache[(sym_u, timeframe)] = prefetched_rows
                 market_metrics = _compute_kline_metrics(symbol, timeframe, prefetched_rows)
     except Exception:
         market_metrics = None
+
+    routed_tools_flat: list[str] = []
 
     def _emit_stage(stage: str, detail: str, extra: dict[str, Any] | None = None) -> None:
         if on_stage is None:
@@ -324,8 +389,11 @@ async def run_multi_agent_research(
             "research_mode": mode,
             "research_horizon": horizon,
             "investment_philosophy": investment_philosophy,
+            "market_profile": market_profile_label,
+            "asset_subtype": asset_subtype,
             "market_snapshot": market_metrics,
             "skills_applied": [s.name for s in skills],
+            "routed_tools": list(routed_tools_flat),
             "tool_calls": ledger.to_trace_list(),
             "elapsed_ms": int((time.monotonic() - run_start) * 1000),
         }
@@ -333,12 +401,7 @@ async def run_multi_agent_research(
             payload.update(extra)
         on_stage(payload)
 
-    # ── Stage 1a: Concurrent Real Tool Gathering (~1.5–2.5s) ──
-    _emit_stage(
-        "gathering_tools",
-        f"并行采集实盘行情、基本面估值、快讯公告、反操纵雷达与因子证据（{_MODE_LABELS.get(mode, mode)}）…",
-    )
-
+    # ── Stage 1a: Market-Routed Concurrent Real Tool Gathering (~1.5–2.5s) ──
     active_specialists: list[AgentSpec] = []
     if "quant" in specs and specs["quant"].enabled and (not selected_analysts or "market" in selected_analysts):
         active_specialists.append(specs["quant"])
@@ -358,13 +421,25 @@ async def run_multi_agent_research(
             specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs and specs[k].enabled
         ] or [specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs]
 
-    # Attach mode-specific discovery tools to the right specialist
-    def _mode_extra_tools(sp_name: str) -> list[str]:
-        if mode == "industry_discovery" and sp_name in ("quant", "news_macro"):
-            return ["scan_industry_candidates"] if sp_name == "quant" else []
-        if mode == "board_screening" and sp_name == "quant":
-            return ["scan_market_leaderboard"]
-        return []
+    routed_plan: dict[str, list[str]] = {}
+    for sp in active_specialists:
+        rtools = _route_specialist_tools_for_market(
+            sp.name,
+            sp.tools,
+            market=market,
+            asset_subtype=asset_subtype,
+            mode=mode,
+            is_non_ticker=is_non_ticker,
+        )
+        routed_plan[sp.name] = rtools
+        for t in rtools:
+            if t not in routed_tools_flat:
+                routed_tools_flat.append(t)
+
+    _emit_stage(
+        "gathering_tools",
+        f"已匹配「{market_profile_label}」专属工具链与技能（{', '.join(s.name for s in skills)}），正在并发取证…",
+    )
 
     evidence_lists = await asyncio.gather(
         *(
@@ -375,7 +450,9 @@ async def run_multi_agent_research(
                 market=market,
                 timeframe=timeframe,
                 user_prompt=clean_q,
-                extra_tools=_mode_extra_tools(sp.name),
+                routed_tools=routed_plan.get(sp.name, sp.tools),
+                asset_subtype=asset_subtype,
+                asset_meta=asset_meta,
             )
             for sp in active_specialists
         ),
@@ -407,6 +484,7 @@ async def run_multi_agent_research(
                 skills_block=skills_block,
                 extra_context=extra_context,
                 llm_provider=llm_provider,
+                llm_model=llm_model,
             )
             for sp in active_specialists
         ),
@@ -462,6 +540,7 @@ async def run_multi_agent_research(
                     max_tokens=1100,
                     provider_name=llm_provider,
                     role=bull_spec.tier,
+                    model_override=llm_model,
                 )
                 prior_bull = b_resp.content.strip()
                 total_tokens += b_resp.tokens_used
@@ -499,6 +578,7 @@ async def run_multi_agent_research(
                     max_tokens=1100,
                     provider_name=llm_provider,
                     role=bear_spec.tier,
+                    model_override=llm_model,
                 )
                 prior_bear = r_resp.content.strip()
                 total_tokens += r_resp.tokens_used
@@ -549,6 +629,7 @@ async def run_multi_agent_research(
             max_tokens=8192,
             provider_name=llm_provider,
             role="default",
+            model_override=llm_model,
         )
         total_tokens += final_llm_resp.tokens_used
         final_llm_resp.tokens_used = total_tokens
@@ -630,6 +711,9 @@ async def run_multi_agent_research(
         "research_mode": mode,
         "research_horizon": horizon,
         "investment_philosophy": investment_philosophy,
+        "market_profile": market_profile_label,
+        "asset_subtype": asset_subtype,
+        "routed_tools": list(routed_tools_flat),
         "skills_applied": [s.name for s in skills],
         "specialists": [sp.name for sp in active_specialists],
         "tool_calls": ledger.to_trace_list(),

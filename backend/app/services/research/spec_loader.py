@@ -58,6 +58,14 @@ TOOL_METADATA_CN: dict[str, dict[str, str]] = {
         "label": "全市场热门榜单掘金",
         "desc": "抓取实时成交活跃榜、异动扫描器命中与反操纵陷阱名单，筛选短期高赔率候选标的",
     },
+    "get_crypto_derivatives_and_dex": {
+        "label": "加密合约与链上 DEX 深度",
+        "desc": "拉取 Binance/OKX 永续资金费率与持仓量，或链上 DexScreener 流动性池、FDV 与买卖笔数",
+    },
+    "get_equity_fundamentals_and_flow": {
+        "label": "股票估值财报与公告",
+        "desc": "实时拉取 A/港/美股 PE/PB/ROE/市值/业绩增速、换手率及最新上市公司公告",
+    },
 }
 
 
@@ -211,14 +219,20 @@ def load_skill_specs() -> dict[str, SkillSpec]:
     return specs
 
 
-def select_skills_for_market(market: str) -> list[SkillSpec]:
-    """Return applicable Research Skills for the target market (always includes full-analysis & thesis-review)."""
+def select_skills_for_market(
+    market: str,
+    asset_subtype: str | None = None,
+) -> list[SkillSpec]:
+    """Return applicable Research Skills for the target market & asset subtype."""
     all_skills = load_skill_specs()
     mkt = (market or "crypto").strip().lower()
+    sub = (asset_subtype or "").strip().lower()
     selected: list[SkillSpec] = []
     for name in ("full-analysis", "thesis-review"):
         if name in all_skills:
             selected.append(all_skills[name])
+    if sub == "crypto_dex" and "crypto-dex-token" in all_skills:
+        selected.append(all_skills["crypto-dex-token"])
     for skill in all_skills.values():
         if skill in selected:
             continue

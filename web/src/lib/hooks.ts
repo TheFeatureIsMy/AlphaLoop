@@ -1533,6 +1533,98 @@ function updateCachedRuns(old: unknown, updater: (list: AIResearchRun[]) => AIRe
   return old;
 }
 
+export interface ResearchTargetCandidate {
+  symbol: string;
+  display_name: string;
+  market: string;
+  asset_subtype: string;
+  exchange_or_chain: string;
+  price_text: string;
+  confidence: number;
+  asset_meta: Record<string, unknown>;
+}
+
+export interface ResolveResearchTargetResponse {
+  status: "exact" | "ambiguous" | "unresolved" | "non_ticker";
+  detected_market: string;
+  query_term: string;
+  reason: string;
+  resolved_symbol?: string | null;
+  resolved_market?: string | null;
+  resolved_subtype?: string | null;
+  resolved_meta?: Record<string, unknown>;
+  candidates: ResearchTargetCandidate[];
+}
+
+export interface ResearchModelProviderGroup {
+  id: number;
+  provider_name: string;
+  instance_name: string | null;
+  enabled: boolean;
+  status: string;
+  last_error: string | null;
+  current_model: string;
+  base_url: string;
+  models: Array<{ id: string; name?: string; recommended?: boolean }>;
+}
+
+export function useResolveResearchTarget() {
+  return useMutation({
+    mutationFn: (body: {
+      prompt: string;
+      market_hint?: string;
+      research_mode?: "target_trading" | "philosophy" | "industry_discovery" | "board_screening";
+    }) => api.post<ResolveResearchTargetResponse>("/api/ai-research/v2/resolve-target", body),
+  });
+}
+
+export function useResearchModels() {
+  return useQuery({
+    queryKey: ["ai-research", "models"],
+    queryFn: () => api.get<{ providers: ResearchModelProviderGroup[] }>("/api/ai-research/v2/models"),
+    staleTime: 60_000,
+    retry: 1,
+  });
+}
+
+export function useSetResearchDefaultModel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { provider_id?: number; provider_name?: string; model: string }) =>
+      api.post<{ updated: boolean; provider_id: number; provider_name: string; model: string }>(
+        "/api/ai-research/v2/default-model",
+        body
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["ai-research", "models"] });
+      qc.invalidateQueries({ queryKey: ["admin", "providers"] });
+    },
+  });
+}
+
+export function useCancelResearchRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: number) =>
+      api.post<{ cancelled: boolean; run_id: number; status: string }>(
+        `/api/ai-research/v2/runs/${runId}/cancel`
+      ),
+    onSuccess: (_res, runId) => {
+      qc.setQueryData(["ai-research", "runs"], (old: unknown) =>
+        updateCachedRuns(old, (list) =>
+          list.map((r) =>
+            r.id === runId
+              ? { ...r, status: "cancelled", error_message: "已由用户手动终止" }
+              : r
+          )
+        )
+      );
+      qc.invalidateQueries({ queryKey: ["ai-research"] });
+      qc.invalidateQueries({ queryKey: ["ai"] });
+    },
+  });
+}
+
 export function useCreateResearchRunV2() {
   const qc = useQueryClient();
   return useMutation({
@@ -1543,12 +1635,15 @@ export function useCreateResearchRunV2() {
       analysis_date: string;
       selected_analysts?: string[];
       llm_provider?: string;
+      llm_model?: string;
       max_debate_rounds?: number;
       max_risk_rounds?: number;
       user_prompt?: string;
       research_mode?: "target_trading" | "philosophy" | "industry_discovery" | "board_screening";
       research_horizon?: "short" | "medium" | "long";
       investment_philosophy?: string;
+      asset_subtype?: string;
+      asset_meta?: Record<string, unknown>;
     }) => api.post<AIResearchRun>("/api/ai-research/v2/runs", body),
     onSuccess: (newRun) => {
       qc.setQueryData(["ai-research", "runs"], (old: unknown) =>

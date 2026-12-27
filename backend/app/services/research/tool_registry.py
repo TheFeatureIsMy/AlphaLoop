@@ -237,6 +237,38 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
             "required": ["market"],
         },
     },
+    "get_crypto_derivatives_and_dex": {
+        "name": "get_crypto_derivatives_and_dex",
+        "description": (
+            "Crypto-exclusive tool: fetches live Binance/OKX perpetual funding rate, open interest, "
+            "mark-index basis for CEX pairs, AND live DexScreener on-chain pool liquidity, FDV, "
+            "24h buy/sell transaction counts, and chain/DEX venue for emerging DEX tokens."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "asset_subtype": {"type": "string", "default": "crypto_cex"},
+                "asset_meta": {"type": "object"},
+            },
+            "required": ["symbol"],
+        },
+    },
+    "get_equity_fundamentals_and_flow": {
+        "name": "get_equity_fundamentals_and_flow",
+        "description": (
+            "Equity-exclusive tool (A-share/HK/US): fetches live valuation multiples (PE-TTM, PB, ROE, "
+            "market cap, YoY net profit growth, turnover rate) and latest official company announcements."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "market": {"type": "string", "default": "a_share"},
+            },
+            "required": ["symbol"],
+        },
+    },
 }
 
 
@@ -1105,4 +1137,146 @@ class ResearchToolRegistry:
             "leaderboard": board_rows,
             "scanner_hits": scanner_hits,
             "manipulation_traps": trap_symbols,
+        }, summary
+
+    async def _tool_get_crypto_derivatives_and_dex(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Fetch live crypto CEX perpetual metrics (funding/OI) and/or DexScreener on-chain pool telemetry."""
+        import asyncio
+        import urllib.parse
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        symbol = str(args.get("symbol") or "BTC/USDT").strip().upper()
+        base = symbol.split("/", 1)[0].replace("USDT", "").replace("USDC", "").strip() or symbol
+        pair_bn = f"{base}USDT"
+        meta = args.get("asset_meta") if isinstance(args.get("asset_meta"), dict) else {}
+        chain_id = str(meta.get("chain_id") or "").strip().lower()
+        pair_addr = str(meta.get("pair_address") or "").strip()
+
+        timeout = aiohttp.ClientTimeout(total=6)
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
+
+        async def _fetch_perp(session: aiohttp.ClientSession) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            try:
+                async with session.get(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={pair_bn}", headers=headers) as r:
+                    if r.status == 200:
+                        d = await r.json(content_type=None)
+                        mark = float(d.get("markPrice") or 0)
+                        idx = float(d.get("indexPrice") or 0)
+                        fr = float(d.get("lastFundingRate") or 0) * 100.0
+                        basis_bps = ((mark - idx) / idx * 10000.0) if idx > 0 else 0.0
+                        out["mark_price"] = round(mark, 6 if mark < 1 else 2)
+                        out["funding_rate_pct"] = round(fr, 4)
+                        out["basis_bps"] = round(basis_bps, 2)
+            except Exception:
+                pass
+            try:
+                async with session.get(f"https://fapi.binance.com/fapi/v1/openInterest?symbol={pair_bn}", headers=headers) as r:
+                    if r.status == 200:
+                        d = await r.json(content_type=None)
+                        oi = float(d.get("openInterest") or 0)
+                        out["open_interest_qty"] = round(oi, 2)
+                        if out.get("mark_price"):
+                            out["open_interest_usd"] = round(oi * float(out["mark_price"]), 2)
+            except Exception:
+                pass
+            return out
+
+        async def _fetch_dex(session: aiohttp.ClientSession) -> dict[str, Any]:
+            try:
+                if chain_id and pair_addr:
+                    url = f"https://api.dexscreener.com/latest/dex/pairs/{urllib.parse.quote(chain_id)}/{urllib.parse.quote(pair_addr)}"
+                else:
+                    url = f"https://api.dexscreener.com/latest/dex/search?q={urllib.parse.quote(base)}"
+                async with session.get(url, headers=headers) as r:
+                    if r.status != 200:
+                        return {}
+                    d = await r.json(content_type=None)
+                pairs = d.get("pairs") or ([d.get("pair")] if d.get("pair") else [])
+                if not pairs:
+                    return {}
+                # Pick exact pair_addr if provided, otherwise highest liquidity exact-symbol match
+                chosen = pairs[0]
+                if not (chain_id and pair_addr):
+                    def _rk(p: dict[str, Any]) -> tuple[int, float]:
+                        bs = str(((p.get("baseToken") or {}).get("symbol") or "")).upper()
+                        return (1 if bs == base else 0, float(((p.get("liquidity") or {}).get("usd") or 0)))
+                    chosen = sorted(pairs, key=_rk, reverse=True)[0]
+                bt = chosen.get("baseToken") or {}
+                tx24 = ((chosen.get("txns") or {}).get("h24") or {})
+                vol = chosen.get("volume") or {}
+                chg = chosen.get("priceChange") or {}
+                liq = float(((chosen.get("liquidity") or {}).get("usd") or 0))
+                fdv = float(chosen.get("fdv") or 0)
+                vol24 = float(vol.get("h24") or 0)
+                return {
+                    "token_name": bt.get("name") or base,
+                    "token_symbol": bt.get("symbol") or base,
+                    "chain_id": chosen.get("chainId") or chain_id,
+                    "dex_id": chosen.get("dexId") or "",
+                    "pair_address": chosen.get("pairAddress") or pair_addr,
+                    "price_usd": float(chosen.get("priceUsd") or 0),
+                    "change_1h_pct": float(chg.get("h1") or 0),
+                    "change_6h_pct": float(chg.get("h6") or 0),
+                    "change_24h_pct": float(chg.get("h24") or 0),
+                    "liquidity_usd": round(liq, 2),
+                    "fdv_usd": round(fdv, 2),
+                    "volume_24h_usd": round(vol24, 2),
+                    "vol_to_liq_ratio": round(vol24 / liq, 2) if liq > 0 else None,
+                    "liq_to_fdv_pct": round(liq / fdv * 100.0, 2) if fdv > 0 else None,
+                    "buys_24h": int(tx24.get("buys") or 0),
+                    "sells_24h": int(tx24.get("sells") or 0),
+                }
+            except Exception:
+                return {}
+
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            perp_data, dex_data = await asyncio.gather(_fetch_perp(session), _fetch_dex(session))
+
+        parts: list[str] = []
+        if perp_data:
+            oi_m = f"${perp_data['open_interest_usd'] / 1e6:.1f}M" if perp_data.get("open_interest_usd") else "-"
+            parts.append(
+                f"Binance永续 资金费率={perp_data.get('funding_rate_pct', 0):+.4f}% / 基差={perp_data.get('basis_bps', 0):+.1f}bps / OI={oi_m}"
+            )
+        if dex_data:
+            parts.append(
+                f"链上DEX({dex_data.get('chain_id','').upper()}/{dex_data.get('dex_id','')}) "
+                f"{dex_data.get('token_name')} 现价=${dex_data.get('price_usd', 0):.6g} (24h {dex_data.get('change_24h_pct', 0):+.2f}%) "
+                f"流动性=${dex_data.get('liquidity_usd', 0):,.0f} / 24h量=${dex_data.get('volume_24h_usd', 0):,.0f} "
+                f"/ FDV=${dex_data.get('fdv_usd', 0):,.0f} / 买卖笔数 {dex_data.get('buys_24h', 0)}:{dex_data.get('sells_24h', 0)}"
+            )
+        summary = "；".join(parts) if parts else f"{symbol} 暂未检索到 Binance 永续合约或链上 DEX 实时池数据"
+        return {"symbol": symbol, "perp": perp_data, "dex": dex_data}, summary
+
+    async def _tool_get_equity_fundamentals_and_flow(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Fetch live equity valuation multiples, turnover, and official announcements (A/HK/US)."""
+        import asyncio
+
+        symbol = str(args.get("symbol") or "").strip().upper()
+        market = str(args.get("market") or "a_share").strip().lower()
+        fundamentals, announcements = await asyncio.gather(
+            self._fetch_equity_fundamentals(symbol),
+            self._fetch_equity_announcements(symbol, limit=5),
+        )
+        f = fundamentals or {}
+        ann_titles = [a.get("title", "") for a in (announcements or [])[:3] if a.get("title")]
+        parts: list[str] = []
+        if f:
+            parts.append(
+                f"{f.get('name') or symbol}({market}) 现价={f.get('live_price')} "
+                f"PE={f.get('pe_ttm') or f.get('pe_dynamic') or '-'} PB={f.get('pb') or '-'} "
+                f"ROE={f.get('roe_pct') or '-'}% 市值={f.get('market_cap_yi') or '-'}亿 "
+                f"换手={f.get('turnover_rate_pct') or '-'}% 净利同比={f.get('net_profit_yoy_pct') or '-'}%"
+            )
+        if ann_titles:
+            parts.append("最新公告：" + " | ".join(ann_titles))
+        summary = "；".join(parts) if parts else f"{symbol} 暂未拉取到实时股票基本面估值与公告"
+        return {
+            "symbol": symbol,
+            "market": market,
+            "fundamentals": f,
+            "announcements": announcements or [],
         }, summary

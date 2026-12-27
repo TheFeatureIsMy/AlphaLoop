@@ -165,6 +165,7 @@ class ResearchRunCreateV2(BaseModel):
         "market", "social", "news", "fundamentals",
     ]
     llm_provider: str = "openai"
+    llm_model: Optional[str] = Field(default=None, max_length=128)
     deep_think_llm: str = "gpt-5.4"
     quick_think_llm: str = "gpt-5.4-mini"
     max_debate_rounds: int = Field(default=1, ge=1, le=5)
@@ -175,6 +176,45 @@ class ResearchRunCreateV2(BaseModel):
     ] = "target_trading"
     research_horizon: Literal["short", "medium", "long"] = "medium"
     investment_philosophy: Optional[str] = Field(default=None, max_length=200)
+    asset_subtype: Optional[str] = Field(default=None, max_length=32)
+    asset_meta: Optional[dict[str, Any]] = None
+
+
+class ResolveTargetRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=2000)
+    market_hint: str = "all"
+    research_mode: Literal[
+        "target_trading", "philosophy", "industry_discovery", "board_screening"
+    ] = "target_trading"
+
+
+class TargetCandidate(BaseModel):
+    symbol: str
+    display_name: str
+    market: str
+    asset_subtype: str = "spot"
+    exchange_or_chain: str = ""
+    price_text: str = ""
+    confidence: float = 0.7
+    asset_meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class ResolveTargetResponse(BaseModel):
+    status: Literal["exact", "ambiguous", "unresolved", "non_ticker"]
+    detected_market: str = "all"
+    query_term: str = ""
+    reason: str = ""
+    resolved_symbol: Optional[str] = None
+    resolved_market: Optional[str] = None
+    resolved_subtype: Optional[str] = None
+    resolved_meta: dict[str, Any] = Field(default_factory=dict)
+    candidates: list[TargetCandidate] = Field(default_factory=list)
+
+
+class SetDefaultModelRequest(BaseModel):
+    provider_id: Optional[int] = None
+    provider_name: Optional[str] = None
+    model: str = Field(..., min_length=1, max_length=128)
 
 
 class GenerateDraftRequest(BaseModel):

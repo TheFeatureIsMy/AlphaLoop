@@ -133,6 +133,7 @@ class LLMService:
         instance_name: str | None = None,
         provider_name: str | None = None,
         role: str | None = None,
+        model_override: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
     ) -> LLMResponse:
@@ -163,7 +164,9 @@ class LLMService:
                 credentials = self._config_service.decrypt_credentials(provider_config) or {}
             except Exception:
                 credentials = {}
-            config = provider_config.config or {}
+            config = dict(provider_config.config or {})
+            if model_override and str(model_override).strip():
+                config["model"] = str(model_override).strip()
             try:
                 sig = inspect.signature(adapter.chat)
                 kwargs: dict[str, Any] = {

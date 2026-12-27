@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 import urllib.parse
+from typing import Any
 
 import aiohttp
 
@@ -130,8 +131,19 @@ NON_SYMBOL_WORDS = {
 _CN_FILLER_RE = re.compile(
     r"(?:帮我|请你|请|麻烦|帮忙|我想|想要|想|可以|能否|能不能|一下|下|目前|当前|现在|最近|近期|"
     r"评估|分析|研究|诊断|解读|预测|看看|看下|聊一下|聊聊|查一下|查查|"
-    r"股票|个股|股价|公司|股份|行情|走势|趋势|结构|基本面|价值|估值|前景|风险|机会|怎么样|如何|能买吗|值得买吗|的|了)"
+    r"加密货币|数字货币|虚拟货币|代币|币种|山寨币|主流币|土狗币|币圈|币|合约|永续|现货|链上|公链|协议|"
+    r"美股|港股|A股|沪深|板块|行业|赛道|大盘|指数|"
+    r"股票|个股|股价|公司|股份|行情|走势|趋势|结构|基本面|价值|估值|前景|风险|机会|怎么样|如何|能买吗|值得买吗|的|了)",
+    re.IGNORECASE,
 )
+
+_CRYPTO_HINT_RE = re.compile(
+    r"(?:加密货币|数字货币|代币|币种|币圈|链上|公链|永续|合约|dex|defi|token|coin|memecoin|meme|usdt|usdc|perp)",
+    re.IGNORECASE,
+)
+_ASHARE_HINT_RE = re.compile(r"(?:A股|a股|沪深|科创板|创业板|北交所|大A|上证|深证)")
+_HK_HINT_RE = re.compile(r"(?:港股|恒生|港交所|hk股)", re.IGNORECASE)
+_US_HINT_RE = re.compile(r"(?:美股|纳斯达克|纳指|标普|道琼斯|华尔街)", re.IGNORECASE)
 
 
 def infer_market_from_symbol(symbol: str, default_market: str = "crypto") -> str:
@@ -208,27 +220,33 @@ def resolve_symbol_sync(prompt: str, default_market: str = "all") -> tuple[str, 
         if alias.lower() in lowered:
             return ENTITY_ALIASES[alias]
 
-    # 4b. Sector / index benchmark aliases (e.g. 美股半导体 -> SOXX, A股大盘 -> 510300.SH)
+    # 5. Explicit crypto pair (e.g. BTC/USDT or MAGMAUSDT / MAGMA-USDT)
+    m_pair = re.search(r"\b([A-Za-z0-9]{2,12})[/\-](USDT|USDC|USD|BTC|ETH)\b", cleaned, re.IGNORECASE)
+    if m_pair:
+        sym = f"{m_pair.group(1).upper()}/{m_pair.group(2).upper()}"
+        return sym, "crypto"
+    m_joined_pair = re.search(r"\b([A-Za-z][A-Za-z0-9]{1,11})(USDT|USDC)\b", cleaned, re.IGNORECASE)
+    if m_joined_pair:
+        sym = f"{m_joined_pair.group(1).upper()}/{m_joined_pair.group(2).upper()}"
+        return sym, "crypto"
+
+    # 6. Standalone ticker tokens (respect explicit crypto intent words before assuming us_stock)
+    has_crypto_hint = bool(_CRYPTO_HINT_RE.search(cleaned))
+    for token in re.findall(r"\b([A-Za-z]{2,10})\b", cleaned):
+        up = token.upper()
+        if up in NON_SYMBOL_WORDS or up in ("USDT", "USDC", "TOKEN", "COIN", "CRYPTO", "DEFI", "PERP"):
+            continue
+        if up in CRYPTO_TICKERS or default_market == "crypto" or has_crypto_hint:
+            return f"{up}/USDT", "crypto"
+        if len(up) <= 5:
+            return up, "us_stock"
+
+    # 7. Sector / index benchmark aliases (only when no concrete ticker/company was specified)
     for sector in sorted(SECTOR_ALIASES.keys(), key=len, reverse=True):
         if sector.lower() in lowered:
             if sector in ("半导体", "芯片") and default_market == "a_share":
                 return ("588000.SH", "a_share")
             return SECTOR_ALIASES[sector]
-
-    # 5. Explicit crypto pair
-    m_pair = re.search(r"\b([A-Za-z0-9]{2,10}/[A-Za-z]{2,6})\b", cleaned)
-    if m_pair:
-        sym = m_pair.group(1).upper()
-        return sym, "crypto"
-
-    # 6. Standalone uppercase tickers (excluding generic finance abbreviations)
-    for token in re.findall(r"\b([A-Za-z]{2,6})\b", cleaned):
-        up = token.upper()
-        if up in NON_SYMBOL_WORDS:
-            continue
-        if up in CRYPTO_TICKERS or default_market == "crypto":
-            return f"{up}/USDT", "crypto"
-        return up, "us_stock"
 
     return None
 
@@ -387,3 +405,508 @@ async def resolve_symbol_and_market(
         "macro": ("MACRO", "macro"),
     }
     return defaults.get(explicit_market, ("MACRO", "macro"))
+
+
+# ══════════════════════════════════════════════════════════════════════
+# Live Multi-Market Disambiguation (Binance / OKX / DexScreener / EastMoney)
+# ══════════════════════════════════════════════════════════════════════
+
+
+def _detect_prompt_market_hint(prompt: str, fallback: str = "all") -> str:
+    if _CRYPTO_HINT_RE.search(prompt):
+        return "crypto"
+    if _ASHARE_HINT_RE.search(prompt):
+        return "a_share"
+    if _HK_HINT_RE.search(prompt):
+        return "hk_stock"
+    if _US_HINT_RE.search(prompt):
+        return "us_stock"
+    return fallback or "all"
+
+
+def _fmt_usd_compact(val: float | None) -> str:
+    if val is None or val <= 0:
+        return ""
+    if val >= 1e9:
+        return f"${val / 1e9:.2f}B"
+    if val >= 1e6:
+        return f"${val / 1e6:.2f}M"
+    if val >= 1e3:
+        return f"${val / 1e3:.1f}K"
+    return f"${val:.0f}"
+
+
+def _fmt_price(val: float | None) -> str:
+    if val is None or val <= 0:
+        return ""
+    if val >= 100:
+        return f"${val:,.2f}"
+    if val >= 1:
+        return f"${val:.4f}"
+    return f"${val:.6f}"
+
+
+async def _search_crypto_cex_and_dex(base_token: str) -> list[dict[str, Any]]:
+    """Query Binance Spot/Futures, OKX Spot, and DexScreener concurrently for a crypto token."""
+    import asyncio
+
+    token = re.sub(r"[^A-Za-z0-9]", "", (base_token or "").upper())
+    if not token or len(token) < 2:
+        return []
+    pair_bn = f"{token}USDT"
+    pair_okx = f"{token}-USDT"
+    timeout = aiohttp.ClientTimeout(total=5)
+    connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
+
+    async def _probe_binance_spot(session: aiohttp.ClientSession) -> dict[str, Any] | None:
+        try:
+            async with session.get(f"https://api.binance.com/api/v3/ticker/24hr?symbol={pair_bn}", headers=headers) as r:
+                if r.status != 200:
+                    return None
+                d = await r.json(content_type=None)
+                price = float(d.get("lastPrice") or 0)
+                qvol = float(d.get("quoteVolume") or 0)
+                chg = float(d.get("priceChangePercent") or 0)
+                if price <= 0:
+                    return None
+                return {
+                    "symbol": f"{token}/USDT",
+                    "display_name": f"{token} / USDT (Binance 现货)",
+                    "market": "crypto",
+                    "asset_subtype": "crypto_cex",
+                    "exchange_or_chain": "Binance Spot",
+                    "price_text": f"{_fmt_price(price)} ({chg:+.2f}%) · 24h量 {_fmt_usd_compact(qvol)}",
+                    "confidence": 0.96,
+                    "asset_meta": {"venue": "binance_spot", "base": token, "quote": "USDT", "last_price": price},
+                }
+        except Exception:
+            return None
+
+    async def _probe_binance_perp(session: aiohttp.ClientSession) -> dict[str, Any] | None:
+        try:
+            async with session.get(f"https://fapi.binance.com/fapi/v1/ticker/24hr?symbol={pair_bn}", headers=headers) as r:
+                if r.status != 200:
+                    return None
+                d = await r.json(content_type=None)
+                price = float(d.get("lastPrice") or 0)
+                qvol = float(d.get("quoteVolume") or 0)
+                chg = float(d.get("priceChangePercent") or 0)
+                if price <= 0:
+                    return None
+                return {
+                    "symbol": f"{token}/USDT",
+                    "display_name": f"{token} / USDT (Binance 永续合约)",
+                    "market": "crypto",
+                    "asset_subtype": "crypto_perp",
+                    "exchange_or_chain": "Binance Futures",
+                    "price_text": f"{_fmt_price(price)} ({chg:+.2f}%) · 24h量 {_fmt_usd_compact(qvol)}",
+                    "confidence": 0.92,
+                    "asset_meta": {"venue": "binance_futures", "base": token, "quote": "USDT", "last_price": price},
+                }
+        except Exception:
+            return None
+
+    async def _probe_okx_spot(session: aiohttp.ClientSession) -> dict[str, Any] | None:
+        try:
+            async with session.get(f"https://www.okx.com/api/v5/market/ticker?instId={pair_okx}", headers=headers) as r:
+                if r.status != 200:
+                    return None
+                d = await r.json(content_type=None)
+                rows = d.get("data") if isinstance(d, dict) else None
+                if not rows:
+                    return None
+                item = rows[0]
+                price = float(item.get("last") or 0)
+                qvol = float(item.get("volCcy24h") or 0)
+                if price <= 0:
+                    return None
+                return {
+                    "symbol": f"{token}/USDT",
+                    "display_name": f"{token} / USDT (OKX 现货)",
+                    "market": "crypto",
+                    "asset_subtype": "crypto_cex",
+                    "exchange_or_chain": "OKX Spot",
+                    "price_text": f"{_fmt_price(price)} · 24h量 {_fmt_usd_compact(qvol)}",
+                    "confidence": 0.90,
+                    "asset_meta": {"venue": "okx_spot", "base": token, "quote": "USDT", "last_price": price},
+                }
+        except Exception:
+            return None
+
+    async def _probe_dexscreener(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
+        try:
+            url = f"https://api.dexscreener.com/latest/dex/search?q={urllib.parse.quote(token)}"
+            async with session.get(url, headers=headers) as r:
+                if r.status != 200:
+                    return []
+                d = await r.json(content_type=None)
+                pairs = (d or {}).get("pairs") or []
+                out: list[dict[str, Any]] = []
+                seen_keys: set[tuple[str, str]] = set()
+                # Prioritize exact baseToken symbol match, then highest liquidity
+                def _pair_rank(p: dict[str, Any]) -> tuple[int, float]:
+                    bsym = str(((p.get("baseToken") or {}).get("symbol") or "")).upper()
+                    exact = 1 if bsym == token else 0
+                    liq = float(((p.get("liquidity") or {}).get("usd") or 0))
+                    return (exact, liq)
+
+                for p in sorted(pairs, key=_pair_rank, reverse=True):
+                    bt = p.get("baseToken") or {}
+                    bsym = str(bt.get("symbol") or "").upper()
+                    bname = str(bt.get("name") or bsym)
+                    chain = str(p.get("chainId") or "").lower()
+                    dex = str(p.get("dexId") or "")
+                    pair_addr = str(p.get("pairAddress") or "")
+                    if not bsym or not pair_addr:
+                        continue
+                    dedup_key = (chain, bsym)
+                    if dedup_key in seen_keys:
+                        continue
+                    seen_keys.add(dedup_key)
+                    price = float(p.get("priceUsd") or 0)
+                    liq = float(((p.get("liquidity") or {}).get("usd") or 0))
+                    vol24 = float(((p.get("volume") or {}).get("h24") or 0))
+                    fdv = float(p.get("fdv") or 0)
+                    chg24 = float(((p.get("priceChange") or {}).get("h24") or 0))
+                    parts = [x for x in [
+                        f"{_fmt_price(price)} ({chg24:+.1f}%)" if price > 0 else "",
+                        f"流动性 {_fmt_usd_compact(liq)}" if liq > 0 else "",
+                        f"24h量 {_fmt_usd_compact(vol24)}" if vol24 > 0 else "",
+                        f"FDV {_fmt_usd_compact(fdv)}" if fdv > 0 else "",
+                    ] if x]
+                    out.append({
+                        "symbol": f"{bsym}/USDT",
+                        "display_name": f"{bname} ({bsym})",
+                        "market": "crypto",
+                        "asset_subtype": "crypto_dex",
+                        "exchange_or_chain": f"{chain.upper()} · {dex}",
+                        "price_text": " · ".join(parts) or "链上 DEX 池",
+                        "confidence": 0.86 if bsym == token else 0.65,
+                        "asset_meta": {
+                            "venue": "dexscreener",
+                            "chain_id": chain,
+                            "dex_id": dex,
+                            "pair_address": pair_addr,
+                            "base_address": str(bt.get("address") or ""),
+                            "base_symbol": bsym,
+                            "base_name": bname,
+                            "price_usd": price,
+                            "liquidity_usd": liq,
+                            "volume_24h": vol24,
+                            "fdv": fdv,
+                        },
+                    })
+                    if len(out) >= 4:
+                        break
+                return out
+        except Exception:
+            return []
+
+    async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+        bn_spot, bn_perp, okx_spot, dex_list = await asyncio.gather(
+            _probe_binance_spot(session),
+            _probe_binance_perp(session),
+            _probe_okx_spot(session),
+            _probe_dexscreener(session),
+        )
+
+    results: list[dict[str, Any]] = []
+    if bn_spot:
+        results.append(bn_spot)
+    elif bn_perp:
+        results.append(bn_perp)
+    if okx_spot and not bn_spot:
+        results.append(okx_spot)
+    results.extend(dex_list)
+    return results
+
+
+async def _search_eastmoney_candidates(query: str, market_filter: str = "all") -> list[dict[str, Any]]:
+    """Return top matching A-share/HK/US equity candidates from EastMoney Suggest."""
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+    url = (
+        "https://searchapi.eastmoney.com/api/suggest/get?"
+        + urllib.parse.urlencode(
+            {
+                "input": q,
+                "type": "14",
+                "token": "D43BF722C8E33BDC906FB84D85E7FAF6",
+                "count": "6",
+            }
+        )
+    )
+    timeout = aiohttp.ClientTimeout(total=4)
+    connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    try:
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return []
+                data = await resp.json(content_type=None)
+    except Exception:
+        return []
+
+    rows = ((data or {}).get("QuotationCodeTable") or {}).get("Data") or []
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        classify = str(item.get("Classify") or "")
+        code = str(item.get("Code") or "").strip().upper()
+        name = str(item.get("Name") or code).strip()
+        mkt_num = str(item.get("MktNum") or "")
+        if not code:
+            continue
+        if classify == "AStock" or mkt_num in ("0", "1"):
+            suffix = ".SH" if mkt_num == "1" else ".SZ"
+            if code.startswith(("4", "8")):
+                suffix = ".BJ"
+            sym, mkt, ex = f"{code}{suffix}", "a_share", "沪深 A 股"
+        elif classify == "HK" or mkt_num == "116":
+            sym, mkt, ex = f"{code.zfill(5)}.HK", "hk_stock", "香港联交所"
+        elif classify == "UsStock":
+            sym, mkt, ex = code, "us_stock", "美股市场"
+        else:
+            continue
+        if market_filter not in ("all", "macro", "") and mkt != market_filter:
+            continue
+        out.append({
+            "symbol": sym,
+            "display_name": f"{name} ({sym})",
+            "market": mkt,
+            "asset_subtype": mkt,
+            "exchange_or_chain": ex,
+            "price_text": str(item.get("SecurityTypeName") or ex),
+            "confidence": 0.90 if code == q.upper() or name == q else 0.72,
+            "asset_meta": {"name": name, "code": code},
+        })
+        if len(out) >= 5:
+            break
+    return out
+
+
+async def resolve_target_candidates(
+    prompt: str,
+    *,
+    market_hint: str = "all",
+    research_mode: str = "target_trading",
+) -> dict[str, Any]:
+    """Resolve user prompt into either an exact verified target or disambiguation candidates."""
+    import asyncio
+
+    cleaned = (prompt or "").strip()
+    if not cleaned:
+        return {
+            "status": "unresolved",
+            "detected_market": market_hint,
+            "query_term": "",
+            "reason": "请输入需要研究的标的、代码或主题。",
+            "candidates": [],
+        }
+
+    detected_market = _detect_prompt_market_hint(cleaned, market_hint)
+
+    # 1. Board screening / industry discovery / explicit SECTOR: -> non-ticker research directly
+    if research_mode in ("industry_discovery", "board_screening"):
+        sec = resolve_sector_from_prompt(cleaned, detected_market)
+        sym = sec[0] if sec else (f"BOARD:{detected_market.upper()}" if research_mode == "board_screening" else f"INDUSTRY:{detected_market.upper()}")
+        mkt = sec[1] if sec else detected_market
+        return {
+            "status": "non_ticker",
+            "detected_market": mkt,
+            "query_term": cleaned[:60],
+            "resolved_symbol": sym,
+            "resolved_market": mkt,
+            "resolved_subtype": research_mode,
+            "candidates": [],
+        }
+
+    if cleaned.upper().startswith("SECTOR:") or "SECTOR:" in cleaned.upper():
+        m_sec = re.search(r"SECTOR:([a-z0-9_]+)", cleaned, re.IGNORECASE)
+        if m_sec:
+            sec_meta = get_sector_meta(m_sec.group(1))
+            mkt = str(sec_meta["market_id"]) if sec_meta else detected_market
+            return {
+                "status": "non_ticker",
+                "detected_market": mkt,
+                "query_term": m_sec.group(0),
+                "resolved_symbol": f"SECTOR:{m_sec.group(1)}",
+                "resolved_market": mkt,
+                "resolved_subtype": "sector",
+                "candidates": [],
+            }
+
+    # 2. Exact unambiguous exchange codes (300750.SZ, 00700.HK, 600519)
+    m_code = re.search(r"\b(\d{6}\.(?:SH|SZ|BJ)|\d{5}\.HK)\b", cleaned, re.IGNORECASE)
+    if m_code:
+        sym = m_code.group(1).upper()
+        mkt = infer_market_from_symbol(sym)
+        return {
+            "status": "exact",
+            "detected_market": mkt,
+            "query_term": sym,
+            "resolved_symbol": sym,
+            "resolved_market": mkt,
+            "resolved_subtype": mkt,
+            "candidates": [],
+        }
+    m_cn = re.search(r"(?<!\d)(60\d{4}|68\d{4}|00\d{4}|30\d{4})(?!\d)", cleaned)
+    if m_cn:
+        sym = _normalize_a_share_code(m_cn.group(1))
+        return {
+            "status": "exact",
+            "detected_market": "a_share",
+            "query_term": sym,
+            "resolved_symbol": sym,
+            "resolved_market": "a_share",
+            "resolved_subtype": "a_share",
+            "candidates": [],
+        }
+
+    # 3. Known Chinese/English entity aliases (宁德时代, 比特币, 英伟达...)
+    lowered = cleaned.lower()
+    for alias in sorted(ENTITY_ALIASES.keys(), key=len, reverse=True):
+        if alias.lower() in lowered:
+            sym, mkt = ENTITY_ALIASES[alias]
+            return {
+                "status": "exact",
+                "detected_market": mkt,
+                "query_term": alias,
+                "resolved_symbol": sym,
+                "resolved_market": mkt,
+                "resolved_subtype": "crypto_cex" if mkt == "crypto" else mkt,
+                "candidates": [],
+            }
+
+    # 4. Explicit crypto pair or major known crypto ticker (e.g. BTC/USDT, @SOL, MAGMAUSDT)
+    crypto_query: str | None = None
+    m_pair = re.search(r"\b([A-Za-z0-9]{2,12})[/\-](USDT|USDC|USD)\b", cleaned, re.IGNORECASE)
+    m_joined = re.search(r"\b([A-Za-z][A-Za-z0-9]{1,11})(USDT|USDC)\b", cleaned, re.IGNORECASE)
+    if m_pair:
+        crypto_query = m_pair.group(1).upper()
+        detected_market = "crypto"
+    elif m_joined:
+        crypto_query = m_joined.group(1).upper()
+        detected_market = "crypto"
+
+    # Extract any Latin ticker/name tokens (e.g., MAGMA, NVDA, MA, MAG)
+    latin_tokens = [
+        t.upper()
+        for t in re.findall(r"\b([A-Za-z][A-Za-z0-9]{1,11})\b", cleaned)
+        if t.upper() not in NON_SYMBOL_WORDS
+        and t.upper() not in ("USDT", "USDC", "TOKEN", "COIN", "CRYPTO", "DEFI", "PERP", "SECTOR")
+    ]
+    if not crypto_query and latin_tokens:
+        first_tok = latin_tokens[0]
+        if first_tok in CRYPTO_TICKERS:
+            return {
+                "status": "exact",
+                "detected_market": "crypto",
+                "query_term": first_tok,
+                "resolved_symbol": f"{first_tok}/USDT",
+                "resolved_market": "crypto",
+                "resolved_subtype": "crypto_cex",
+                "candidates": [],
+            }
+
+    # If user explicitly typed a known major US ticker with no crypto hint
+    known_us = {"NVDA", "AAPL", "MSFT", "TSLA", "GOOGL", "GOOG", "AMZN", "META", "AMD", "TSM", "AVGO", "NFLX", "SPY", "QQQ", "SOXX", "SMH", "COIN", "MSTR", "PLTR", "PDD", "BABA"}
+    if not crypto_query and detected_market != "crypto" and latin_tokens and latin_tokens[0] in known_us:
+        return {
+            "status": "exact",
+            "detected_market": "us_stock",
+            "query_term": latin_tokens[0],
+            "resolved_symbol": latin_tokens[0],
+            "resolved_market": "us_stock",
+            "resolved_subtype": "us_stock",
+            "candidates": [],
+        }
+
+    # 5. Live multi-market search for uncertain/unlisted tokens or Chinese company names!
+    search_latin = crypto_query or (latin_tokens[0] if latin_tokens else "")
+    stripped_cn = _CN_FILLER_RE.sub(" ", cleaned)
+    cn_terms = [c for c in re.findall(r"[\u4e00-\u9fa5]{2,8}", stripped_cn) if len(c) >= 2]
+
+    candidates: list[dict[str, Any]] = []
+    if search_latin:
+        tasks = []
+        if detected_market in ("crypto", "all"):
+            tasks.append(_search_crypto_cex_and_dex(search_latin))
+        if detected_market != "crypto":
+            tasks.append(_search_eastmoney_candidates(search_latin, market_filter=detected_market))
+        nested = await asyncio.gather(*tasks)
+        for grp in nested:
+            candidates.extend(grp)
+    elif cn_terms:
+        em_cands = await _search_eastmoney_candidates(cn_terms[0], market_filter=detected_market)
+        candidates.extend(em_cands)
+
+    # Decide exact vs ambiguous vs unresolved
+    if not candidates:
+        # Pure macro/sector question without a ticker?
+        if not search_latin and not cn_terms:
+            sec = resolve_sector_from_prompt(cleaned, detected_market)
+            if sec:
+                return {
+                    "status": "non_ticker",
+                    "detected_market": sec[1],
+                    "query_term": cleaned[:60],
+                    "resolved_symbol": sec[0],
+                    "resolved_market": sec[1],
+                    "resolved_subtype": "sector",
+                    "candidates": [],
+                }
+            return {
+                "status": "non_ticker",
+                "detected_market": "macro" if detected_market == "all" else detected_market,
+                "query_term": cleaned[:60],
+                "resolved_symbol": "MACRO",
+                "resolved_market": "macro",
+                "resolved_subtype": "macro",
+                "candidates": [],
+            }
+        return {
+            "status": "unresolved",
+            "detected_market": detected_market,
+            "query_term": search_latin or (cn_terms[0] if cn_terms else cleaned[:30]),
+            "reason": f"未在主流交易所（Binance / OKX / 链上 DEX / 沪深港美股）检索到「{search_latin or (cn_terms[0] if cn_terms else cleaned[:20])}」的有效交易标的，请核对拼写、补充合约地址或改用行业/宏观主题研判。",
+            "candidates": [],
+        }
+
+    # Exact fast-path ONLY when we have an unambiguous high-confidence single primary CEX listing
+    # (and not a super-short 2-3 char fragment like "MA"/"MAG" that could be an IME typo!)
+    is_short_fragment = bool(search_latin and len(search_latin) <= 3 and len(cleaned) <= 5)
+    top = candidates[0]
+    if (
+        not is_short_fragment
+        and top.get("asset_subtype") == "crypto_cex"
+        and detected_market == "crypto"
+    ):
+        return {
+            "status": "exact",
+            "detected_market": "crypto",
+            "query_term": search_latin,
+            "resolved_symbol": top["symbol"],
+            "resolved_market": "crypto",
+            "resolved_subtype": "crypto_cex",
+            "resolved_meta": top.get("asset_meta") or {},
+            "candidates": candidates[:5],
+        }
+
+    # Otherwise: show crisp disambiguation modal so user confirms exact market & token!
+    q_label = search_latin or (cn_terms[0] if cn_terms else cleaned[:24])
+    if is_short_fragment:
+        reason = f"输入「{q_label}」较短，可能存在跨市场重名或输入未完成，请确认目标标的："
+    elif detected_market == "crypto" and top.get("asset_subtype") == "crypto_dex":
+        reason = f"「{q_label}」未在 Binance/OKX 主流现货上架，已在链上 DEX 检索到以下活跃池，请选择你要分析的具体链与代币："
+    else:
+        reason = f"检索到多个与「{q_label}」相关的跨市场标的，请先确认市场与具体代码再开始深度推演："
+
+    return {
+        "status": "ambiguous",
+        "detected_market": detected_market,
+        "query_term": q_label,
+        "reason": reason,
+        "candidates": candidates[:6],
+    }

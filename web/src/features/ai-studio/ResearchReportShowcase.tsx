@@ -17,6 +17,7 @@ import {
   Scale,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -58,6 +59,8 @@ export interface ResearchReportShowcaseProps {
   activeModel: string;
   onRefillPrompt: (promptText: string) => void;
   onTriggerRun: (symbol: string, promptText?: string) => void;
+  onCancelRun?: (runId: number) => void;
+  cancelling?: boolean;
   onDeleteRun?: (runId: number) => void;
   onOpenRag?: () => void;
 }
@@ -173,6 +176,8 @@ export function ResearchReportShowcase({
   activeModel,
   onRefillPrompt,
   onTriggerRun,
+  onCancelRun,
+  cancelling = false,
   onDeleteRun,
   onOpenRag,
 }: ResearchReportShowcaseProps) {
@@ -207,13 +212,17 @@ export function ResearchReportShowcase({
   const publishSignal = usePublishResearchSignal();
   const saveToRag = useSaveResearchToRag();
 
+  // Auto-enter Fused Live Reasoning Graph Studio while running, then auto-transition to Report once completed!
   useEffect(() => {
     setConfirmDelete(false);
     setHighlightedEid(null);
-    if (!isRunWorking) {
+    if (isRunWorking) {
+      setViewMode("graph");
+    } else if (focusedRun?.status === "completed") {
+      setViewMode("report");
       setThinkingOpen(false);
     }
-  }, [focusedRun?.id, isRunWorking]);
+  }, [focusedRun?.id, focusedRun?.status, isRunWorking]);
 
   useEffect(() => {
     if (!isRunWorking) return;
@@ -285,9 +294,21 @@ export function ResearchReportShowcase({
     `${resolvedSymbol} 深度投研分析`;
 
   const displayModel =
+    (typeof focusedRun?.runtime_config?.llm_model === "string" && focusedRun.runtime_config.llm_model) ||
     (typeof focusedRun?.runtime_config?.llm_provider === "string" && focusedRun.runtime_config.llm_provider) ||
     activeModel ||
     "LLM";
+
+  const marketProfileLabel =
+    liveStage?.market_profile ||
+    (typeof orchTrace?.market_profile === "string" ? orchTrace.market_profile : "") ||
+    marketMeta.shortLabel;
+
+  const appliedSkills: string[] = useMemo(() => {
+    const fromTrace = Array.isArray(orchTrace?.skills_applied) ? (orchTrace.skills_applied as string[]) : [];
+    const fromLive = Array.isArray(liveStage?.skills_applied) ? liveStage.skills_applied : [];
+    return fromTrace.length >= fromLive.length ? fromTrace : fromLive;
+  }, [orchTrace, liveStage]);
 
   const displayTimeframe =
     (typeof focusedRun?.runtime_config?.timeframe === "string" && focusedRun.runtime_config.timeframe) || "1d";
@@ -357,17 +378,25 @@ export function ResearchReportShowcase({
   if (!focusedRun) return null;
 
   const activeOpinionEntry = opinions.find(([k]) => k === selectedAnalystKey) ?? opinions[0];
+  const isFusedGraphStage = viewMode === "graph" || isRunWorking;
 
   return (
-    <div className="mx-auto w-full max-w-[880px] space-y-6 pb-8">
+    <div
+      className={cn(
+        "mx-auto w-full space-y-6 pb-8 transition-[max-width] duration-200",
+        isFusedGraphStage ? "max-w-[1260px]" : "max-w-[880px]"
+      )}
+    >
       {/* 1. Minimal Sticky-Feel Thread Top Bar (Flat, zero box clutter) */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {!isMacroOrBoard && <SymbolIcon symbol={resolvedSymbol} size={22} />}
           <span className="font-mono text-[13px] font-semibold text-text">
             {resolvedSymbol}
           </span>
-          <span className="text-text-3">·</span>
+          <span className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-text-2">
+            {marketProfileLabel}
+          </span>
           <span className="text-[12.5px] font-medium text-accent-text">{modeBadge}</span>
           <span className="hidden text-text-3 sm:inline">·</span>
           <span className="hidden font-mono text-[11.5px] text-text-3 sm:inline">
@@ -376,34 +405,48 @@ export function ResearchReportShowcase({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Clean View Switcher: Report vs Real Graph */}
-          <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-[12px]">
+          {isRunWorking && onCancelRun && (
             <button
               type="button"
-              onClick={() => setViewMode("report")}
-              className={cn(
-                "rounded-md px-2.5 py-1 font-medium transition",
-                viewMode === "report"
-                  ? "bg-card text-text shadow-sm"
-                  : "text-text-2 hover:text-text"
-              )}
+              disabled={cancelling}
+              onClick={() => onCancelRun(focusedRun.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-bear/50 bg-bear-soft/75 px-3 py-1.5 text-[12px] font-semibold text-bear transition hover:bg-bear hover:text-white disabled:opacity-50"
             >
-              研报正文
+              <Square className="size-3 fill-current" />
+              <span>{cancelling ? "正在终止…" : "终止推演"}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("graph")}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition",
-                viewMode === "graph"
-                  ? "bg-card text-text shadow-sm"
-                  : "text-text-2 hover:text-text"
-              )}
-            >
-              <Network className="size-3.5" />
-              推演图谱
-            </button>
-          </div>
+          )}
+
+          {/* Clean View Switcher: Report vs Fused Graph & Thinking Studio */}
+          {!isRunWorking && (
+            <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-[12px]">
+              <button
+                type="button"
+                onClick={() => setViewMode("report")}
+                className={cn(
+                  "rounded-md px-2.5 py-1 font-medium transition",
+                  viewMode === "report"
+                    ? "bg-card text-text shadow-sm"
+                    : "text-text-2 hover:text-text"
+                )}
+              >
+                研报正文
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("graph")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition",
+                  viewMode === "graph"
+                    ? "bg-card text-text shadow-sm"
+                    : "text-text-2 hover:text-text"
+                )}
+              >
+                <Network className="size-3.5" />
+                推演图谱与过程
+              </button>
+            </div>
+          )}
 
           {focusedRun.status === "completed" && report && !isRunWorking && (
             <>
@@ -498,16 +541,102 @@ export function ResearchReportShowcase({
         {displayPrompt}
       </h1>
 
-      {/* 3. Main View Switch: Real Graph vs Perplexity Magazine Report */}
+      {/* 3. Main View Switch: Fused Live Reasoning Graph + Thinking Process Studio vs Editorial Report */}
       <AnimatePresence mode="wait">
-        {viewMode === "graph" ? (
+        {isFusedGraphStage ? (
           <motion.div
             key="graph"
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.16 }}
+            className="space-y-4"
           >
+            {/* Fused Top Live Progress & Market Skill Routing Strip */}
+            <section className="space-y-3.5 rounded-xl border border-accent/25 bg-surface/45 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-semibold text-text">
+                  {isRunWorking ? (
+                    <Loader2 className="size-4 shrink-0 animate-spin text-accent-text" />
+                  ) : focusedRun.status === "completed" ? (
+                    <CheckCircle2 className="size-4 shrink-0 text-bull" />
+                  ) : (
+                    <ShieldAlert className="size-4 shrink-0 text-bear" />
+                  )}
+                  <span className="truncate">
+                    {isRunWorking
+                      ? liveStage?.detail || "多智能体正在按市场专属工具链并行取证与推理…"
+                      : focusedRun.status === "completed"
+                      ? `推演已完成（${toolCalls.length} 条实盘证据 · ${debateTranscript.length} 轮对抗）— 点击「研报正文」查看完整结论`
+                      : focusedRun.error_message || "推演已终止或异常"}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2 font-mono text-[11.5px] text-text-2">
+                  {isRunWorking && (
+                    <span className="tnum rounded-md border border-accent/35 bg-accent-soft px-2 py-0.5 font-semibold text-accent-text">
+                      阶段 {Math.min(activeStageNum, 4)}/4 · {elapsedSec.toFixed(1)}s
+                    </span>
+                  )}
+                  {!isRunWorking && totalLatencyMs && (
+                    <span>{(totalLatencyMs / 1000).toFixed(1)}s</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Active Market Profile + Mounted Skills Pills */}
+              {appliedSkills.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-mono text-text-3">已装载市场技能：</span>
+                  {appliedSkills.map((sk) => (
+                    <span
+                      key={sk}
+                      className="rounded-md border border-accent/30 bg-accent-soft/50 px-2 py-0.5 font-mono text-accent-text"
+                    >
+                      {sk}
+                    </span>
+                  ))}
+                  {toolCalls.length > 0 && (
+                    <span className="ml-auto font-mono text-bull">
+                      实时证据账本 {toolCalls.length} 条
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Compact 4-Step Horizontal Stage Stepper */}
+              <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                {liveStages.map((st) => {
+                  const done = st.num < activeStageNum;
+                  const current = st.num === activeStageNum && isRunWorking;
+                  return (
+                    <div
+                      key={st.num}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 transition",
+                        done
+                          ? "border-bull/35 bg-bull-soft/25"
+                          : current
+                          ? "border-accent/55 bg-accent-soft/45"
+                          : "border-border bg-card/50 opacity-75"
+                      )}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10.5px]">
+                        <span className={cn("font-semibold", done ? "text-bull" : current ? "text-accent-text" : "text-text-3")}>
+                          {done ? "✓" : current ? "●" : "○"} 阶段 {st.num}
+                        </span>
+                        <span className="text-text-3">
+                          {done ? "完成" : current ? "进行中" : "待接力"}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[12px] font-semibold text-text">{st.label}</div>
+                      <div className="truncate font-mono text-[10.5px] text-text-3">{st.detail}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Fused Interactive DAG Execution Graph + Synchronized Node Inspector */}
             <AIReasoningTheater
               runs={runs}
               activeRunId={focusedRun.id}
@@ -523,6 +652,54 @@ export function ResearchReportShowcase({
               onTriggerRun={onTriggerRun}
               onExpandRun={() => setViewMode("report")}
             />
+
+            {/* Synchronized Real-Time Evidence Ledger & Live Debate Stream directly below Graph */}
+            {(toolCalls.length > 0 || debateTranscript.length > 0) && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {toolCalls.length > 0 && (
+                  <section className="space-y-2 rounded-xl border border-border bg-surface/40 p-4">
+                    <div className="flex items-center justify-between text-[12px] font-semibold text-text">
+                      <span className="flex items-center gap-1.5">
+                        <Database className="size-3.5 text-bull" />
+                        实盘工具取证流（{toolCalls.length}）
+                      </span>
+                      <span className="font-mono text-[10.5px] text-text-3">REAL TELEMETRY</span>
+                    </div>
+                    <div className="max-h-[240px] space-y-1.5 overflow-y-auto pr-1">
+                      {toolCalls.map((tc) => (
+                        <div key={`${tc.evidence_id}-${tc.tool}`} className="flex items-baseline gap-2 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-[11.5px] text-text-2">
+                          <span className="shrink-0 font-mono text-[10.5px] font-bold text-bull">[{tc.evidence_id}]</span>
+                          <span className="shrink-0 font-mono text-[10.5px] text-text-3">{tc.tool}</span>
+                          <span className="min-w-0 flex-1 truncate">{tc.summary}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-text-3">{tc.latency_ms}ms</span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {debateTranscript.length > 0 && (
+                  <section className="space-y-2 rounded-xl border border-border bg-surface/40 p-4">
+                    <div className="flex items-center justify-between text-[12px] font-semibold text-text">
+                      <span className="flex items-center gap-1.5">
+                        <Scale className="size-3.5 text-accent-text" />
+                        多空实时交锋实录（{debateTranscript.length} 轮）
+                      </span>
+                    </div>
+                    <div className="max-h-[240px] space-y-2 overflow-y-auto pr-1">
+                      {debateTranscript.map((turn, idx) => (
+                        <div key={idx} className="rounded-lg border border-border/70 bg-card/70 p-2.5 text-[12px] leading-relaxed text-text-2">
+                          <div className={cn("mb-1 font-mono text-[11px] font-semibold", turn.speaker === "bull" ? "text-bull" : "text-bear")}>
+                            第 {turn.round} 轮 · {turn.label}
+                          </div>
+                          <p className="line-clamp-4 whitespace-pre-wrap">{turn.content}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </div>
+            )}
           </motion.div>
         ) : (
           <motion.div
@@ -739,8 +916,20 @@ export function ResearchReportShowcase({
               </section>
             )}
 
-            {/* B. Error State (Strict: Zero Fake Report) */}
-            {!isRunWorking && (focusedRun.status === "failed" || (!report && !reportLoading)) && (
+            {/* B. Cancelled / Error State (Strict: Zero Fake Report) */}
+            {!isRunWorking && focusedRun.status === "cancelled" ? (
+              <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-5">
+                <div className="space-y-1">
+                  <div className="text-[14px] font-semibold text-text">本次推演已由你手动终止</div>
+                  <p className="text-[12.5px] text-text-2">
+                    后台任务已停止，你可以将原问题填回输入框修改后重新发起。
+                  </p>
+                </div>
+                <VoltButton size="sm" variant="primary" onClick={() => onRefillPrompt(displayPrompt)}>
+                  <RotateCcw className="size-3.5" /> 修改并重新发起
+                </VoltButton>
+              </section>
+            ) : !isRunWorking && (focusedRun.status === "failed" || (!report && !reportLoading)) && (
               <section className="space-y-3 rounded-xl border border-bear/35 bg-bear-soft/20 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[14.5px] font-semibold text-text">

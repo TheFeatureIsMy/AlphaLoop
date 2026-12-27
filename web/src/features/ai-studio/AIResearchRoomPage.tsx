@@ -6,6 +6,8 @@ import {
   ArrowUp,
   BookMarked,
   BookOpen,
+  Check,
+  ChevronDown,
   Compass,
   Flame,
   FlaskConical,
@@ -14,16 +16,25 @@ import {
   Search,
   Settings2,
   SlidersHorizontal,
+  Square,
+  Star,
   Target,
   Trash2,
 } from "lucide-react";
+import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import {
   useAdminProviders,
   useAIResearchRuns,
+  useCancelResearchRun,
   useCreateResearchRunV2,
   useDeleteResearchRun,
   useExecuteResearchRunV2,
+  useResearchModels,
+  useResolveResearchTarget,
+  useSetResearchDefaultModel,
+  type ResearchTargetCandidate,
+  type ResolveResearchTargetResponse,
 } from "@/lib/hooks";
 import { useMarketScope } from "@/lib/market";
 import { resolvePromptTarget } from "@/lib/symbolResolver";
@@ -103,12 +114,21 @@ const ANALYST_OPTIONS = [
 
 function ratingDotClass(rating: string | null, status?: string): string {
   if (status === "running" || status === "pending") return "bg-accent animate-pulse";
+  if (status === "cancelled") return "bg-text-3";
   if (status === "failed") return "bg-bear";
   const k = (rating ?? "").toLowerCase();
   if (k === "buy" || k === "overweight") return "bg-bull";
   if (k === "sell" || k === "underweight") return "bg-bear";
   return "bg-warn";
 }
+
+const MARKET_BADGE_CN: Record<string, string> = {
+  crypto: "Crypto",
+  a_share: "A 股",
+  hk_stock: "港股",
+  us_stock: "美股",
+  macro: "宏观/主题",
+};
 
 export default function AIResearchRoomPage() {
   const queryClient = useQueryClient();
@@ -120,8 +140,12 @@ export default function AIResearchRoomPage() {
 
   const { data: runs } = useAIResearchRuns();
   const { data: providers } = useAdminProviders();
+  const { data: researchModelsData } = useResearchModels();
+  const setDefaultModel = useSetResearchDefaultModel();
+  const resolveTarget = useResolveResearchTarget();
   const createV2 = useCreateResearchRunV2();
   const execV2 = useExecuteResearchRunV2();
+  const cancelRun = useCancelResearchRun();
   const deleteRun = useDeleteResearchRun();
 
   const [workspaceTab, setWorkspaceTab] = useState<"debate" | "factors" | "rag">("debate");
@@ -133,6 +157,16 @@ export default function AIResearchRoomPage() {
   const [draftPrompt, setDraftPrompt] = useState("");
   const [followUpPrompt, setFollowUpPrompt] = useState("");
   const [paramsOpen, setParamsOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [selectedModelOverride, setSelectedModelOverride] = useState<string | null>(null);
+  const [disambigState, setDisambigState] = useState<{
+    prompt: string;
+    mode: ResearchModeId;
+    horizon: ResearchHorizonId;
+    philosophy?: string;
+    resolution: ResolveResearchTargetResponse;
+  } | null>(null);
+  const isComposingRef = useRef(false);
 
   const [researchMode, setResearchMode] = useState<ResearchModeId>("target_trading");
   const [researchHorizon, setResearchHorizon] = useState<ResearchHorizonId>("medium");
@@ -154,19 +188,36 @@ export default function AIResearchRoomPage() {
     [llmProviders]
   );
   const chosenModelKey = String(activeLlmProvider?.provider_name ?? "packyapi");
-  const activeModelDisplay = String(
+  const savedDefaultModel = String(
     (activeLlmProvider?.config as Record<string, unknown> | undefined)?.model || chosenModelKey
   );
+  const activeModelDisplay = selectedModelOverride || savedDefaultModel;
   const isLlmHealthy = Boolean(
     activeLlmProvider && activeLlmProvider.enabled !== false && String(activeLlmProvider.status) === "active"
   );
   const llmLastError = activeLlmProvider?.last_error ? String(activeLlmProvider.last_error) : null;
 
+  const modelChoices = useMemo(() => {
+    const provs = researchModelsData?.providers ?? [];
+    const activeProv = provs.find((p) => p.provider_name === chosenModelKey) ?? provs[0];
+    const discovered = (activeProv?.models ?? []).map((m) => m.id).filter(Boolean);
+    const curated = [
+      savedDefaultModel,
+      "claude-sonnet-4-6",
+      "claude-opus-4-8",
+      "gpt-6.2-astra",
+      "gpt-6-astra",
+      "gemini-3.5-flash",
+      ...discovered,
+    ].filter((m, idx, arr) => m && m !== "packyapi" && arr.indexOf(m) === idx);
+    return curated.slice(0, 24);
+  }, [researchModelsData, chosenModelKey, savedDefaultModel]);
+
   const hasActiveRun = useMemo(
     () => (runs ?? []).some((r) => r.status === "running" || r.status === "pending"),
     [runs]
   );
-  const busy = createV2.isPending || execV2.isPending || hasActiveRun;
+  const busy = resolveTarget.isPending || createV2.isPending || execV2.isPending || hasActiveRun;
   const trackedRunStatusRef = useRef<Record<number, string>>({});
 
   useEffect(() => {
@@ -215,17 +266,67 @@ export default function AIResearchRoomPage() {
     return [...all].sort((a, b) => b.id - a.id)[0] ?? null;
   }, [runs, selectedRunId, composingNew]);
 
-  const launchResearch = (
+  const executeConfirmedResearch = (params: {
+    prompt: string;
+    symbol: string;
+    market: string;
+    mode: ResearchModeId;
+    horizon: ResearchHorizonId;
+    philosophy?: string;
+    assetSubtype?: string;
+    assetMeta?: Record<string, unknown>;
+  }) => {
+    const today = new Date().toISOString().slice(0, 10);
+    setDisambigState(null);
+    setComposingNew(false);
+    setDraftPrompt("");
+    setFollowUpPrompt("");
+    setWorkspaceTab("debate");
+
+    createV2.mutate(
+      {
+        symbol: params.symbol,
+        market: params.market,
+        timeframe,
+        analysis_date: today,
+        selected_analysts: analysts,
+        llm_provider: chosenModelKey,
+        llm_model: activeModelDisplay !== chosenModelKey ? activeModelDisplay : undefined,
+        max_debate_rounds: debateRounds,
+        max_risk_rounds: riskRounds,
+        user_prompt: params.prompt,
+        research_mode: params.mode,
+        research_horizon: params.horizon,
+        investment_philosophy: params.philosophy,
+        asset_subtype: params.assetSubtype,
+        asset_meta: params.assetMeta,
+      },
+      {
+        onSuccess: (run) => {
+          setSelectedRunId(run.id);
+          notify("已开始深度研究", `#${run.id} · ${run.symbol} (${activeModelDisplay}) 正在实时推演`, "amber");
+          execV2.mutate(run.id, {
+            onError: (e) => notify("启动研究失败", e instanceof Error ? e.message : "请检查模型配置", "bear"),
+          });
+        },
+        onError: (e) => notify("创建研究失败", e instanceof Error ? e.message : "请求失败", "bear"),
+      }
+    );
+  };
+
+  const launchResearch = async (
     rawText: string,
     opts?: {
       explicitSymbol?: string;
+      explicitMarket?: string;
       modeOverride?: ResearchModeId;
       horizonOverride?: ResearchHorizonId;
       philosophyOverride?: string;
+      skipDisambiguation?: boolean;
     }
   ) => {
     if (busy) {
-      notify("推演进行中", "请等待当前后台研究完成后再发起下一项。", "amber");
+      notify("推演进行中", "请先等待当前推演完成，或点击「终止推演」后再发起。", "amber");
       return;
     }
     const trimmed = rawText.trim();
@@ -236,61 +337,85 @@ export default function AIResearchRoomPage() {
     }
 
     const mode = opts?.modeOverride ?? researchMode;
-    const horizon = opts?.horizonOverride ?? (mode === "board_screening" ? "short" : mode === "philosophy" ? "long" : researchHorizon);
+    const horizon =
+      opts?.horizonOverride ??
+      (mode === "board_screening" ? "short" : mode === "philosophy" ? "long" : researchHorizon);
     const phil = opts?.philosophyOverride ?? (mode === "philosophy" ? investmentPhilosophy : undefined);
 
-    const targetInput = opts?.explicitSymbol
-      ? opts.explicitSymbol.startsWith("SECTOR:")
-        ? opts.explicitSymbol
-        : `@${opts.explicitSymbol}`
-      : trimmed;
-    const resolved = resolvePromptTarget(targetInput, meta.defaultSymbol, market);
-    const requestSymbol = opts?.explicitSymbol
-      ? opts.explicitSymbol
-      : resolved.matchedExplicit
-      ? resolved.symbol
-      : "AUTO";
-    const resolvedMarket =
-      market === "all"
-        ? resolved.matchedExplicit
-          ? resolved.market
-          : "all"
-        : resolved.matchedExplicit && resolved.market !== market
-        ? resolved.market
-        : market;
+    // Explicit target from quick follow-up or card -> run directly
+    if (opts?.explicitSymbol || opts?.skipDisambiguation) {
+      const targetInput = opts?.explicitSymbol
+        ? opts.explicitSymbol.startsWith("SECTOR:")
+          ? opts.explicitSymbol
+          : `@${opts.explicitSymbol}`
+        : trimmed;
+      const resolved = resolvePromptTarget(targetInput, meta.defaultSymbol, market);
+      executeConfirmedResearch({
+        prompt: trimmed,
+        symbol: opts?.explicitSymbol ?? (resolved.matchedExplicit ? resolved.symbol : "AUTO"),
+        market: opts?.explicitMarket ?? (resolved.matchedExplicit ? resolved.market : market),
+        mode,
+        horizon,
+        philosophy: phil,
+      });
+      return;
+    }
 
-    const today = new Date().toISOString().slice(0, 10);
-    setComposingNew(false);
-    setDraftPrompt("");
-    setFollowUpPrompt("");
-    setWorkspaceTab("debate");
-
-    createV2.mutate(
-      {
-        symbol: requestSymbol,
-        market: resolvedMarket,
-        timeframe,
-        analysis_date: today,
-        selected_analysts: analysts,
-        llm_provider: chosenModelKey,
-        max_debate_rounds: debateRounds,
-        max_risk_rounds: riskRounds,
-        user_prompt: trimmed,
+    // Live multi-market intent & asset verification before spending LLM tokens!
+    try {
+      const resolution = await resolveTarget.mutateAsync({
+        prompt: trimmed,
+        market_hint: market,
         research_mode: mode,
-        research_horizon: horizon,
-        investment_philosophy: phil,
-      },
-      {
-        onSuccess: (run) => {
-          setSelectedRunId(run.id);
-          notify("已开始深度研究", `#${run.id} · ${run.symbol} 正在后台实时推演`, "amber");
-          execV2.mutate(run.id, {
-            onError: (e) => notify("启动研究失败", e instanceof Error ? e.message : "请检查模型配置", "bear"),
-          });
-        },
-        onError: (e) => notify("创建研究失败", e instanceof Error ? e.message : "请求失败", "bear"),
+      });
+      if (resolution.status === "exact" || resolution.status === "non_ticker") {
+        executeConfirmedResearch({
+          prompt: trimmed,
+          symbol: resolution.resolved_symbol || "AUTO",
+          market: resolution.resolved_market || resolution.detected_market || market,
+          mode,
+          horizon,
+          philosophy: phil,
+          assetSubtype: resolution.resolved_subtype || undefined,
+          assetMeta: resolution.resolved_meta,
+        });
+        return;
       }
-    );
+      // Ambiguous or unresolved -> open crisp Disambiguation Modal so user confirms exact market & token!
+      setDisambigState({
+        prompt: trimmed,
+        mode,
+        horizon,
+        philosophy: phil,
+        resolution,
+      });
+    } catch {
+      // Fallback to local resolution only if network probe itself fails
+      const resolved = resolvePromptTarget(trimmed, meta.defaultSymbol, market);
+      executeConfirmedResearch({
+        prompt: trimmed,
+        symbol: resolved.matchedExplicit ? resolved.symbol : "AUTO",
+        market: resolved.matchedExplicit ? resolved.market : market,
+        mode,
+        horizon,
+        philosophy: phil,
+      });
+    }
+  };
+
+  const handleCancelRun = (runId: number) => {
+    const targetRun = (runs ?? []).find((r) => r.id === runId);
+    cancelRun.mutate(runId, {
+      onSuccess: () => {
+        notify("已终止推演", `#${runId} 已停止，你可以修改输入后重新发起`, "amber");
+        const prevPrompt =
+          typeof targetRun?.runtime_config?.user_prompt === "string"
+            ? targetRun.runtime_config.user_prompt
+            : "";
+        if (prevPrompt) setDraftPrompt(prevPrompt);
+      },
+      onError: (e) => notify("终止失败", e instanceof Error ? e.message : "请重试", "bear"),
+    });
   };
 
   const handleFollowUpSubmit = () => {
@@ -434,7 +559,19 @@ export default function AIResearchRoomPage() {
                         </div>
                       </div>
 
-                      {canDelete && (
+                      {!canDelete ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCancelRun(r.id);
+                          }}
+                          className="shrink-0 rounded p-1 text-bear transition hover:bg-bear-soft"
+                          title="终止此推演"
+                        >
+                          <Square className="size-3 fill-current" />
+                        </button>
+                      ) : (
                         confirmDeleteRunId === r.id ? (
                           <button
                             type="button"
@@ -645,32 +782,131 @@ export default function AIResearchRoomPage() {
                     </div>
                   )}
 
-                  {/* Main Chat-Style Composer */}
+                  {/* Main Chat-Style Composer (with strict CJK IME Enter protection + Inline Model Switcher) */}
                   <div className="rounded-2xl border border-border bg-card p-3 shadow-card transition focus-within:border-accent/55">
                     <textarea
                       rows={3}
                       value={draftPrompt}
                       onChange={(e) => setDraftPrompt(e.target.value)}
+                      onCompositionStart={() => {
+                        isComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        isComposingRef.current = false;
+                      }}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+                          return;
+                        }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
-                          launchResearch(draftPrompt);
+                          void launchResearch(draftPrompt);
                         }
                       }}
                       placeholder={activeModeMeta.placeholder}
                       className="w-full resize-none bg-transparent px-1.5 py-1 text-[14.5px] leading-relaxed text-text placeholder:text-text-3 focus:outline-none"
                     />
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-md bg-surface px-2.5 py-1 font-mono text-[11.5px] text-text-2">
+                      <div className="relative flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setModelPickerOpen((v) => !v)}
+                          title={llmLastError || "点击直接切换本次推演模型或设为默认"}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11.5px] transition",
+                            isLlmHealthy
+                              ? "border-border bg-surface text-text-2 hover:border-accent/50 hover:text-text"
+                              : activeLlmProvider
+                              ? "border-bear/40 bg-bear-soft/40 text-bear"
+                              : "border-warn/40 bg-warn/10 text-warn"
+                          )}
+                        >
                           <span
                             className={cn(
                               "size-1.5 rounded-full",
                               isLlmHealthy ? "bg-bull" : activeLlmProvider ? "bg-bear" : "bg-warn"
                             )}
                           />
-                          {activeModelDisplay}
-                        </span>
+                          <span>{activeModelDisplay}</span>
+                          <ChevronDown className="size-3 opacity-70" />
+                        </button>
+
+                        {modelPickerOpen && (
+                          <div className="absolute bottom-full left-0 z-40 mb-2 w-[300px] rounded-xl border border-border bg-card p-2 shadow-xl">
+                            <div className="mb-1.5 flex items-center justify-between px-2 py-1 text-[11px] text-text-3">
+                              <span>切换推演模型（{chosenModelKey}）</span>
+                              <Link
+                                to="/settings?tab=connections&group=model"
+                                onClick={() => setModelPickerOpen(false)}
+                                className="text-accent-text hover:underline"
+                              >
+                                管理密钥
+                              </Link>
+                            </div>
+                            <div className="max-h-[240px] space-y-0.5 overflow-y-auto pr-0.5">
+                              {modelChoices.map((mid) => {
+                                const isCurrent = activeModelDisplay === mid;
+                                const isSavedDefault = savedDefaultModel === mid;
+                                return (
+                                  <div
+                                    key={mid}
+                                    className={cn(
+                                      "flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-[12px] transition",
+                                      isCurrent ? "bg-accent-soft/60 text-text" : "text-text-2 hover:bg-surface"
+                                    )}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedModelOverride(mid);
+                                        setModelPickerOpen(false);
+                                        notify("已切换模型", `本次推演将使用 ${mid}`, "bull");
+                                      }}
+                                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-mono text-[11.5px]"
+                                    >
+                                      {isCurrent ? (
+                                        <Check className="size-3.5 shrink-0 text-accent-text" />
+                                      ) : (
+                                        <span className="size-3.5 shrink-0" />
+                                      )}
+                                      <span className="truncate">{mid}</span>
+                                    </button>
+                                    {isSavedDefault ? (
+                                      <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-3">
+                                        默认
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={setDefaultModel.isPending}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setDefaultModel.mutate(
+                                            { provider_name: chosenModelKey, model: mid },
+                                            {
+                                              onSuccess: () => {
+                                                setSelectedModelOverride(mid);
+                                                setModelPickerOpen(false);
+                                                notify("已设为默认模型", `${mid} 已保存为全局默认模型`, "bull");
+                                              },
+                                              onError: (err) =>
+                                                notify("保存失败", err instanceof Error ? err.message : "请重试", "bear"),
+                                            }
+                                          );
+                                        }}
+                                        className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-text-3 hover:bg-surface hover:text-accent-text"
+                                        title="设为全局默认模型"
+                                      >
+                                        <Star className="size-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => setParamsOpen((v) => !v)}
@@ -687,11 +923,11 @@ export default function AIResearchRoomPage() {
                       <button
                         type="button"
                         disabled={busy || !draftPrompt.trim()}
-                        onClick={() => launchResearch(draftPrompt)}
+                        onClick={() => void launchResearch(draftPrompt)}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-[13px] font-semibold text-on-accent transition hover:bg-accent-light disabled:opacity-40"
                       >
                         {busy ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-                        <span>开始研究</span>
+                        <span>{resolveTarget.isPending ? "核验标的中…" : "开始研究"}</span>
                       </button>
                     </div>
 
@@ -800,11 +1036,13 @@ export default function AIResearchRoomPage() {
                     setDraftPrompt(p);
                   }}
                   onTriggerRun={(sym, p) =>
-                    launchResearch(p || `@${sym} 深度分析估值、趋势与风险`, {
+                    void launchResearch(p || `@${sym} 深度分析估值、趋势与风险`, {
                       explicitSymbol: sym,
                       modeOverride: "target_trading",
                     })
                   }
+                  onCancelRun={handleCancelRun}
+                  cancelling={cancelRun.isPending}
                   onDeleteRun={handleDeleteRun}
                   onOpenRag={() => setWorkspaceTab("rag")}
                 />
@@ -820,7 +1058,16 @@ export default function AIResearchRoomPage() {
                     type="text"
                     value={followUpPrompt}
                     onChange={(e) => setFollowUpPrompt(e.target.value)}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      isComposingRef.current = false;
+                    }}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+                        return;
+                      }
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         handleFollowUpSubmit();
@@ -844,6 +1091,109 @@ export default function AIResearchRoomPage() {
           </div>
         )}
       </main>
+
+      {/* Interactive Target Disambiguation Modal (Prevents blind symbol guessing like MAGMA -> TKNQ) */}
+      <ObsidianModal
+        open={Boolean(disambigState)}
+        onClose={() => setDisambigState(null)}
+        title="请确认本次投研目标与市场"
+        subtitle={disambigState?.resolution.reason}
+        maxWidth="max-w-xl"
+      >
+        {disambigState && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-border bg-surface/60 px-3.5 py-2.5 text-[12.5px] text-text-2">
+              <span className="font-mono text-[11px] text-text-3">你的提问：</span>
+              <span className="text-text">{disambigState.prompt}</span>
+            </div>
+
+            {disambigState.resolution.candidates.length > 0 ? (
+              <div className="space-y-2">
+                <div className="text-[12px] font-medium text-text-2">
+                  点击最匹配的真实标的，系统将自动装载对应市场的专属工具与技能：
+                </div>
+                <div className="max-h-[300px] space-y-2 overflow-y-auto pr-0.5">
+                  {disambigState.resolution.candidates.map((cand: ResearchTargetCandidate, idx: number) => (
+                    <button
+                      key={`${cand.symbol}-${cand.exchange_or_chain}-${idx}`}
+                      type="button"
+                      onClick={() =>
+                        executeConfirmedResearch({
+                          prompt: disambigState.prompt,
+                          symbol: cand.symbol,
+                          market: cand.market,
+                          mode: disambigState.mode,
+                          horizon: disambigState.horizon,
+                          philosophy: disambigState.philosophy,
+                          assetSubtype: cand.asset_subtype,
+                          assetMeta: cand.asset_meta,
+                        })
+                      }
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-3 text-left transition hover:border-accent/60 hover:bg-accent-soft/25"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-accent-text">
+                            {MARKET_BADGE_CN[cand.market] ?? cand.market}
+                          </span>
+                          <span className="font-mono text-[13px] font-bold text-text">{cand.symbol}</span>
+                          <span className="truncate text-[12.5px] text-text-2">{cand.display_name}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-3">
+                          <span>{cand.exchange_or_chain}</span>
+                          {cand.price_text && (
+                            <>
+                              <span>·</span>
+                              <span className="text-text-2">{cand.price_text}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-lg bg-accent px-2.5 py-1 text-[11.5px] font-semibold text-on-accent">
+                        选择分析
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-warn/35 bg-warn/10 px-4 py-3 text-[12.5px] text-warn">
+                未在交易所或链上池检索到完全匹配的交易代码。你可以返回补充完整代码/合约地址，或按宏观/概念主题直接展开分析。
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <button
+                type="button"
+                onClick={() => setDisambigState(null)}
+                className="rounded-lg border border-border px-3 py-1.5 text-[12px] text-text-2 transition hover:border-border-hover hover:text-text"
+              >
+                返回修改输入
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  executeConfirmedResearch({
+                    prompt: disambigState.prompt,
+                    symbol: "MACRO",
+                    market:
+                      disambigState.resolution.detected_market === "all"
+                        ? "macro"
+                        : disambigState.resolution.detected_market,
+                    mode: disambigState.mode,
+                    horizon: disambigState.horizon,
+                    philosophy: disambigState.philosophy,
+                    assetSubtype: "macro",
+                  })
+                }
+                className="rounded-lg border border-accent/40 bg-accent-soft px-3 py-1.5 text-[12px] font-medium text-accent-text transition hover:bg-accent/25"
+              >
+                不限定标的 · 按主题/概念直接研判
+              </button>
+            </div>
+          </div>
+        )}
+      </ObsidianModal>
     </div>
   );
 }
