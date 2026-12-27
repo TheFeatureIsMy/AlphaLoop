@@ -18,10 +18,10 @@ test("login, combat terminal, settings and member creation/removal", async ({ pa
   const token = await registerAndLogin(request);
   const memberName = `e2e-member-${Date.now()}`;
   await page.goto(`/?e2e_token=${token}`);
-  await expect(page.getByRole("link", { name: /作战终端/ })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
 
-  await page.getByRole("link", { name: /连接与设置/ }).click();
-  await page.getByRole("button", { name: /工作站偏好 & 告警规则/ }).click();
+  await page.getByRole("link", { name: /连接与引擎/ }).click();
+  await page.getByRole("button", { name: /工作站偏好 & 告警/ }).click();
   await page.getByRole("button", { name: "显示平台 SaaS 管理" }).click();
   await expect(page.getByText("租户", { exact: true })).toBeVisible();
 
@@ -45,7 +45,7 @@ test("login, combat terminal, settings and member creation/removal", async ({ pa
 test("create strategy and submit backtest", async ({ page, request }) => {
   const token = await registerAndLogin(request);
   await page.goto(`/?e2e_token=${token}`);
-  await page.getByRole("link", { name: /量化工厂/ }).click();
+  await page.getByRole("link", { name: /策略工坊/ }).click();
   await page.getByRole("button", { name: "新建策略" }).click();
   await page.getByPlaceholder("策略名称").fill("E2E Strategy");
   await page.getByRole("button", { name: "创建", exact: true }).click();
@@ -78,14 +78,14 @@ test("accept invite and login as the new user", async ({ browser, request }) => 
   await page.getByLabel("用户名").fill(`invite-${suffix}@example.com`);
   await page.getByLabel("密码").fill("secret123");
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.getByRole("link", { name: /作战终端/ })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
   await context.close();
 });
 
-test("whole-market radar, 24/7 scanner bootstrap, and research stats scoreboard", async ({ page, request }) => {
+test("whole-market radar, 24/7 scanner bootstrap, and journal & expectancy workbench", async ({ page, request }) => {
   const token = await registerAndLogin(request);
   await page.goto(`/?e2e_token=${token}`);
-  await expect(page.getByRole("link", { name: /作战终端/ })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
 
   await page.getByRole("button", { name: "激活 24/7 自动巡检" }).click();
   await expect(page.getByText("24/7 自动巡检已激活", { exact: false })).toBeVisible({ timeout: 10_000 });
@@ -93,6 +93,6 @@ test("whole-market radar, 24/7 scanner bootstrap, and research stats scoreboard"
   await page.getByRole("link", { name: /全景雷达/ }).click();
   await expect(page.getByRole("heading", { name: "全景反操纵雷达控制室" })).toBeVisible();
 
-  await page.getByRole("link", { name: /投研与战绩/ }).click();
-  await expect(page.getByText("信号源 Paper 真实胜率榜", { exact: false })).toBeVisible();
+  await page.getByRole("link", { name: /战绩与复盘/ }).click();
+  await expect(page.getByText("信号源期望值榜", { exact: false })).toBeVisible();
 });
