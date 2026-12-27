@@ -6,13 +6,9 @@ from unittest.mock import AsyncMock, patch
 import numpy as np
 import pandas as pd
 import pytest
-from fastapi.testclient import TestClient
 
-from app.main import app
 from app.services.backtest_robustness_service import export_dsl_to_python, run_robustness_suite
 from app.services.position_sizer import compute_position_size
-
-client = TestClient(app)
 
 
 # ── 1. R-Multiple Position Sizer ─────────────────────────────────────
@@ -122,7 +118,7 @@ def test_robustness_suite_and_python_export():
 
 # ── 3. V3 API Endpoints (Deployments, Sizer, Paper Broker, Journal, Alerts) ──
 
-def test_v3_position_size_and_export_python_endpoints():
+def test_v3_position_size_and_export_python_endpoints(client):
     resp = client.post(
         "/api/v2/brokers/position-size",
         json={
@@ -149,7 +145,7 @@ def test_v3_position_size_and_export_python_endpoints():
     assert "class BreakoutV3" in exp.json()["code"]
 
 
-def test_v3_deployments_alerts_and_journal_lifecycle():
+def test_v3_deployments_alerts_and_journal_lifecycle(client):
     # 1. Create a managed Paper DSL deployment
     dep_resp = client.post(
         "/api/v2/execution/deployments",

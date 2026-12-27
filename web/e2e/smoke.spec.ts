@@ -21,7 +21,7 @@ test("login, combat terminal, settings and member creation/removal", async ({ pa
   await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
 
   await page.getByRole("link", { name: /连接与引擎/ }).click();
-  await page.getByRole("button", { name: /工作站偏好 & 告警/ }).click();
+  await page.getByRole("tab", { name: /工作站偏好 & 告警/ }).click();
   await page.getByRole("button", { name: "显示平台 SaaS 管理" }).click();
   await expect(page.getByText("租户", { exact: true })).toBeVisible();
 
@@ -46,7 +46,7 @@ test("create strategy and submit backtest", async ({ page, request }) => {
   const token = await registerAndLogin(request);
   await page.goto(`/?e2e_token=${token}`);
   await page.getByRole("link", { name: /策略工坊/ }).click();
-  await page.getByRole("button", { name: "新建策略" }).click();
+  await page.getByRole("button", { name: "新建策略" }).first().click();
   await page.getByPlaceholder("策略名称").fill("E2E Strategy");
   await page.getByRole("button", { name: "创建", exact: true }).click();
   await expect(page.getByText("E2E Strategy", { exact: true })).toBeVisible();

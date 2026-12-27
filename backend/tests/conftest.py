@@ -66,6 +66,7 @@ import app.domain.inference  # noqa: F401
 import app.domain.mcp  # noqa: F401
 import app.domain.reconciliation  # noqa: F401
 import app.domain.archive  # noqa: F401
+import app.models.v3_execution  # noqa: F401
 
 
 @pytest.fixture(scope="session")
@@ -167,6 +168,8 @@ def client(test_engine, monkeypatch):
     # steal a command before the test polls it. Disable them for this fixture.
     import asyncio
 
+    from app.services.alert_engine_service import PriceAlertEvaluatorScheduler
+    from app.services.live_dsl_runner import LiveDSLRunnerScheduler
     from app.services.workstation_schedulers import (
         DailyOrderDigestScheduler,
         ManipulationWatcherScheduler,
@@ -190,6 +193,8 @@ def client(test_engine, monkeypatch):
     monkeypatch.setattr(MarketScannerScheduler, "start", _noop_start)
     monkeypatch.setattr(PaperSignalMarkToMarketScheduler, "start", _noop_start)
     monkeypatch.setattr(DailyOrderDigestScheduler, "start", _noop_start)
+    monkeypatch.setattr(LiveDSLRunnerScheduler, "start", _noop_start)
+    monkeypatch.setattr(PriceAlertEvaluatorScheduler, "start", _noop_start)
     monkeypatch.setattr("app.main.run_binance_ticker_stream", _noop_ticker)
     # BackgroundLoops imported the function into its own module namespace.
     monkeypatch.setattr("app.runtime_loops.run_binance_ticker_stream", _noop_ticker)
