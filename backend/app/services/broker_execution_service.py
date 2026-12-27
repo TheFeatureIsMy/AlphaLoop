@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models.provider_config import ProviderConfig
 from app.services.account_risk_firewall import AccountRiskFirewall
-from app.services.equity_market_data import infer_equity_market
+from app.services.order_ticket_notifier import normalize_market_id
 from app.services.providers.base import ProviderCategory
 from app.services.providers.config_service import ProviderConfigService
 from app.services.providers.registry import registry
@@ -17,6 +17,7 @@ from app.services.providers.registry import registry
 logger = logging.getLogger(__name__)
 
 BROKER_MARKETS: dict[str, tuple[str, ...]] = {
+    "okx": ("crypto",),
     "alpaca": ("us_stock",),
     "longport": ("hk_stock", "us_stock"),
     "futu": ("hk_stock", "us_stock"),
@@ -63,11 +64,11 @@ class BrokerExecutionService:
                     return r
             raise BrokerNotConfiguredError(f"Broker '{provider_name}' is not configured or disabled")
 
-        mkt = infer_equity_market(symbol) or "us_stock"
+        mkt = normalize_market_id(None, symbol)
         matching = [r for r in rows if mkt in BROKER_MARKETS.get(r.provider_name, ())]
         if not matching:
             raise BrokerNotConfiguredError(
-                f"No active equity broker configured for market '{mkt}' (symbol: {symbol})"
+                f"No active broker/exchange configured for market '{mkt}' (symbol: {symbol})"
             )
         matching.sort(
             key=lambda r: (1 if r.is_active else 0, int(r.priority or 0)),
@@ -85,7 +86,7 @@ class BrokerExecutionService:
         rows = self.list_broker_configs(db, tenant_id=tenant_id)
         usable = [r for r in rows if self._eligible(r)]
         routes: dict[str, dict[str, Any] | None] = {}
-        for mkt in ("a_share", "hk_stock", "us_stock"):
+        for mkt in ("crypto", "a_share", "hk_stock", "us_stock"):
             cands = sorted(
                 [r for r in usable if mkt in BROKER_MARKETS.get(r.provider_name, ())],
                 key=lambda r: (1 if r.is_active else 0, int(r.priority or 0)),
@@ -96,7 +97,7 @@ class BrokerExecutionService:
                     "provider_name": cands[0].provider_name,
                     "priority": int(cands[0].priority or 0),
                     "is_active": bool(cands[0].is_active),
-                    "mode": (cands[0].config or {}).get("mode", "paper"),
+                    "mode": (cands[0].config or {}).get("mode", "live" if mkt == "crypto" else "paper"),
                 }
                 if cands
                 else None
@@ -165,6 +166,10 @@ class BrokerExecutionService:
         limit_price: float | None = None,
         time_in_force: str = "day",
         provider_name: str | None = None,
+        td_mode: str | None = None,
+        pos_side: str | None = None,
+        tgt_ccy: str | None = None,
+        reduce_only: bool = False,
     ) -> dict[str, Any]:
         fw = AccountRiskFirewall()
         state = await fw.check("default", tenant_id=tenant_id)
@@ -182,15 +187,23 @@ class BrokerExecutionService:
         if adapter is None or not hasattr(adapter, "place_order"):
             raise BrokerNotConfiguredError(f"Adapter '{row.provider_name}' does not support order placement")
         creds = self._decrypt_creds(row)
+        order_kwargs: dict[str, Any] = {
+            "symbol": symbol,
+            "side": side,
+            "qty": qty,
+            "order_type": order_type,
+            "limit_price": limit_price,
+            "time_in_force": time_in_force,
+        }
+        if row.provider_name == "okx":
+            order_kwargs["td_mode"] = td_mode
+            order_kwargs["pos_side"] = pos_side
+            order_kwargs["tgt_ccy"] = tgt_ccy
+            order_kwargs["reduce_only"] = reduce_only
         return await adapter.place_order(
             creds,
             row.config or {},
-            symbol=symbol,
-            side=side,
-            qty=qty,
-            order_type=order_type,
-            limit_price=limit_price,
-            time_in_force=time_in_force,
+            **order_kwargs,
         )
 
     async def cancel_order(
@@ -200,6 +213,7 @@ class BrokerExecutionService:
         tenant_id: int | None,
         provider_name: str,
         order_id: str,
+        symbol: str | None = None,
     ) -> dict[str, Any]:
         rows = self.list_broker_configs(db, tenant_id=tenant_id)
         target = next((r for r in rows if r.provider_name == provider_name and self._eligible(r)), None)
@@ -208,6 +222,13 @@ class BrokerExecutionService:
         adapter = registry.get(ProviderCategory.CEX, provider_name)
         if adapter is None or not hasattr(adapter, "cancel_order"):
             raise BrokerNotConfiguredError(f"Adapter '{provider_name}' does not support order cancellation")
+        if provider_name == "okx":
+            return await adapter.cancel_order(
+                self._decrypt_creds(target),
+                target.config or {},
+                order_id,
+                symbol=symbol,
+            )
         return await adapter.cancel_order(
             self._decrypt_creds(target),
             target.config or {},

@@ -1330,6 +1330,53 @@ function InlineMcpEditor({
         </div>
       )}
 
+      {!initial && (
+        <div className="space-y-2 rounded-xl border border-accent/25 bg-accent-soft/15 p-3.5">
+          <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-accent-text">
+            官方券商 / 交易所 Agent MCP 快捷模板（点击一键填入）
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {[
+              {
+                name: "futu-official-mcp",
+                label: "富途官方 MCP（免 OpenD · 130+ 工具）",
+                url: "https://mcp.futunn.com/mcp",
+                tracks: ["fundamental"],
+              },
+              {
+                name: "binance-agentic-mcp",
+                label: "Binance Agentic MCP（OAuth 免密钥）",
+                url: "https://agent.binance.com/mcp/agentic",
+                tracks: ["momentum"],
+              },
+              {
+                name: "okx-trade-mcp",
+                label: "OKX Trade MCP（自托管 HTTP 桥接）",
+                url: "http://127.0.0.1:8788/mcp",
+                tracks: ["momentum"],
+              },
+            ].map((tpl) => (
+              <button
+                key={tpl.name}
+                type="button"
+                onClick={() => {
+                  setName(tpl.name);
+                  setLabel(tpl.label);
+                  setBaseUrl(tpl.url);
+                  setAutoTracks(tpl.tracks);
+                }}
+                className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-[11.5px] font-medium text-text transition hover:border-accent hover:text-accent-text"
+              >
+                + {tpl.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-text-3">
+            富途官方 MCP 与 Binance Agentic MCP 均使用 OAuth Bearer Token（填入下方「鉴权密钥」框即可免 OpenD / 免 API Key 直连）；OKX 标准现货与合约交易已通过原生 V5 REST 适配器内置支持。
+          </p>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <label className="space-y-1.5">
           <span className="text-[12px] font-medium text-text-2">服务器标识（英文短横线）</span>

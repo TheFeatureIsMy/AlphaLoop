@@ -838,8 +838,12 @@ export function useSubmitBrokerOrder() {
 export function useCancelBrokerOrder() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ provider_name, order_id }: { provider_name: string; order_id: string }) =>
-      api.del(`/api/v2/brokers/orders/${encodeURIComponent(provider_name)}/${encodeURIComponent(order_id)}`),
+    mutationFn: ({ provider_name, order_id, symbol }: { provider_name: string; order_id: string; symbol?: string }) => {
+      const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : "";
+      return api.del(
+        `/api/v2/brokers/orders/${encodeURIComponent(provider_name)}/${encodeURIComponent(order_id)}${qs}`
+      );
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["brokers"] });
     },

@@ -1000,6 +1000,17 @@ export interface BrokerAccountSummary {
   cash: number;
   buying_power: number;
   status: string;
+  acct_lv?: string;
+  acct_lv_label?: string;
+  pos_mode?: string;
+  pos_mode_label?: string;
+  perm?: string;
+  has_trade_perm?: boolean;
+  has_withdraw_perm?: boolean;
+  ip_whitelist?: string;
+  funding_usdt?: number;
+  trading_assets?: Array<{ ccy: string; eq: number; avail_bal: number; cash_bal: number; eq_usd: number }>;
+  funding_assets?: Array<{ ccy: string; bal: number; avail_bal: number; frozen_bal: number }>;
 }
 
 export interface BrokerPositionSummary {

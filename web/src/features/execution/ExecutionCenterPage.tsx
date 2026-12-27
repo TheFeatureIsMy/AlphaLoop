@@ -893,7 +893,7 @@ export default function ExecutionCenterPage({
                         onClick={() => setShowManualBrokerTicket((v) => !v)}
                         className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-[12px] font-semibold text-text-2 transition-colors hover:text-text"
                       >
-                        <span>应急人工证券委托（辅助通道）</span>
+                        <span>应急人工交易委托（Crypto / 美港股直连通道）</span>
                         <span className="font-mono text-[11px] text-text-3">
                           {showManualBrokerTicket ? "收起 ▴" : "展开 ▾"}
                         </span>
@@ -912,8 +912,8 @@ export default function ExecutionCenterPage({
                             <input
                               value={stkSymbol}
                               onChange={(e) => setStkSymbol(e.target.value)}
-                              placeholder="NVDA / 00700.HK / 600519.SH"
-                              aria-label="证券标的"
+                              placeholder="BTC/USDT / ETH-USDT-SWAP / NVDA"
+                              aria-label="交易标的"
                               className="rounded-lg border border-border bg-card px-2.5 py-1.5 font-mono text-[12px] text-text focus:border-accent"
                             />
                             <select
@@ -922,16 +922,16 @@ export default function ExecutionCenterPage({
                               aria-label="买卖方向"
                               className="rounded-lg border border-border bg-card px-2.5 py-1.5 font-mono text-[12px] text-text focus:border-accent"
                             >
-                              <option value="buy">买入</option>
-                              <option value="sell">卖出</option>
+                              <option value="buy">买入 / 开多</option>
+                              <option value="sell">卖出 / 开空</option>
                             </select>
                             <input
                               type="number"
-                              min="0.01"
+                              min="0.0001"
                               step="any"
                               value={stkQty}
                               onChange={(e) => setStkQty(e.target.value)}
-                              placeholder="数量 (股)"
+                              placeholder="数量 (币/张/股)"
                               aria-label="委托数量"
                               className="rounded-lg border border-border bg-card px-2.5 py-1.5 font-mono text-[12px] text-text focus:border-accent"
                             />
@@ -963,24 +963,61 @@ export default function ExecutionCenterPage({
                             className="w-full"
                             disabled={submitBrokerOrder.isPending}
                           >
-                            {submitBrokerOrder.isPending ? "委托发送中…" : "发送证券委托"}
+                            {submitBrokerOrder.isPending ? "委托发送中…" : "发送实盘/模拟委托"}
                           </VoltButton>
                         </form>
                       )}
                     </div>
 
                     {(brokerOverview?.accounts?.length ?? 0) > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-text-3">券商账户快照</div>
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-medium text-text-3">直连交易所 / 券商账户快照</div>
                         {brokerOverview!.accounts.map((acc) => (
                           <div
                             key={`${acc.provider}-${acc.account_id}`}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface/50 px-3 py-2 font-mono text-[11.5px]"
+                            className="space-y-1.5 rounded-lg border border-border bg-surface/50 px-3 py-2.5 font-mono text-[11.5px]"
                           >
-                            <span className="font-semibold text-text">{acc.provider}</span>
-                            <span className="tnum text-text-2">
-                              {acc.currency} {acc.equity.toLocaleString("zh-CN")}
-                            </span>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-semibold uppercase text-text">{acc.provider}</span>
+                                <span
+                                  className={cn(
+                                    "rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase",
+                                    acc.mode === "live"
+                                      ? "bg-bull-soft text-bull"
+                                      : "bg-accent-soft text-accent-text"
+                                  )}
+                                >
+                                  {acc.mode === "live" ? "实盘 LIVE" : "模拟 DEMO"}
+                                </span>
+                                {acc.account_id && (
+                                  <span className="truncate text-[10.5px] text-text-3">· {acc.account_id}</span>
+                                )}
+                              </div>
+                              <span className="tnum shrink-0 font-semibold text-text">
+                                {acc.currency} {acc.equity.toLocaleString("zh-CN", { maximumFractionDigits: 4 })}
+                              </span>
+                            </div>
+                            {(acc.acct_lv_label || acc.pos_mode_label || acc.perm) && (
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] text-text-3">
+                                {acc.acct_lv_label && <span>账户：{acc.acct_lv_label}</span>}
+                                {acc.pos_mode_label && <span>持仓：{acc.pos_mode_label}</span>}
+                                {acc.perm && (
+                                  <span className={acc.has_withdraw_perm ? "text-bear" : "text-bull"}>
+                                    权限：{acc.perm}
+                                  </span>
+                                )}
+                                {acc.ip_whitelist && <span>白名单：{acc.ip_whitelist}</span>}
+                              </div>
+                            )}
+                            {acc.provider === "okx" && acc.cash <= 0 && (
+                              <div className="rounded bg-warn/10 px-2 py-1 font-sans text-[11px] text-warn">
+                                交易账户可用 USDT 为 0
+                                {(acc.funding_usdt ?? 0) > 0
+                                  ? `（资金账户有 ${acc.funding_usdt} USDT，请先在 OKX App/网页划转至「交易账户」即可下单）`
+                                  : "（请在 OKX 将 USDT 划转至「交易账户」后即可触发下单）"}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -988,7 +1025,7 @@ export default function ExecutionCenterPage({
 
                     {(brokerOverview?.orders?.length ?? 0) > 0 && (
                       <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-text-3">证券挂单</div>
+                        <div className="text-[11px] font-medium text-text-3">直连委托挂单 / 近期订单</div>
                         {brokerOverview!.orders.map((ord) => {
                           const stLower = ord.status.toLowerCase();
                           const canCancel = [
@@ -996,6 +1033,7 @@ export default function ExecutionCenterPage({
                             "accepted",
                             "submitted",
                             "open",
+                            "live",
                             "pending_new",
                             "partially_filled",
                           ].includes(stLower);
@@ -1014,10 +1052,10 @@ export default function ExecutionCenterPage({
                                   disabled={cancelBrokerOrder.isPending}
                                   onClick={() =>
                                     cancelBrokerOrder.mutate(
-                                      { provider_name: ord.provider, order_id: ord.order_id },
+                                      { provider_name: ord.provider, order_id: ord.order_id, symbol: ord.symbol },
                                       {
                                         onSuccess: () =>
-                                          notify("证券委托已撤销", `${ord.symbol} #${ord.order_id}`, "amber"),
+                                          notify("委托已撤销", `${ord.symbol} #${ord.order_id}`, "amber"),
                                         onError: (e) =>
                                           notify("撤单失败", e instanceof Error ? e.message : "请重试", "bear"),
                                       }

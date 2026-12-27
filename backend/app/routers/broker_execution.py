@@ -32,8 +32,12 @@ class BrokerOrderRequest(BaseModel):
     qty: float = Field(gt=0)
     order_type: Literal["market", "limit"] = "market"
     limit_price: float | None = Field(default=None, gt=0)
-    time_in_force: Literal["day", "gtc"] = "day"
+    time_in_force: Literal["day", "gtc", "ioc", "fok", "post_only"] = "day"
     provider_name: str | None = Field(default=None, max_length=32)
+    td_mode: Literal["cash", "cross", "isolated"] | None = None
+    pos_side: Literal["long", "short", "net"] | None = None
+    tgt_ccy: Literal["base_ccy", "quote_ccy"] | None = None
+    reduce_only: bool = False
 
 
 class SignalPushConfigUpdate(BaseModel):
@@ -146,6 +150,10 @@ async def submit_broker_order(
             limit_price=body.limit_price,
             time_in_force=body.time_in_force,
             provider_name=body.provider_name,
+            td_mode=body.td_mode,
+            pos_side=body.pos_side,
+            tgt_ccy=body.tgt_ccy,
+            reduce_only=body.reduce_only,
         )
     except BrokerRiskBlockedError as exc:
         raise HTTPException(status_code=423, detail=str(exc))
@@ -159,6 +167,7 @@ async def submit_broker_order(
 async def cancel_broker_order(
     provider_name: str,
     order_id: str,
+    symbol: str | None = None,
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
@@ -170,6 +179,7 @@ async def cancel_broker_order(
             tenant_id=tenant_id,
             provider_name=provider_name,
             order_id=order_id,
+            symbol=symbol,
         )
     except BrokerNotConfiguredError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
