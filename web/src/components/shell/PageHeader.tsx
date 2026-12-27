@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
  * - Cyber Terminal Glass：Instrument Sans 24px 标题 + DecryptedText 字符解密动效 + `// ` 终端标签
  */
 export function PageHeader({
-  eyebrow,
+  eyebrow: _eyebrow,
   title,
   subtitle,
   trailing,
@@ -69,17 +69,11 @@ export function PageHeader({
   return (
     <div className={cn("border-b border-border pb-4", className)}>
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          {eyebrow && (
-            <div className="volt-eyebrow text-accent-text">
-              {eyebrow}
-              {isCyber && <span className="cyber-blink ml-1 text-accent-text">█</span>}
-            </div>
-          )}
+        <div className="min-w-0 space-y-1.5">
           <h1
             className={cn(
               "font-display leading-tight tracking-[-0.025em] text-text",
-              isCyber ? "text-[24px] font-bold" : "text-[26px] font-extrabold"
+              isCyber ? "text-[23px] font-bold" : "text-[25px] font-extrabold"
             )}
           >
             {isCyber ? (
@@ -95,7 +89,7 @@ export function PageHeader({
             )}
           </h1>
           {subtitle && (
-            <p className="max-w-[76ch] text-[12.5px] leading-relaxed text-text-2">{subtitle}</p>
+            <p className="max-w-[74ch] text-[12.5px] leading-relaxed text-text-2">{subtitle}</p>
           )}
         </div>
         {trailing && <div className="flex flex-wrap items-center gap-2">{trailing}</div>}

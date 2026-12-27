@@ -933,3 +933,20 @@ textarea.bg-transparent:focus-visible {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* Browser Surface Craft: Selection, Caret, Heading Balance & Underline Rhythm */
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+input,
+textarea {
+  caret-color: var(--accent);
+}
+a {
+  text-underline-offset: 3px;
+}
+h1,
+h2 {
+  text-wrap: balance;
+}

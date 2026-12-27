@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Bell, Menu, Search, ShieldCheck } from "lucide-react";
-import { useDashboard, useGlobalStatus, useLiveReadiness } from "@/lib/hooks";
+import { useBrokerStatus, useDashboard, useGlobalStatus, useLiveReadiness } from "@/lib/hooks";
 import { MARKET_LIST, useMarketScope } from "@/lib/market";
 import { routeByPath } from "@/lib/nav";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
@@ -18,16 +18,19 @@ export function GlobalStatusBar({
   onOpenMobileNav?: () => void;
 }) {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const currentRoute = routeByPath(pathname);
   const { data: status } = useGlobalStatus();
   const { data: readiness } = useLiveReadiness();
   const { data: dashboard } = useDashboard();
+  const { data: brokerStatus } = useBrokerStatus();
   const { market, setMarket } = useMarketScope();
   const [showNotifications, setShowNotifications] = useState(false);
 
   const exchangeOk = status?.exchange_state?.toLowerCase() === "ok";
   const riskNormal = status?.risk_state?.toLowerCase() === "normal";
-  const allHealthy = exchangeOk && riskNormal;
+  const directBroker = (brokerStatus?.brokers ?? []).find((b) => b.configured && b.is_active);
+  const allHealthy = (exchangeOk || Boolean(directBroker)) && riskNormal;
 
   const { passed: passedCount, total: totalCount } = countPassedReadinessChecks(readiness?.checks);
   const liveReady = Boolean(readiness?.can_start_live_small);
@@ -52,13 +55,21 @@ export function GlobalStatusBar({
           {currentRoute.label}
         </h1>
 
-        <span
-          title={`行情源: ${exchangeOk ? "正常" : "离线"} / 风控状态: ${riskNormal ? "正常" : status?.risk_state ?? "待检"}`}
-          className="hidden items-center gap-2 rounded-[8px] border border-border bg-card px-2.5 py-1 font-mono text-[11px] font-semibold text-text-2 sm:inline-flex"
+        <button
+          type="button"
+          onClick={() => navigate(allHealthy ? "/trade?tab=execution" : "/settings?tab=connections")}
+          title={`行情/交易通道: ${directBroker ? `${directBroker.provider_name.toUpperCase()} 直连在线` : exchangeOk ? "正常" : "待接入"} / 风控状态: ${riskNormal ? "正常" : status?.risk_state ?? "待检"}（点击直达）`}
+          className="hidden items-center gap-2 rounded-[8px] border border-border bg-card px-2.5 py-1 font-mono text-[11px] font-semibold text-text-2 transition hover:border-border-hover hover:text-text sm:inline-flex"
         >
           <span className={allHealthy ? "volt-led-bull" : "volt-led"} />
-          <span>{allHealthy ? "行情与风控正常" : "模拟 / 待机"}</span>
-        </span>
+          <span>
+            {directBroker
+              ? `${directBroker.provider_name.toUpperCase()} 直连就绪`
+              : allHealthy
+              ? "行情与风控正常"
+              : "模拟 / 待机"}
+          </span>
+        </button>
       </div>
 
       {/* Right: VOLT Sharp Market Switcher + Utilities */}

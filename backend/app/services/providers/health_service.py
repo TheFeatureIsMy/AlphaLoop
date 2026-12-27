@@ -97,6 +97,33 @@ class ProviderHealthService:
         try:
             if lightweight and hasattr(adapter, "test_connection_lightweight"):
                 result: HealthCheckResult = await adapter.test_connection_lightweight(creds, config)
+            elif lightweight and category == ProviderCategory.NOTIFICATION:
+                # Background health ticks must NEVER spam outbound chat/push messages
+                has_creds = bool(
+                    creds.get("webhook_url")
+                    or creds.get("app_token")
+                    or creds.get("bot_token")
+                    or config.get("url")
+                    or creds.get("smtp_host")
+                    or config.get("smtp_host")
+                )
+                result = HealthCheckResult(
+                    success=has_creds,
+                    status=ProviderStatus.ACTIVE if has_creds else ProviderStatus.ERROR,
+                    latency_ms=row.latency_ms,
+                    error=None if has_creds else "notification credentials/url missing",
+                    rate_limit=None,
+                )
+            elif lightweight and row.provider_name in ("bocha_search", "tavily_search", "brave_search"):
+                # Avoid burning paid commercial search API credits on periodic background ticks
+                has_key = bool(str(creds.get("api_key") or "").strip())
+                result = HealthCheckResult(
+                    success=has_key,
+                    status=ProviderStatus.ACTIVE if has_key else ProviderStatus.ERROR,
+                    latency_ms=row.latency_ms,
+                    error=None if has_key else "api_key required",
+                    rate_limit=None,
+                )
             else:
                 result = await adapter.test_connection(creds, config)
         except Exception as exc:

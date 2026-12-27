@@ -783,7 +783,7 @@ def _sync_futu_external_mcp(
 ) -> dict:
     """Create or update tenant's `futu-official-mcp` ExternalMcpServer with OAuth Bearer token."""
     from datetime import datetime, timezone
-    from app.models.external_mcp import ExternalMcpServer
+    from app.models.research_extensions import ExternalMcpServer
     from app.services.providers.categories.cex.futu import FUTU_MCP_URL
     from app.services.providers.encryption import encrypt_dict
 

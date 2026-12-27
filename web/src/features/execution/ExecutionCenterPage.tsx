@@ -71,8 +71,9 @@ const PUSH_MODE_LABELS: Record<string, string> = {
 };
 
 const REASON_LABELS: Record<string, string> = {
-  freqtrade_status_error: "Freqtrade 执行容器尚未启动（当前本地 Paper 模拟盘与回测功能不受影响）",
-  freqtrade_unavailable: "Freqtrade 实盘容器离线待机，如需实盘/模拟托管请在设置或 Docker 中启动",
+  direct_broker_active: "直连交易所 API 通道运行正常（OKX / 券商直连）",
+  freqtrade_status_error: "Freqtrade 执行容器尚未启动（当前直连交易所与本地模拟盘均不受影响）",
+  freqtrade_unavailable: "Freqtrade 托管容器待机中，直连交易所与 Paper 模拟盘正常运行",
   data_source_unavailable: "行情数据源待接入或离线基准运行中",
   exchange_unreachable: "交易所连接待响应，请检查网络或 API 密钥",
 };
@@ -83,6 +84,7 @@ function reasonText(codes: string[]): string {
 
 function heartbeatLabel(h: string, standby = false): { color: string; label: string } {
   const k = h.toLowerCase();
+  if (k === "direct_broker") return { color: "var(--bull)", label: "直连 API 在线" };
   if (k === "alive" || k === "ok" || k === "healthy") return { color: "var(--bull)", label: "在线" };
   if (standby || k === "unknown" || k === "standby" || k === "offline" || k === "unavailable") {
     return { color: "var(--accent-text)", label: "待机" };
@@ -150,10 +152,14 @@ export default function ExecutionCenterPage({
   const [armedPosId, setArmedPosId] = useState<string | null>(null);
   const [armedOrderId, setArmedOrderId] = useState<string | null>(null);
 
-  const defaultBrokerSymbol = meta.defaultSymbol.includes("/") ? "NVDA" : meta.defaultSymbol;
+  const hasCryptoBroker = Boolean(brokerStatus?.market_routes?.crypto);
+  const defaultBrokerSymbol =
+    meta.defaultSymbol.includes("/")
+      ? (hasCryptoBroker ? meta.defaultSymbol : "NVDA")
+      : meta.defaultSymbol;
   const [stkSymbol, setStkSymbol] = useState(defaultBrokerSymbol);
   const [stkSide, setStkSide] = useState<"buy" | "sell">("buy");
-  const [stkQty, setStkQty] = useState("1");
+  const [stkQty, setStkQty] = useState(hasCryptoBroker && meta.defaultSymbol.includes("/") ? "0.001" : "1");
   const [stkType, setStkType] = useState<"market" | "limit">("market");
   const [stkLimit, setStkLimit] = useState("");
   const [confirmBrokerOrder, setConfirmBrokerOrder] = useState(false);
@@ -164,12 +170,19 @@ export default function ExecutionCenterPage({
   const sendDigest = useSendSignalDigest();
 
   useEffect(() => {
-    setStkSymbol(meta.defaultSymbol.includes("/") ? "NVDA" : meta.defaultSymbol);
-  }, [market, meta.defaultSymbol]);
+    const nextSym = meta.defaultSymbol.includes("/")
+      ? (hasCryptoBroker ? meta.defaultSymbol : "NVDA")
+      : meta.defaultSymbol;
+    setStkSymbol(nextSym);
+  }, [market, meta.defaultSymbol, hasCryptoBroker]);
 
   const currSym = meta.settlement === "CNY" ? "¥" : meta.settlement === "HKD" ? "HK$" : "$";
   const executionRestricted = execError instanceof ApiError && execError.status === 403;
-  const healthy = data?.state === "running" || data?.state === "healthy";
+  const directBrokerMode =
+    data?.freqtrade_heartbeat === "direct_broker" ||
+    Boolean(data?.reason_codes?.includes("direct_broker_active")) ||
+    (hasConfiguredBroker && (brokerOverview?.accounts?.length ?? 0) > 0);
+  const healthy = data?.state === "running" || data?.state === "healthy" || directBrokerMode;
   const sandboxStandby =
     executionRestricted ||
     (!healthy &&
@@ -219,7 +232,13 @@ export default function ExecutionCenterPage({
                   background: healthy ? "var(--bull)" : sandboxStandby ? "var(--accent)" : "var(--bear)",
                 }}
               />
-              {healthy ? "执行引擎在线" : sandboxStandby ? "沙盒就绪 · 引擎待机" : "引擎待检查"}
+              {directBrokerMode
+                ? `直连交易在线 · ${(brokerOverview?.accounts?.[0]?.provider ?? brokerStatus?.market_routes?.crypto?.provider_name ?? "API").toUpperCase()}`
+                : healthy
+                ? "执行引擎在线"
+                : sandboxStandby
+                ? "沙盒就绪 · 引擎待机"
+                : "引擎待检查"}
             </span>
 
             <span className="hidden h-4 w-px bg-border sm:block" />

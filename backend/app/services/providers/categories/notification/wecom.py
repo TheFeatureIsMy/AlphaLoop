@@ -60,6 +60,25 @@ class WeComProvider:
         except Exception as exc:
             return False, None, str(exc)[:200]
 
+    async def test_connection_lightweight(self, credentials: dict, config: dict) -> HealthCheckResult:
+        """Zero-spam background health validation (never sends a real WeCom message on timer ticks)."""
+        webhook_url = str((credentials or {}).get("webhook_url") or "").strip()
+        if not webhook_url or not webhook_url.startswith(("http://", "https://")):
+            return HealthCheckResult(
+                success=False,
+                status=ProviderStatus.ERROR,
+                latency_ms=None,
+                error="webhook_url required",
+                rate_limit=None,
+            )
+        return HealthCheckResult(
+            success=True,
+            status=ProviderStatus.ACTIVE,
+            latency_ms=None,
+            error=None,
+            rate_limit=None,
+        )
+
     async def test_connection(self, credentials: dict, config: dict) -> HealthCheckResult:
         ok, latency, err = await self.send_message(
             credentials,

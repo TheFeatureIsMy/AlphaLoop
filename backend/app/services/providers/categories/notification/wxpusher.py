@@ -138,6 +138,28 @@ class WxPusherProvider:
                     return dict(body.get("data") or {})
                 raise RuntimeError(f"WxPusher QR error: {str(body)[:180]}")
 
+    async def test_connection_lightweight(self, credentials: dict, config: dict) -> HealthCheckResult:
+        """Zero-spam background health validation (never sends a real WeChat push on timer ticks)."""
+        app_token = str((credentials or {}).get("app_token") or "").strip()
+        uid = str((credentials or {}).get("uid") or "").strip()
+        cfg = self.config_schema.model_validate(config or {})
+        has_target = bool(uid or _parse_topic_ids(cfg.topic_ids))
+        if not app_token or not has_target:
+            return HealthCheckResult(
+                success=False,
+                status=ProviderStatus.ERROR,
+                latency_ms=None,
+                error="app_token and (uid or topic_ids) required",
+                rate_limit=None,
+            )
+        return HealthCheckResult(
+            success=True,
+            status=ProviderStatus.ACTIVE,
+            latency_ms=None,
+            error=None,
+            rate_limit=None,
+        )
+
     async def test_connection(self, credentials: dict, config: dict) -> HealthCheckResult:
         ok, latency, err = await self.send_message(
             credentials,

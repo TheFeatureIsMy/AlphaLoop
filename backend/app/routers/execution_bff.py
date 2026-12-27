@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.security.deps import require_tenant_admin
+from app.security.deps import get_current_tenant_id, parse_tenant_int, require_tenant_admin
 from app.security.execution_access import get_execution_client
+from app.services.broker_execution_service import BrokerExecutionService
 from app.services.freqtrade_client import FreqtradeClient
 from app.schemas.execution_bff import (
     BatchActionResponse, CancelResponse, CloseResponse, ExecutionCenterResponse,
@@ -25,10 +26,111 @@ logger = logging.getLogger(__name__)
 # Endpoints — Execution Center / Orders / Positions / Emergency
 # ---------------------------------------------------------------------------
 
+async def _direct_broker_fallback_center(
+    db: Session,
+    tenant_id: int | None,
+) -> dict | None:
+    """When Freqtrade is offline, fall back gracefully to connected direct exchanges (OKX / Alpaca / Futu)."""
+    t0 = time.time()
+    try:
+        overview = await BrokerExecutionService().get_overview(db, tenant_id=tenant_id)
+    except Exception:
+        return None
+    accounts = overview.get("accounts") or []
+    if not accounts:
+        return None
+    latency_ms = int((time.time() - t0) * 1000)
+    positions = overview.get("positions") or []
+    orders = overview.get("orders") or []
+    open_orders = [
+        o for o in orders
+        if str(o.get("status") or "").lower() in ("open", "live", "new", "submitted", "accepted", "partially_filled")
+    ]
+    sessions = [
+        ExecutionSession(
+            run_id=f"broker-{acc.get('provider', 'cex')}-{i}",
+            strategy_name=f"{str(acc.get('provider') or '').upper()} Direct API ({acc.get('account_id') or acc.get('mode') or 'live'})",
+            mode=str(acc.get("mode") or "live"),
+            status="running",
+            symbol=str(acc.get("currency") or "USD"),
+            open_positions=sum(1 for p in positions if p.get("provider") == acc.get("provider")),
+            pending_orders=sum(1 for o in open_orders if o.get("provider") == acc.get("provider")),
+        )
+        for i, acc in enumerate(accounts)
+    ]
+    return ExecutionCenterResponse(
+        state="healthy",
+        reason_codes=["direct_broker_active"],
+        available_actions=[
+            AvailableAction(type="emergency_stop", enabled=True, label="紧急停止", confirm_required=True),
+        ],
+        sessions=sessions,
+        total_running=len(sessions),
+        total_open_positions=len(positions),
+        total_pending_orders=len(open_orders),
+        freqtrade_heartbeat="direct_broker",
+        execution_latency_ms=latency_ms,
+    ).model_dump()
+
+
+async def _direct_broker_fallback_orders(
+    db: Session,
+    tenant_id: int | None,
+) -> dict | None:
+    """Populate /api/execution/orders from connected direct exchanges (OKX / Alpaca / Futu) when Freqtrade is offline."""
+    try:
+        overview = await BrokerExecutionService().get_overview(db, tenant_id=tenant_id)
+    except Exception:
+        return None
+    accounts = overview.get("accounts") or []
+    if not accounts:
+        return None
+    positions = [
+        PositionResponse(
+            id=f"pos-{p.get('provider', 'cex')}-{i}",
+            symbol=str(p.get("symbol") or ""),
+            side=str(p.get("side") or "long"),
+            avg_entry_price=float(p.get("avg_entry_price") or 0),
+            current_price=float(p.get("current_price") or 0),
+            quantity=float(p.get("qty") or 0),
+            unrealized_pnl=float(p.get("unrealized_pnl") or 0),
+            unrealized_pnl_pct=0.0,
+        )
+        for i, p in enumerate(overview.get("positions") or [])
+    ]
+    orders = [
+        OrderResponse(
+            id=f"ord-{o.get('provider', 'cex')}-{o.get('order_id', i)}",
+            symbol=str(o.get("symbol") or ""),
+            side=str(o.get("side") or "buy"),
+            type=str(o.get("order_type") or "limit"),
+            quantity=float(o.get("qty") or 0),
+            price=o.get("limit_price"),
+            status=str(o.get("status") or "open"),
+            exchange_order_id=str(o.get("order_id") or ""),
+        )
+        for i, o in enumerate(overview.get("orders") or [])
+        if str(o.get("status") or "").lower() in ("open", "live", "new", "submitted", "accepted", "partially_filled")
+    ]
+    return OrdersPositionsResponse(
+        state="healthy",
+        reason_codes=["direct_broker_active"],
+        available_actions=[
+            AvailableAction(type="cancel_all_orders", enabled=len(orders) > 0, label="取消所有挂单", confirm_required=True),
+            AvailableAction(type="force_close_all", enabled=len(positions) > 0, label="强制平仓所有", confirm_required=True),
+        ],
+        orders=orders,
+        positions=positions,
+    ).model_dump()
+
+
 @router.get("/center", response_model=ExecutionCenterResponse)
 async def get_execution_center(
     ft: FreqtradeClient = Depends(get_execution_client),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     try:
         from app.services.freqtrade_client import FreqtradeClient
 
@@ -45,6 +147,9 @@ async def get_execution_center(
 
         # status_data may be a list of trades or a dict with error
         if not FreqtradeClient.is_success(status_data):
+            direct = await _direct_broker_fallback_center(db, tenant_id)
+            if direct is not None:
+                return direct
             return ExecutionCenterResponse(
                 state="degraded",
                 reason_codes=["freqtrade_status_error"],
@@ -103,6 +208,9 @@ async def get_execution_center(
             execution_latency_ms=latency_ms,
         ).model_dump()
     except Exception as e:
+        direct = await _direct_broker_fallback_center(db, tenant_id)
+        if direct is not None:
+            return direct
         logger.exception("[execution-center] FreqtradeClient unavailable: %s", e)
         return ExecutionCenterResponse(
             state="data_source_unavailable",
@@ -122,13 +230,19 @@ async def get_execution_center(
 @router.get("/orders", response_model=OrdersPositionsResponse)
 async def get_orders_positions(
     ft: FreqtradeClient = Depends(get_execution_client),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     try:
         from app.services.freqtrade_client import FreqtradeClient
 
         status_data = await ft.get_status()
 
         if not FreqtradeClient.is_success(status_data):
+            direct = await _direct_broker_fallback_orders(db, tenant_id)
+            if direct is not None:
+                return direct
             raise ValueError("Freqtrade status error")
 
         trades = status_data if isinstance(status_data, list) else status_data.get("trades", [])
@@ -189,6 +303,9 @@ async def get_orders_positions(
             positions=positions,
         ).model_dump()
     except Exception as e:
+        direct = await _direct_broker_fallback_orders(db, tenant_id)
+        if direct is not None:
+            return direct
         logger.exception("[execution-orders] FreqtradeClient unavailable: %s", e)
         return OrdersPositionsResponse(
             state="data_source_unavailable",
