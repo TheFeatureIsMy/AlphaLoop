@@ -150,6 +150,8 @@ def _default_args_for_tool(
         return {"symbol": symbol}
     if tool_name == "get_equity_fundamentals_and_flow":
         return {"symbol": symbol, "market": market}
+    if tool_name == "get_asset_profile_and_news":
+        return {"symbol": symbol, "market": market, "query": user_prompt[:120]}
     return {"symbol": symbol}
 
 
@@ -189,16 +191,109 @@ def _route_specialist_tools_for_market(
             if spec_name == "quant":
                 if "get_crypto_derivatives_and_dex" not in tools:
                     tools.insert(0, "get_crypto_derivatives_and_dex")
-                # DEX-only tokens don't have CEX klines; skip failing factor_lab/price calls if pure DEX
                 if sub == "crypto_dex":
                     tools = [t for t in tools if t not in ("get_price_and_technicals", "get_factor_lab_scores")]
+            elif spec_name == "news_macro" and "get_asset_profile_and_news" not in tools:
+                tools.insert(0, "get_asset_profile_and_news")
         elif mkt in ("a_share", "hk_stock", "us_stock"):
             if spec_name == "quant" and "get_equity_fundamentals_and_flow" not in tools:
                 tools.append("get_equity_fundamentals_and_flow")
+            elif spec_name == "news_macro" and "get_asset_profile_and_news" not in tools:
+                tools.insert(0, "get_asset_profile_and_news")
     else:
-        tools = [t for t in tools if t not in ("get_price_and_technicals", "get_factor_lab_scores")]
+        tools = [
+            t
+            for t in tools
+            if t not in ("get_price_and_technicals", "get_factor_lab_scores", "get_asset_profile_and_news")
+        ]
 
     return list(dict.fromkeys(tools))
+
+
+def _extract_structured_report(raw_content: str) -> dict[str, Any]:
+    """Extract V4 institutional report fields (verdict_headline, asset_overview, trade_plan, scenarios, key_bullets)."""
+    try:
+        data = _decode_report_dict(raw_content)
+    except Exception:
+        return {}
+    out: dict[str, Any] = {}
+    if isinstance(data.get("verdict_headline"), str) and data["verdict_headline"].strip():
+        out["verdict_headline"] = data["verdict_headline"].strip()
+    if isinstance(data.get("asset_overview"), str) and data["asset_overview"].strip():
+        out["asset_overview"] = data["asset_overview"].strip()
+    if isinstance(data.get("trade_plan"), dict):
+        out["trade_plan"] = data["trade_plan"]
+    if isinstance(data.get("scenarios"), list):
+        clean_sc = []
+        for s in data["scenarios"][:4]:
+            if isinstance(s, dict) and (s.get("label") or s.get("trigger")):
+                clean_sc.append({
+                    "type": str(s.get("type") or "base").lower(),
+                    "label": str(s.get("label") or "").strip(),
+                    "probability_pct": int(s.get("probability_pct") or 33) if str(s.get("probability_pct") or "").replace(".", "").isdigit() else 33,
+                    "trigger": str(s.get("trigger") or "").strip(),
+                    "target_range": str(s.get("target_range") or "").strip(),
+                    "action": str(s.get("action") or "").strip(),
+                })
+        if clean_sc:
+            out["scenarios"] = clean_sc
+    if isinstance(data.get("key_bullets"), list):
+        clean_kb = []
+        for kb in data["key_bullets"][:6]:
+            if isinstance(kb, dict) and (kb.get("title") or kb.get("detail")):
+                clean_kb.append({
+                    "title": str(kb.get("title") or "").strip(),
+                    "detail": str(kb.get("detail") or "").strip(),
+                })
+        if clean_kb:
+            out["key_bullets"] = clean_kb
+    return out
+
+
+def _build_market_metrics_panel(ledger: EvidenceLedger) -> dict[str, Any]:
+    """Extract deterministic real-time structured metrics from the EvidenceLedger for UI data cards."""
+    panel: dict[str, Any] = {}
+    for e in ledger.entries:
+        d = e.data if isinstance(e.data, dict) else {}
+        if e.tool_name == "get_crypto_derivatives_and_dex":
+            if isinstance(d.get("perp"), dict) and d["perp"]:
+                panel["perp"] = d["perp"]
+            if isinstance(d.get("dex"), dict) and d["dex"]:
+                panel["dex"] = d["dex"]
+        elif e.tool_name == "get_equity_fundamentals_and_flow":
+            if isinstance(d.get("fundamentals"), dict) and d["fundamentals"]:
+                panel["equity"] = d["fundamentals"]
+        elif e.tool_name == "get_manipulation_radar":
+            panel["radar"] = {
+                "risk_score": d.get("risk_score"),
+                "live_stage": d.get("live_stage"),
+                "stage_label": d.get("stage_label"),
+                "drivers": d.get("drivers") or [],
+            }
+        elif e.tool_name == "get_factor_lab_scores":
+            panel["factors"] = {
+                "hurst": d.get("hurst_exponent"),
+                "z_score": d.get("z_score"),
+                "momentum_20": d.get("momentum_20"),
+                "rsv20": d.get("alpha158_rsv20"),
+                "corr_pv20": d.get("alpha158_corr_pv20"),
+            }
+        elif e.tool_name == "get_asset_profile_and_news":
+            if isinstance(d.get("profile"), dict) and d["profile"]:
+                panel["profile"] = d["profile"]
+            if isinstance(d.get("targeted_news"), list) and d["targeted_news"]:
+                panel["targeted_news"] = d["targeted_news"][:4]
+        elif e.tool_name == "get_price_and_technicals":
+            panel["price_tech"] = {
+                "last_close": d.get("last_close"),
+                "daily_change_pct": d.get("daily_change_pct"),
+                "rsi14": d.get("rsi_14"),
+                "ann_vol_pct": d.get("annualized_volatility_pct"),
+                "max_dd_pct": d.get("max_drawdown_pct"),
+                "var_95_pct": d.get("var_95_1d_pct"),
+                "vol_ratio": d.get("volume_ratio"),
+            }
+    return panel
 
 
 async def _gather_specialist_evidence(
@@ -421,6 +516,8 @@ async def run_multi_agent_research(
             specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs and specs[k].enabled
         ] or [specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs]
 
+    # Globally deduplicate tools across all specialists so no tool (e.g. get_app_signals_and_scanner) runs twice!
+    unique_tool_owner: dict[str, str] = {}
     routed_plan: dict[str, list[str]] = {}
     for sp in active_specialists:
         rtools = _route_specialist_tools_for_market(
@@ -433,7 +530,8 @@ async def run_multi_agent_research(
         )
         routed_plan[sp.name] = rtools
         for t in rtools:
-            if t not in routed_tools_flat:
+            if t not in unique_tool_owner:
+                unique_tool_owner[t] = sp.name
                 routed_tools_flat.append(t)
 
     _emit_stage(
@@ -441,32 +539,55 @@ async def run_multi_agent_research(
         f"已匹配「{market_profile_label}」专属工具链与技能（{', '.join(s.name for s in skills)}），正在并发取证…",
     )
 
-    evidence_lists = await asyncio.gather(
-        *(
-            _gather_specialist_evidence(
-                sp,
-                registry=tool_reg,
-                symbol=symbol,
-                market=market,
-                timeframe=timeframe,
-                user_prompt=clean_q,
-                routed_tools=routed_plan.get(sp.name, sp.tools),
-                asset_subtype=asset_subtype,
-                asset_meta=asset_meta,
-            )
-            for sp in active_specialists
-        ),
-        return_exceptions=True,
-    )
+    async def _run_unique_tool(tname: str, owner_agent: str) -> tuple[str, str]:
+        targs = _default_args_for_tool(
+            tname, symbol=symbol, market=market, timeframe=timeframe, user_prompt=clean_q
+        )
+        if tname == "get_crypto_derivatives_and_dex":
+            targs["asset_subtype"] = asset_subtype or "crypto_cex"
+            if asset_meta:
+                targs["asset_meta"] = asset_meta
+        res = await tool_reg.execute(tname, targs, agent=owner_agent)
+        block = (
+            f"[{res.get('evidence_id')}] {tname}: {res.get('summary')}\n"
+            f"{json.dumps(res.get('data'), ensure_ascii=False)[:1100]}"
+        )
+        return tname, block
 
+    # Execute price/kline tools FIRST if needed by live manipulation radar, or concurrently in 2 fast waves
+    # Wave 1: price + derivatives/dex + profile + news + sentiment + factors + signals + rag + recall (all parallel!)
+    # Wave 2: manipulation radar (uses cached klines populated by Stage 0 / price tool for instant live risk_score!)
+    wave1_tools = [(t, o) for t, o in unique_tool_owner.items() if t != "get_manipulation_radar"]
+    wave2_tools = [(t, o) for t, o in unique_tool_owner.items() if t == "get_manipulation_radar"]
+
+    tool_blocks_by_name: dict[str, str] = {}
+    if wave1_tools:
+        w1_res = await asyncio.gather(*(_run_unique_tool(t, o) for t, o in wave1_tools), return_exceptions=True)
+        for item in w1_res:
+            if isinstance(item, tuple):
+                tool_blocks_by_name[item[0]] = item[1]
+    if wave2_tools:
+        w2_res = await asyncio.gather(*(_run_unique_tool(t, o) for t, o in wave2_tools), return_exceptions=True)
+        for item in w2_res:
+            if isinstance(item, tuple):
+                tool_blocks_by_name[item[0]] = item[1]
+
+    # Shared compact cross-agent baseline so every specialist (e.g. radar_risk) sees [E1] price/vol/funding!
+    shared_baseline_summary = "\n".join(ledger.to_citation_strings())
     specialist_evidence_map: dict[str, list[str]] = {}
-    for sp, ev in zip(active_specialists, evidence_lists):
-        specialist_evidence_map[sp.name] = ev if isinstance(ev, list) else []
+    for sp in active_specialists:
+        own_blocks = [tool_blocks_by_name[t] for t in routed_plan.get(sp.name, []) if t in tool_blocks_by_name]
+        if shared_baseline_summary:
+            own_blocks.append(f"【全席位共享实盘证据总览】\n{shared_baseline_summary}")
+        specialist_evidence_map[sp.name] = own_blocks
+
+    market_metrics_panel = _build_market_metrics_panel(ledger)
 
     # ── Stage 1b: Parallel Specialist Synthesis (1 concurrent LLM pass per specialist) ──
     _emit_stage(
         "specialists_running",
-        f"已收集 {len(ledger.entries)} 条实盘证据，{len(active_specialists)} 席专精分析师正在并行撰写研判简报…",
+        f"已收集 {len(ledger.entries)} 条去重实盘证据，{len(active_specialists)} 席专精分析师正在并行研判…",
+        {"market_metrics_panel": market_metrics_panel},
     )
 
     specialist_results = await asyncio.gather(
@@ -603,22 +724,26 @@ async def run_multi_agent_research(
         f"【第 {t['round']} 轮 · {t['label']}】\n{t['content']}" for t in debate_transcript
     )
     cio_spec = specs["cio_judge"]
+    # Provide CIO with BOTH concise citations AND structured real metrics digest so it never contradicts valid specialist metrics
+    structured_digest = json.dumps(market_metrics_panel, ensure_ascii=False)[:2200] if market_metrics_panel else ""
     cio_user = (
-        f"请对标的/主题 {symbol}（市场：{market}，周期：{timeframe}，日期：{analysis_date}）作出最终投委会裁决。\n"
+        f"请对标的/主题 {symbol}（市场：{market}，画像：{market_profile_label}，周期：{timeframe}，日期：{analysis_date}）作出最终投委会裁决。\n"
         f"{('用户核心问题：' + clean_q + chr(10)) if clean_q else ''}"
         f"风控审查深度：{max_risk_rounds} 轮。\n\n"
         f"=== 本次投研模式与输出框架 ===\n{mode_directive}\n\n"
         f"=== 挂载的市场技能规则 ===\n{skills_block}\n\n"
-        f"=== 证据账本（所有事实必须引用 [E#]） ===\n{evidence_summary_text}\n\n"
+        f"=== 实盘证据账本（所有事实必须引用 [E#]） ===\n{evidence_summary_text}\n\n"
+        f"{('=== 结构化实盘指标明细 ===' + chr(10) + structured_digest + chr(10) + chr(10)) if structured_digest else ''}"
         f"=== 专精分析师简报 ===\n{briefs_compiled}\n\n"
         f"=== Bull vs Bear 真对抗辩论实录 ===\n{debate_text}\n\n"
-        "请严格按 System Prompt 定义的 JSON Schema 输出完整中文裁决（纯 JSON，不要输出 Markdown 代码块标记，每个字符串字段请用单个字符串不要拆成数组）。"
+        "请严格按 System Prompt 定义的 JSON Schema 输出完整中文裁决（纯 JSON，不要输出 Markdown 代码块标记，务必包含 verdict_headline / asset_overview / trade_plan / scenarios / key_bullets）。"
     )
     input_hash = _sha256(cio_user)
 
     final_llm_resp: LLMResponse | None = None
     cio_error: str | None = None
     discovered_picks: list[dict[str, Any]] = []
+    structured_report: dict[str, Any] = {}
     try:
         final_llm_resp = await llm_service.chat(
             [
@@ -636,6 +761,7 @@ async def run_multi_agent_research(
         final_llm_resp.latency_ms = int((time.monotonic() - run_start) * 1000)
         output_hash = _sha256(final_llm_resp.content)
         discovered_picks = _extract_discovered_picks(final_llm_resp.content)
+        structured_report = _extract_structured_report(final_llm_resp.content)
         try:
             report = _parse_report_json(final_llm_resp.content, symbol, market, timeframe)
         except Exception as parse_exc:
@@ -720,6 +846,8 @@ async def run_multi_agent_research(
         "specialist_briefs": specialist_briefs,
         "debate_transcript": debate_transcript,
         "discovered_picks": discovered_picks,
+        "structured_report": structured_report,
+        "market_metrics_panel": market_metrics_panel,
         "llm_error": cio_error,
         "total_tokens": total_tokens,
         "total_latency_ms": int((time.monotonic() - run_start) * 1000),

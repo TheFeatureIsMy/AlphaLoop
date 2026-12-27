@@ -269,6 +269,23 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
             "required": ["symbol"],
         },
     },
+    "get_asset_profile_and_news": {
+        "name": "get_asset_profile_and_news",
+        "description": (
+            "Fetch asset/project identity (CoinGecko token profile, categories, circulating/total supply, "
+            "FDV for crypto; company profile/industry for equities) AND targeted breaking news specifically "
+            "about this symbol/project to explain what it is and why it is moving right now."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "market": {"type": "string", "default": "crypto"},
+                "query": {"type": "string", "default": ""},
+            },
+            "required": ["symbol"],
+        },
+    },
 }
 
 
@@ -771,13 +788,88 @@ class ResearchToolRegistry:
         ]
         if cases:
             top = cases[0]
+            risk_score = max(65, int(round(top["confidence"] * 100)))
+            stage_label = f"{top['stage']} ({top['lifecycle_stage']})"
             summary = (
-                f"反操纵雷达命中 {len(cases)} 条案例：最新 {top['symbol']} 处于 {top['stage']}"
-                f"（生命周期 {top['lifecycle_stage']}，置信度 {top['confidence'] * 100:.0f}%）"
+                f"反操纵雷达命中 {len(cases)} 条历史/活跃案例（风险分 {risk_score}/100）："
+                f"最新 {top['symbol']} 处于 {stage_label}"
             )
-        else:
-            summary = f"反操纵雷达未检出 {symbol} 的活跃洗盘/拉砸操纵案例"
-        return {"symbol": symbol, "cases": cases}, summary
+            return {
+                "symbol": symbol,
+                "risk_score": risk_score,
+                "live_stage": top["lifecycle_stage"] or top["stage"],
+                "cases": cases,
+                "drivers": [f"命中历史案例：{top['stage']}"],
+            }, summary
+
+        # Compute deterministic live manipulation & crowding score from cached klines when no DB case exists
+        live_score = 18
+        drivers: list[str] = []
+        cached_rows = None
+        for (k_sym, _k_tf), k_rows in self._kline_cache.items():
+            if k_sym == symbol or k_sym.split("/")[0] == base:
+                cached_rows = k_rows
+                break
+        if cached_rows and len(cached_rows) >= 15:
+            closes, highs, lows, vols = self._extract_ohlcv(cached_rows)
+            if len(closes) >= 15:
+                ret1 = abs(float(closes.iloc[-1] / closes.iloc[-2] - 1.0) * 100.0) if closes.iloc[-2] > 0 else 0.0
+                avg_v = float(vols.iloc[-20:-1].mean()) if len(vols) >= 20 else float(vols.iloc[:-1].mean())
+                vratio = float(vols.iloc[-1] / avg_v) if avg_v > 0 else 1.0
+                bar_range = float(highs.iloc[-1] - lows.iloc[-1])
+                upper_wick_ratio = (
+                    float(highs.iloc[-1] - max(float(closes.iloc[-1]), float(closes.iloc[-2]))) / bar_range
+                    if bar_range > 0
+                    else 0.0
+                )
+                delta = closes.diff()
+                gain = delta.clip(lower=0).rolling(14).mean().iloc[-1]
+                loss = (-delta.clip(upper=0)).rolling(14).mean().iloc[-1]
+                rsi14 = 100.0 - (100.0 / (1.0 + gain / loss)) if loss > 0 else 50.0
+                if ret1 >= 30:
+                    live_score += 28
+                    drivers.append(f"单日异动幅度 {ret1:.1f}%（极端脉冲）")
+                elif ret1 >= 12:
+                    live_score += 14
+                    drivers.append(f"单日波动幅度 {ret1:.1f}%")
+                if vratio >= 4.0:
+                    live_score += 20
+                    drivers.append(f"量比飙升至 {vratio:.1f}x（高度警惕拉高派发/插针）")
+                elif vratio >= 2.2:
+                    live_score += 10
+                    drivers.append(f"放量 {vratio:.1f}x")
+                if rsi14 >= 78 or rsi14 <= 22:
+                    live_score += 14
+                    drivers.append(f"RSI14={rsi14:.1f} 处于极端情绪区")
+                if upper_wick_ratio >= 0.45 and vratio >= 2.0:
+                    live_score += 12
+                    drivers.append(f"放量长上影占比 {upper_wick_ratio * 100:.0f}%（上方抛压明显）")
+        live_score = max(5, min(95, live_score))
+        live_stage = (
+            "pump_distribution_warning"
+            if live_score >= 70
+            else "crowded_overheat"
+            if live_score >= 50
+            else "elevated_momentum"
+            if live_score >= 32
+            else "normal"
+        )
+        stage_cn = {
+            "pump_distribution_warning": "高危脉冲/拉砸预警",
+            "crowded_overheat": "短线拥挤过热",
+            "elevated_momentum": "动能抬升（需防洗盘）",
+            "normal": "常态低操纵风险",
+        }[live_stage]
+        driver_txt = "；".join(drivers) if drivers else "量价与波幅处于常态区间"
+        summary = f"反操纵雷达实时评分 {live_score}/100（阶段：{stage_cn}；历史入库案例 0 条）：{driver_txt}"
+        return {
+            "symbol": symbol,
+            "risk_score": live_score,
+            "live_stage": live_stage,
+            "stage_label": stage_cn,
+            "cases": [],
+            "drivers": drivers,
+        }, summary
 
     async def _tool_get_app_signals_and_scanner(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         from app.domain.signal import Signal
@@ -918,18 +1010,25 @@ class ResearchToolRegistry:
             [(ch, ch.content) for ch in chunks],
             top_k=top_k,
         )
-        top_hits = [
-            {
-                "filename": docs.get(ch.document_id, "knowledge_doc"),
-                "relevance": round(sc, 3),
-                "excerpt": ch.content[:360],
-            }
-            for ch, sc in ranked
-        ]
+        query_base = (query.split()[0] if query else "").split("/")[0].split(".")[0].lower()
+        top_hits = []
+        for ch, sc in ranked:
+            txt_low = (ch.content or "").lower()
+            has_direct_match = bool(query_base and len(query_base) >= 2 and query_base in txt_low)
+            # Filter out weak unrelated reflections so e.g. A-share notes never pollute crypto analyses
+            if sc < 1.35 and not has_direct_match:
+                continue
+            top_hits.append(
+                {
+                    "filename": docs.get(ch.document_id, "knowledge_doc"),
+                    "relevance": round(sc, 3),
+                    "excerpt": ch.content[:360],
+                }
+            )
         summary = (
-            f"RAG v2(BM25) 命中 {len(top_hits)} 条私有知识片段（来源：{', '.join({h['filename'] for h in top_hits})}）"
+            f"RAG v2(BM25) 命中 {len(top_hits)} 条高相关私有知识（来源：{', '.join({h['filename'] for h in top_hits})}）"
             if top_hits
-            else "RAG 知识库暂无与当前标的/问题相关的私有文档"
+            else "RAG 知识库暂无与当前标的强相关的私有文档"
         )
         return {"query": query, "retrieval_engine": "bm25_cjk_hybrid", "results": top_hits}, summary
 
@@ -1184,7 +1283,7 @@ class ResearchToolRegistry:
                 pass
             return out
 
-        async def _fetch_dex(session: aiohttp.ClientSession) -> dict[str, Any]:
+        async def _fetch_dex(session: aiohttp.ClientSession, ref_price: float | None = None) -> dict[str, Any]:
             try:
                 if chain_id and pair_addr:
                     url = f"https://api.dexscreener.com/latest/dex/pairs/{urllib.parse.quote(chain_id)}/{urllib.parse.quote(pair_addr)}"
@@ -1197,13 +1296,30 @@ class ResearchToolRegistry:
                 pairs = d.get("pairs") or ([d.get("pair")] if d.get("pair") else [])
                 if not pairs:
                     return {}
-                # Pick exact pair_addr if provided, otherwise highest liquidity exact-symbol match
                 chosen = pairs[0]
                 if not (chain_id and pair_addr):
-                    def _rk(p: dict[str, Any]) -> tuple[int, float]:
+                    # Filter out anomalous/clone pools (e.g. fake $500M liquidity with $100k volume or >15% off-market price)
+                    def _is_healthy_pool(p: dict[str, Any]) -> bool:
+                        liq = float(((p.get("liquidity") or {}).get("usd") or 0))
+                        vol24 = float(((p.get("volume") or {}).get("h24") or 0))
+                        px = float(p.get("priceUsd") or 0)
+                        if liq > 0 and vol24 > 0 and (liq / max(vol24, 1.0)) > 80.0 and vol24 < 500_000:
+                            return False
+                        if ref_price and ref_price > 0 and px > 0:
+                            if abs(px - ref_price) / ref_price > 0.15:
+                                return False
+                        return True
+
+                    healthy = [p for p in pairs if _is_healthy_pool(p)]
+                    pool_list = healthy or pairs
+
+                    def _rk(p: dict[str, Any]) -> tuple[int, float, float]:
                         bs = str(((p.get("baseToken") or {}).get("symbol") or "")).upper()
-                        return (1 if bs == base else 0, float(((p.get("liquidity") or {}).get("usd") or 0)))
-                    chosen = sorted(pairs, key=_rk, reverse=True)[0]
+                        vol24 = float(((p.get("volume") or {}).get("h24") or 0))
+                        liq = float(((p.get("liquidity") or {}).get("usd") or 0))
+                        return (1 if bs == base else 0, vol24, liq)
+
+                    chosen = sorted(pool_list, key=_rk, reverse=True)[0]
                 bt = chosen.get("baseToken") or {}
                 tx24 = ((chosen.get("txns") or {}).get("h24") or {})
                 vol = chosen.get("volume") or {}
@@ -1233,7 +1349,9 @@ class ResearchToolRegistry:
                 return {}
 
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-            perp_data, dex_data = await asyncio.gather(_fetch_perp(session), _fetch_dex(session))
+            perp_data = await _fetch_perp(session)
+            ref_px = float(perp_data["mark_price"]) if perp_data.get("mark_price") else None
+            dex_data = await _fetch_dex(session, ref_price=ref_px)
 
         parts: list[str] = []
         if perp_data:
@@ -1279,4 +1397,142 @@ class ResearchToolRegistry:
             "market": market,
             "fundamentals": f,
             "announcements": announcements or [],
+        }, summary
+
+    async def _tool_get_asset_profile_and_news(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Fetch real asset/project identity (CoinGecko or EastMoney) + targeted breaking news RSS."""
+        import asyncio
+        import re as _re
+        import urllib.parse
+        import xml.etree.ElementTree as ET
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        symbol = str(args.get("symbol") or "").strip().upper()
+        market = str(args.get("market") or "crypto").strip().lower()
+        base = symbol.split("/", 1)[0].split(".", 1)[0]
+        timeout = aiohttp.ClientTimeout(total=6)
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json,application/xml,text/xml"}
+
+        profile: dict[str, Any] = {}
+        targeted_news: list[dict[str, str]] = []
+
+        async def _fetch_coingecko_profile(session: aiohttp.ClientSession) -> dict[str, Any]:
+            try:
+                surl = f"https://api.coingecko.com/api/v3/search?query={urllib.parse.quote(base)}"
+                async with session.get(surl, headers=headers) as r:
+                    if r.status != 200:
+                        return {}
+                    sd = await r.json(content_type=None)
+                coins = (sd or {}).get("coins") or []
+                if not coins:
+                    return {}
+                exact = [c for c in coins if str(c.get("symbol") or "").upper() == base]
+                picked = exact[0] if exact else coins[0]
+                cid = str(picked.get("id") or "")
+                out = {
+                    "id": cid,
+                    "name": picked.get("name") or base,
+                    "symbol": str(picked.get("symbol") or base).upper(),
+                    "market_cap_rank": picked.get("market_cap_rank"),
+                }
+                if cid:
+                    durl = (
+                        f"https://api.coingecko.com/api/v3/coins/{urllib.parse.quote(cid)}"
+                        "?localization=false&tickers=false&community_data=false&developer_data=false&sparkline=false"
+                    )
+                    async with session.get(durl, headers=headers) as dr:
+                        if dr.status == 200:
+                            dd = await dr.json(content_type=None)
+                            desc = _re.sub(r"<[^>]+>", "", str(((dd.get("description") or {}).get("en")) or "")).strip()
+                            md = dd.get("market_data") or {}
+                            out["categories"] = [c for c in (dd.get("categories") or []) if c][:4]
+                            out["description"] = desc[:380]
+                            out["market_cap_usd"] = (md.get("market_cap") or {}).get("usd")
+                            out["fdv_usd"] = (md.get("fully_diluted_valuation") or {}).get("usd")
+                            out["circulating_supply"] = md.get("circulating_supply")
+                            out["total_supply"] = md.get("total_supply")
+                            if out["circulating_supply"] and out["total_supply"]:
+                                out["circulating_ratio_pct"] = round(
+                                    float(out["circulating_supply"]) / float(out["total_supply"]) * 100.0, 1
+                                )
+                return out
+            except Exception:
+                return {}
+
+        async def _fetch_targeted_google_news(session: aiohttp.ClientSession, q_str: str, zh: bool = False) -> list[dict[str, str]]:
+            try:
+                params = (
+                    {"q": q_str, "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"}
+                    if zh
+                    else {"q": q_str, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+                )
+                url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(params)
+                async with session.get(url, headers=headers) as r:
+                    if r.status != 200:
+                        return []
+                    xml_txt = await r.text()
+                root = ET.fromstring(xml_txt)
+                items: list[dict[str, str]] = []
+                for item in root.findall(".//item")[:5]:
+                    title = (item.findtext("title") or "").strip()
+                    pub = (item.findtext("pubDate") or "").strip()
+                    src = (item.findtext("source") or "").strip()
+                    if title:
+                        items.append({"title": title, "published": pub[:22], "source": src})
+                return items
+            except Exception:
+                return []
+
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            if market == "crypto":
+                cg_task = _fetch_coingecko_profile(session)
+                en_news_task = _fetch_targeted_google_news(session, f"{base} crypto OR token OR Binance", zh=False)
+                zh_news_task = _fetch_targeted_google_news(session, f"{base} 加密货币 OR 代币", zh=True)
+                profile, en_news, zh_news = await asyncio.gather(cg_task, en_news_task, zh_news_task)
+                targeted_news = (zh_news[:3] + en_news[:4])[:6]
+            else:
+                fund = await self._fetch_equity_fundamentals(symbol)
+                name = str((fund or {}).get("name") or base)
+                profile = {
+                    "name": name,
+                    "symbol": symbol,
+                    "industry": (fund or {}).get("industry") or "",
+                    "market_cap_yi": (fund or {}).get("market_cap_yi"),
+                    "pe_ttm": (fund or {}).get("pe_ttm") or (fund or {}).get("pe_dynamic"),
+                    "roe_pct": (fund or {}).get("roe_pct"),
+                }
+                q_news = f"{name} {base}" if market in ("a_share", "hk_stock") else f"{base} stock earnings"
+                targeted_news = await _fetch_targeted_google_news(
+                    session, q_news, zh=market in ("a_share", "hk_stock")
+                )
+
+        parts: list[str] = []
+        if profile:
+            if market == "crypto":
+                cats = "/".join(profile.get("categories") or [])
+                circ = f"流通率={profile['circulating_ratio_pct']}%" if profile.get("circulating_ratio_pct") else ""
+                mcap = f"市值=${float(profile['market_cap_usd']) / 1e6:.1f}M" if profile.get("market_cap_usd") else ""
+                desc_short = (profile.get("description") or "")[:140]
+                parts.append(
+                    f"项目档案：{profile.get('name', base)}({profile.get('symbol', base)}) "
+                    f"{('赛道=' + cats + ' ') if cats else ''}{mcap} {circ} {desc_short}".strip()
+                )
+            else:
+                parts.append(
+                    f"公司档案：{profile.get('name', symbol)} 行业={profile.get('industry') or '-'} "
+                    f"市值={profile.get('market_cap_yi') or '-'}亿 PE={profile.get('pe_ttm') or '-'}"
+                )
+        if targeted_news:
+            parts.append(
+                f"定向检索到 {len(targeted_news)} 条标的相关资讯："
+                + " | ".join(n["title"][:60] for n in targeted_news[:3])
+            )
+        summary = "；".join(parts) if parts else f"暂未检索到 {symbol} 的项目百科与定向新闻"
+        return {
+            "symbol": symbol,
+            "market": market,
+            "profile": profile,
+            "targeted_news": targeted_news,
         }, summary

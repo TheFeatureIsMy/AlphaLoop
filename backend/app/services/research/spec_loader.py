@@ -66,6 +66,10 @@ TOOL_METADATA_CN: dict[str, dict[str, str]] = {
         "label": "股票估值财报与公告",
         "desc": "实时拉取 A/港/美股 PE/PB/ROE/市值/业绩增速、换手率及最新上市公司公告",
     },
+    "get_asset_profile_and_news": {
+        "label": "标的档案与定向情报",
+        "desc": "抓取项目/公司定位、代币流通率/FDV 或所属行业，并定向检索该标的专属催化新闻",
+    },
 }
 
 

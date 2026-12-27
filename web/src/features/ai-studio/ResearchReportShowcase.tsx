@@ -275,6 +275,90 @@ export function ResearchReportShowcase({
 
   const fundKpis = useMemo(() => extractFundKpis(toolCalls), [toolCalls]);
 
+  interface StructuredTradePlan {
+    bias?: string;
+    current_price?: number;
+    entry_zone?: string;
+    stop_loss?: string;
+    stop_loss_num?: number;
+    entry_low_num?: number;
+    entry_high_num?: number;
+    take_profit_1?: string;
+    take_profit_1_num?: number;
+    take_profit_2?: string;
+    take_profit_2_num?: number;
+    risk_reward?: string;
+    position_pct?: string;
+    timeframe_label?: string;
+    invalidation_rule?: string;
+  }
+  interface StructuredScenario {
+    type?: string;
+    label?: string;
+    probability_pct?: number;
+    trigger?: string;
+    target_range?: string;
+    action?: string;
+  }
+  interface StructuredBullet {
+    title?: string;
+    detail?: string;
+  }
+  const structuredReport = useMemo(() => {
+    const raw = orchTrace?.structured_report;
+    if (!raw || typeof raw !== "object") return null;
+    return raw as {
+      verdict_headline?: string;
+      asset_overview?: string;
+      trade_plan?: StructuredTradePlan;
+      scenarios?: StructuredScenario[];
+      key_bullets?: StructuredBullet[];
+    };
+  }, [orchTrace]);
+
+  const metricsPanel = useMemo(() => {
+    const raw = orchTrace?.market_metrics_panel ?? (liveStage as Record<string, unknown> | null)?.market_metrics_panel;
+    if (!raw || typeof raw !== "object") return null;
+    return raw as {
+      perp?: { mark_price?: number; funding_rate_pct?: number; basis_bps?: number; open_interest_usd?: number };
+      dex?: {
+        token_name?: string;
+        chain_id?: string;
+        dex_id?: string;
+        price_usd?: number;
+        liquidity_usd?: number;
+        volume_24h_usd?: number;
+        fdv_usd?: number;
+        buys_24h?: number;
+        sells_24h?: number;
+        change_24h_pct?: number;
+      };
+      equity?: {
+        name?: string;
+        industry?: string;
+        pe_ttm?: number;
+        pe_dynamic?: number;
+        pb?: number;
+        roe_pct?: number;
+        market_cap_yi?: number;
+        net_profit_yoy_pct?: number;
+        turnover_rate_pct?: number;
+      };
+      radar?: { risk_score?: number; live_stage?: string; stage_label?: string; drivers?: string[] };
+      factors?: { hurst?: number; z_score?: number; momentum_20?: number; rsv20?: number };
+      profile?: { name?: string; categories?: string[]; circulating_ratio_pct?: number; market_cap_usd?: number; description?: string };
+      price_tech?: { last_close?: number; daily_change_pct?: number; rsi14?: number; ann_vol_pct?: number; max_dd_pct?: number; var_95_pct?: number; vol_ratio?: number };
+    };
+  }, [orchTrace, liveStage]);
+
+  const fmtCompactUsd = (val?: number | null) => {
+    if (!val || !Number.isFinite(val) || val <= 0) return "—";
+    if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
+    if (val >= 1e6) return `$${(val / 1e6).toFixed(2)}M`;
+    if (val >= 1e3) return `$${(val / 1e3).toFixed(1)}K`;
+    return `$${val.toFixed(0)}`;
+  };
+
   const resolvedSymbol = focusedRun?.symbol || "RESEARCH";
   const isMacroOrBoard =
     resolvedSymbol === "MACRO" ||
@@ -541,7 +625,7 @@ export function ResearchReportShowcase({
         {displayPrompt}
       </h1>
 
-      {/* 3. Main View Switch: Fused Live Reasoning Graph + Thinking Process Studio vs Editorial Report */}
+      {/* 3. Main View Switch: Single-Canvas Live Reasoning Studio vs Institutional Desk Research Report */}
       <AnimatePresence mode="wait">
         {isFusedGraphStage ? (
           <motion.div
@@ -550,93 +634,7 @@ export function ResearchReportShowcase({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.16 }}
-            className="space-y-4"
           >
-            {/* Fused Top Live Progress & Market Skill Routing Strip */}
-            <section className="space-y-3.5 rounded-xl border border-accent/25 bg-surface/45 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-semibold text-text">
-                  {isRunWorking ? (
-                    <Loader2 className="size-4 shrink-0 animate-spin text-accent-text" />
-                  ) : focusedRun.status === "completed" ? (
-                    <CheckCircle2 className="size-4 shrink-0 text-bull" />
-                  ) : (
-                    <ShieldAlert className="size-4 shrink-0 text-bear" />
-                  )}
-                  <span className="truncate">
-                    {isRunWorking
-                      ? liveStage?.detail || "多智能体正在按市场专属工具链并行取证与推理…"
-                      : focusedRun.status === "completed"
-                      ? `推演已完成（${toolCalls.length} 条实盘证据 · ${debateTranscript.length} 轮对抗）— 点击「研报正文」查看完整结论`
-                      : focusedRun.error_message || "推演已终止或异常"}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-2 font-mono text-[11.5px] text-text-2">
-                  {isRunWorking && (
-                    <span className="tnum rounded-md border border-accent/35 bg-accent-soft px-2 py-0.5 font-semibold text-accent-text">
-                      阶段 {Math.min(activeStageNum, 4)}/4 · {elapsedSec.toFixed(1)}s
-                    </span>
-                  )}
-                  {!isRunWorking && totalLatencyMs && (
-                    <span>{(totalLatencyMs / 1000).toFixed(1)}s</span>
-                  )}
-                </div>
-              </div>
-
-              {/* Active Market Profile + Mounted Skills Pills */}
-              {appliedSkills.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="font-mono text-text-3">已装载市场技能：</span>
-                  {appliedSkills.map((sk) => (
-                    <span
-                      key={sk}
-                      className="rounded-md border border-accent/30 bg-accent-soft/50 px-2 py-0.5 font-mono text-accent-text"
-                    >
-                      {sk}
-                    </span>
-                  ))}
-                  {toolCalls.length > 0 && (
-                    <span className="ml-auto font-mono text-bull">
-                      实时证据账本 {toolCalls.length} 条
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {/* Compact 4-Step Horizontal Stage Stepper */}
-              <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-                {liveStages.map((st) => {
-                  const done = st.num < activeStageNum;
-                  const current = st.num === activeStageNum && isRunWorking;
-                  return (
-                    <div
-                      key={st.num}
-                      className={cn(
-                        "rounded-lg border px-3 py-2 transition",
-                        done
-                          ? "border-bull/35 bg-bull-soft/25"
-                          : current
-                          ? "border-accent/55 bg-accent-soft/45"
-                          : "border-border bg-card/50 opacity-75"
-                      )}
-                    >
-                      <div className="flex items-center justify-between font-mono text-[10.5px]">
-                        <span className={cn("font-semibold", done ? "text-bull" : current ? "text-accent-text" : "text-text-3")}>
-                          {done ? "✓" : current ? "●" : "○"} 阶段 {st.num}
-                        </span>
-                        <span className="text-text-3">
-                          {done ? "完成" : current ? "进行中" : "待接力"}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 truncate text-[12px] font-semibold text-text">{st.label}</div>
-                      <div className="truncate font-mono text-[10.5px] text-text-3">{st.detail}</div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Fused Interactive DAG Execution Graph + Synchronized Node Inspector */}
             <AIReasoningTheater
               runs={runs}
               activeRunId={focusedRun.id}
@@ -647,59 +645,12 @@ export function ResearchReportShowcase({
               analysts={analysts}
               activePrompt={displayPrompt}
               activeModel={displayModel}
+              elapsedSec={elapsedSec}
               embedded
               onRefillPrompt={onRefillPrompt}
               onTriggerRun={onTriggerRun}
               onExpandRun={() => setViewMode("report")}
             />
-
-            {/* Synchronized Real-Time Evidence Ledger & Live Debate Stream directly below Graph */}
-            {(toolCalls.length > 0 || debateTranscript.length > 0) && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {toolCalls.length > 0 && (
-                  <section className="space-y-2 rounded-xl border border-border bg-surface/40 p-4">
-                    <div className="flex items-center justify-between text-[12px] font-semibold text-text">
-                      <span className="flex items-center gap-1.5">
-                        <Database className="size-3.5 text-bull" />
-                        实盘工具取证流（{toolCalls.length}）
-                      </span>
-                      <span className="font-mono text-[10.5px] text-text-3">REAL TELEMETRY</span>
-                    </div>
-                    <div className="max-h-[240px] space-y-1.5 overflow-y-auto pr-1">
-                      {toolCalls.map((tc) => (
-                        <div key={`${tc.evidence_id}-${tc.tool}`} className="flex items-baseline gap-2 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-[11.5px] text-text-2">
-                          <span className="shrink-0 font-mono text-[10.5px] font-bold text-bull">[{tc.evidence_id}]</span>
-                          <span className="shrink-0 font-mono text-[10.5px] text-text-3">{tc.tool}</span>
-                          <span className="min-w-0 flex-1 truncate">{tc.summary}</span>
-                          <span className="shrink-0 font-mono text-[10px] text-text-3">{tc.latency_ms}ms</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {debateTranscript.length > 0 && (
-                  <section className="space-y-2 rounded-xl border border-border bg-surface/40 p-4">
-                    <div className="flex items-center justify-between text-[12px] font-semibold text-text">
-                      <span className="flex items-center gap-1.5">
-                        <Scale className="size-3.5 text-accent-text" />
-                        多空实时交锋实录（{debateTranscript.length} 轮）
-                      </span>
-                    </div>
-                    <div className="max-h-[240px] space-y-2 overflow-y-auto pr-1">
-                      {debateTranscript.map((turn, idx) => (
-                        <div key={idx} className="rounded-lg border border-border/70 bg-card/70 p-2.5 text-[12px] leading-relaxed text-text-2">
-                          <div className={cn("mb-1 font-mono text-[11px] font-semibold", turn.speaker === "bull" ? "text-bull" : "text-bear")}>
-                            第 {turn.round} 轮 · {turn.label}
-                          </div>
-                          <p className="line-clamp-4 whitespace-pre-wrap">{turn.content}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
-              </div>
-            )}
           </motion.div>
         ) : (
           <motion.div
@@ -958,12 +909,12 @@ export function ResearchReportShowcase({
               </div>
             )}
 
-            {/* C. Magazine-Grade Research Report Body */}
+            {/* C. V4 Institutional Desk Research Report Body */}
             {!isRunWorking && report && (
-              <article className="space-y-8">
-                {/* C1. Verdict + Clean Editorial Summary */}
+              <article className="space-y-7">
+                {/* C1. Editorial Hero Verdict + Asset Overview Card */}
                 <section className="space-y-4">
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <span
                       className={cn(
                         "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-bold",
@@ -983,20 +934,48 @@ export function ResearchReportShowcase({
                       )}
                       {ratingMeta.zh} · {report.rating}
                     </span>
-                    <span className={cn("text-[12.5px] font-medium", riskMeta.cls)}>
-                      {riskMeta.zh}
-                    </span>
-                    <span className="text-text-3">·</span>
-                    <span className="text-[12.5px] text-text-2">
-                      {marketMeta.label}（{marketMeta.settlement}）
+                    <span className={cn("text-[12.5px] font-medium", riskMeta.cls)}>{riskMeta.zh}</span>
+                    {metricsPanel?.radar?.risk_score != null && (
+                      <span
+                        className={cn(
+                          "rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold",
+                          metricsPanel.radar.risk_score >= 65
+                            ? "border-bear/35 bg-bear-soft/30 text-bear"
+                            : metricsPanel.radar.risk_score >= 45
+                            ? "border-warn/35 bg-warn/10 text-warn"
+                            : "border-bull/35 bg-bull-soft/30 text-bull"
+                        )}
+                      >
+                        识庄风险 {metricsPanel.radar.risk_score}/100 · {metricsPanel.radar.stage_label || "实时评估"}
+                      </span>
+                    )}
+                    <span className="text-[12px] text-text-3">
+                      {marketProfileLabel}（{marketMeta.settlement}）
                     </span>
                   </div>
 
-                  <p className="max-w-[74ch] text-[15.5px] leading-[1.82] text-text">
+                  {/* Buy-Side Desk Editorial Headline */}
+                  {structuredReport?.verdict_headline && (
+                    <h2 className="font-display text-[20px] font-bold leading-snug tracking-[-0.015em] text-text sm:text-[22px]">
+                      {structuredReport.verdict_headline}
+                    </h2>
+                  )}
+
+                  {/* Asset / Project Identity Card (What it is + Why it moved) */}
+                  {structuredReport?.asset_overview && (
+                    <div className="rounded-xl border border-accent/25 bg-accent-soft/20 px-4 py-3 text-[13.5px] leading-[1.7] text-text">
+                      <span className="mr-2 rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-accent-text">
+                        标的速览
+                      </span>
+                      <CitedText text={structuredReport.asset_overview} onCiteClick={handleCiteClick} />
+                    </div>
+                  )}
+
+                  <p className="max-w-[74ch] text-[14.5px] leading-[1.8] text-text-2">
                     <CitedText text={report.summary} onCiteClick={handleCiteClick} />
                   </p>
 
-                  {/* Single Clean Horizontal KPI Strip (No nested boxes) */}
+                  {/* Single Clean Horizontal KPI Strip */}
                   <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-y border-border py-4 sm:grid-cols-4 lg:grid-cols-6">
                     <div>
                       <div className="text-[11.5px] text-text-3">研究置信度</div>
@@ -1009,7 +988,7 @@ export function ResearchReportShowcase({
                     {snapshot && snapshot.last_close > 0 && (
                       <>
                         <div>
-                          <div className="text-[11.5px] text-text-3">最新收盘价</div>
+                          <div className="text-[11.5px] text-text-3">最新价</div>
                           <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-text">
                             {snapshot.last_close}
                           </div>
@@ -1028,14 +1007,310 @@ export function ResearchReportShowcase({
                         </div>
                       </>
                     )}
-                    {fundKpis.slice(0, snapshot && snapshot.last_close > 0 ? 2 : 4).map((k) => (
-                      <div key={k.label}>
-                        <div className="text-[11.5px] text-text-3">{k.label}</div>
-                        <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-text">{k.value}</div>
+                    {metricsPanel?.perp?.funding_rate_pct != null && (
+                      <div>
+                        <div className="text-[11.5px] text-text-3">永续资金费率</div>
+                        <div
+                          className={cn(
+                            "tnum mt-0.5 font-mono text-[17px] font-bold",
+                            Math.abs(metricsPanel.perp.funding_rate_pct) >= 0.05 ? "text-bear" : "text-text"
+                          )}
+                        >
+                          {metricsPanel.perp.funding_rate_pct >= 0 ? "+" : ""}
+                          {metricsPanel.perp.funding_rate_pct}%
+                        </div>
                       </div>
-                    ))}
+                    )}
+                    {metricsPanel?.perp?.open_interest_usd != null && (
+                      <div>
+                        <div className="text-[11.5px] text-text-3">永续持仓 OI</div>
+                        <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-text">
+                          {fmtCompactUsd(metricsPanel.perp.open_interest_usd)}
+                        </div>
+                      </div>
+                    )}
+                    {!metricsPanel?.perp &&
+                      fundKpis.slice(0, snapshot && snapshot.last_close > 0 ? 2 : 4).map((k) => (
+                        <div key={k.label}>
+                          <div className="text-[11.5px] text-text-3">{k.label}</div>
+                          <div className="tnum mt-0.5 font-mono text-[17px] font-bold text-text">{k.value}</div>
+                        </div>
+                      ))}
                   </div>
                 </section>
+
+                {/* C1.5 Structured Actionable Trade Plan & Visual Price Ladder */}
+                {structuredReport?.trade_plan && (
+                  <section className="space-y-4 rounded-xl border border-border bg-card p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <h2 className="font-display text-[16.5px] font-bold text-text">可执行交易计划与价位标尺</h2>
+                        {structuredReport.trade_plan.bias && (
+                          <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-text">
+                            {structuredReport.trade_plan.bias}
+                          </span>
+                        )}
+                      </div>
+                      {structuredReport.trade_plan.timeframe_label && (
+                        <span className="font-mono text-[11.5px] text-text-3">
+                          适用周期：{structuredReport.trade_plan.timeframe_label}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Visual Horizontal Price Ruler (when numeric levels are valid) */}
+                    {(() => {
+                      const tp = structuredReport.trade_plan!;
+                      const cur = Number(tp.current_price || snapshot?.last_close || 0);
+                      const sl = Number(tp.stop_loss_num || 0);
+                      const t1 = Number(tp.take_profit_1_num || 0);
+                      const t2 = Number(tp.take_profit_2_num || 0);
+                      const pts = [
+                        sl > 0 ? { label: "硬止损", val: sl, cls: "bg-bear text-bear" } : null,
+                        cur > 0 ? { label: "现价", val: cur, cls: "bg-text text-text" } : null,
+                        t1 > 0 ? { label: "目标1", val: t1, cls: "bg-bull text-bull" } : null,
+                        t2 > 0 ? { label: "目标2", val: t2, cls: "bg-accent text-accent-text" } : null,
+                      ].filter(Boolean) as Array<{ label: string; val: number; cls: string }>;
+                      if (pts.length < 2) return null;
+                      const minV = Math.min(...pts.map((p) => p.val)) * 0.96;
+                      const maxV = Math.max(...pts.map((p) => p.val)) * 1.04;
+                      const span = Math.max(maxV - minV, 1e-9);
+                      const pctOf = (v: number) => Math.max(4, Math.min(96, ((v - minV) / span) * 100));
+                      return (
+                        <div className="rounded-lg border border-border/80 bg-surface/50 px-4 pt-7 pb-5">
+                          <div className="relative h-2 rounded-full bg-surface-2">
+                            {sl > 0 && cur > sl && (
+                              <div
+                                className="absolute top-0 h-full rounded-l-full bg-bear/35"
+                                style={{ left: `${pctOf(sl)}%`, width: `${Math.max(1, pctOf(cur) - pctOf(sl))}%` }}
+                              />
+                            )}
+                            {cur > 0 && t1 > cur && (
+                              <div
+                                className="absolute top-0 h-full rounded-r-full bg-bull/40"
+                                style={{ left: `${pctOf(cur)}%`, width: `${Math.max(1, pctOf(t2 > t1 ? t2 : t1) - pctOf(cur))}%` }}
+                              />
+                            )}
+                            {pts.map((pt) => (
+                              <div
+                                key={pt.label}
+                                style={{ left: `${pctOf(pt.val)}%` }}
+                                className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+                              >
+                                <div className={cn("size-3 rounded-full ring-2 ring-bg", pt.cls.split(" ")[0])} />
+                                <div
+                                  className={cn(
+                                    "absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap font-mono text-[10px] font-semibold",
+                                    pt.cls.split(" ")[1]
+                                  )}
+                                >
+                                  {pt.label}
+                                </div>
+                                <div className="tnum absolute top-4 left-1/2 -translate-x-1/2 whitespace-nowrap font-mono text-[10.5px] text-text-2">
+                                  {pt.val < 1 ? pt.val.toFixed(4) : pt.val.toFixed(2)}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <div className="rounded-lg border border-border/70 bg-surface/40 p-3">
+                        <div className="text-[11px] text-text-3">观察入场区</div>
+                        <div className="mt-1 text-[12.5px] font-semibold text-text">
+                          {structuredReport.trade_plan.entry_zone || "等待回踩确认"}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-bear/25 bg-bear-soft/10 p-3">
+                        <div className="text-[11px] text-bear/80">硬止损 / 失效位</div>
+                        <div className="mt-1 text-[12.5px] font-semibold text-bear">
+                          {structuredReport.trade_plan.stop_loss || "—"}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-bull/25 bg-bull-soft/10 p-3">
+                        <div className="text-[11px] text-bull/80">目标区间 · 盈亏比</div>
+                        <div className="mt-1 text-[12.5px] font-semibold text-bull">
+                          {[structuredReport.trade_plan.take_profit_1, structuredReport.trade_plan.take_profit_2]
+                            .filter(Boolean)
+                            .join(" / ") || "—"}
+                          {structuredReport.trade_plan.risk_reward && (
+                            <span className="ml-1.5 font-mono text-[11px] text-text-2">
+                              ({structuredReport.trade_plan.risk_reward})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border/70 bg-surface/40 p-3">
+                        <div className="text-[11px] text-text-3">建议仓位与纪律</div>
+                        <div className="mt-1 text-[12.5px] font-semibold text-text">
+                          {structuredReport.trade_plan.position_pct || "轻仓分批"}
+                        </div>
+                      </div>
+                    </div>
+
+                    {structuredReport.trade_plan.invalidation_rule && (
+                      <div className="text-[12px] text-text-2">
+                        <span className="font-semibold text-bear">失效红线：</span>
+                        {structuredReport.trade_plan.invalidation_rule}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      <VoltButton
+                        size="sm"
+                        variant="primary"
+                        disabled={generateDraft.isPending}
+                        onClick={() => {
+                          if (primaryCandidate) handleOpenDraftModal(primaryCandidate.id);
+                          else navigate(`/factory?keyword=${encodeURIComponent(isMacroOrBoard ? "SPY" : report.symbol)}`);
+                        }}
+                      >
+                        <Code2 className="size-3.5" />
+                        {generateDraft.isPending ? "生成策略规则中…" : "一键生成策略去回测"}
+                      </VoltButton>
+                      <VoltButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={publishSignal.isPending}
+                        onClick={() =>
+                          publishSignal.mutate(report.run_id, {
+                            onSuccess: () =>
+                              notify("已发布至信号中心", `研究 #${report.run_id} (${report.symbol}) 已转为跟踪信号`, "bull"),
+                            onError: (e) => notify("发布失败", e instanceof Error ? e.message : "请重试", "bear"),
+                          })
+                        }
+                      >
+                        <Radio className="size-3.5" /> 发布为跟踪信号
+                      </VoltButton>
+                    </div>
+                  </section>
+                )}
+
+                {/* C1.8 Market-Specific Real Telemetry Panel (Crypto Perp/DEX OR Equity Fundamentals) */}
+                {(metricsPanel?.dex || metricsPanel?.equity) && (
+                  <section className="space-y-3">
+                    <div className="flex items-baseline justify-between">
+                      <h2 className="font-display text-[16.5px] font-bold text-text">
+                        {metricsPanel.dex ? "加密链上主池与衍生品基线" : "股票估值与资金基线"}
+                      </h2>
+                      {metricsPanel.dex && (
+                        <span className="font-mono text-[11px] text-text-3">
+                          {String(metricsPanel.dex.chain_id || "").toUpperCase()} · {metricsPanel.dex.dex_id}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-4">
+                      {metricsPanel.dex
+                        ? [
+                            { k: "主池现价 (24h)", v: `$${Number(metricsPanel.dex.price_usd || 0).toPrecision(5)} (${Number(metricsPanel.dex.change_24h_pct || 0) >= 0 ? "+" : ""}${Number(metricsPanel.dex.change_24h_pct || 0).toFixed(1)}%)` },
+                            { k: "池流动性 / FDV", v: `${fmtCompactUsd(metricsPanel.dex.liquidity_usd)} / ${fmtCompactUsd(metricsPanel.dex.fdv_usd)}` },
+                            { k: "DEX 24h 成交量", v: fmtCompactUsd(metricsPanel.dex.volume_24h_usd) },
+                            { k: "24h 买 / 卖笔数", v: `${metricsPanel.dex.buys_24h ?? 0} 买 : ${metricsPanel.dex.sells_24h ?? 0} 卖` },
+                            metricsPanel.factors?.hurst != null ? { k: "Hurst 体制", v: `${Number(metricsPanel.factors.hurst).toFixed(3)} (${Number(metricsPanel.factors.hurst) > 0.55 ? "趋势市" : "震荡市"})` } : null,
+                            metricsPanel.price_tech?.rsi14 != null ? { k: "RSI(14) / 量比", v: `${metricsPanel.price_tech.rsi14} · ${metricsPanel.price_tech.vol_ratio ?? "-"}x` } : null,
+                            metricsPanel.price_tech?.ann_vol_pct != null ? { k: "年化波动 / 日VaR", v: `${metricsPanel.price_tech.ann_vol_pct}% / ${metricsPanel.price_tech.var_95_pct ?? "-"}%` } : null,
+                            metricsPanel.profile?.circulating_ratio_pct != null ? { k: "代币流通率", v: `${metricsPanel.profile.circulating_ratio_pct}%` } : null,
+                          ]
+                            .filter(Boolean)
+                            .map((cell) => (
+                              <div key={cell!.k} className="bg-card px-3.5 py-2.5">
+                                <div className="text-[11px] text-text-3">{cell!.k}</div>
+                                <div className="tnum mt-0.5 font-mono text-[12.5px] font-semibold text-text">
+                                  {cell!.v}
+                                </div>
+                              </div>
+                            ))
+                        : [
+                            { k: "PE-TTM", v: String(metricsPanel.equity?.pe_ttm ?? metricsPanel.equity?.pe_dynamic ?? "—") },
+                            { k: "PB", v: String(metricsPanel.equity?.pb ?? "—") },
+                            { k: "ROE", v: metricsPanel.equity?.roe_pct != null ? `${metricsPanel.equity.roe_pct}%` : "—" },
+                            { k: "总市值", v: metricsPanel.equity?.market_cap_yi != null ? `${metricsPanel.equity.market_cap_yi}亿` : "—" },
+                            { k: "净利同比", v: metricsPanel.equity?.net_profit_yoy_pct != null ? `${metricsPanel.equity.net_profit_yoy_pct}%` : "—" },
+                            { k: "换手率", v: metricsPanel.equity?.turnover_rate_pct != null ? `${metricsPanel.equity.turnover_rate_pct}%` : "—" },
+                            { k: "所属行业", v: String(metricsPanel.equity?.industry || "—") },
+                            { k: "Hurst 体制", v: metricsPanel.factors?.hurst != null ? `${Number(metricsPanel.factors.hurst).toFixed(2)}` : "—" },
+                          ].map((cell) => (
+                            <div key={cell.k} className="bg-card px-3.5 py-2.5">
+                              <div className="text-[11px] text-text-3">{cell.k}</div>
+                              <div className="tnum mt-0.5 font-mono text-[12.5px] font-semibold text-text">{cell.v}</div>
+                            </div>
+                          ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* C1.9 Three-Scenario Matrix (Bull / Base / Bear) */}
+                {(structuredReport?.scenarios?.length ?? 0) > 0 && (
+                  <section className="space-y-3 border-t border-border pt-6">
+                    <h2 className="font-display text-[17px] font-bold text-text">多情景推演矩阵</h2>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      {structuredReport!.scenarios!.map((sc, idx) => {
+                        const isBull = sc.type === "bull";
+                        const isBear = sc.type === "bear";
+                        const toneText = isBull ? "text-bull" : isBear ? "text-bear" : "text-accent-text";
+                        const toneBar = isBull ? "bg-bull" : isBear ? "bg-bear" : "bg-accent";
+                        const toneBorder = isBull
+                          ? "border-bull/30 bg-bull-soft/10"
+                          : isBear
+                          ? "border-bear/30 bg-bear-soft/10"
+                          : "border-border bg-surface/40";
+                        return (
+                          <div key={idx} className={cn("flex flex-col justify-between gap-3 rounded-xl border p-4", toneBorder)}>
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={cn("text-[13.5px] font-bold", toneText)}>{sc.label}</span>
+                                <span className="tnum font-mono text-[12px] font-semibold text-text">
+                                  {sc.probability_pct ?? 33}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                                <div
+                                  className={cn("h-full rounded-full", toneBar)}
+                                  style={{ width: `${Math.min(100, Math.max(8, sc.probability_pct ?? 33))}%` }}
+                                />
+                              </div>
+                              <div className="space-y-1.5 pt-1 text-[12.5px] leading-relaxed text-text-2">
+                                <div>
+                                  <span className="font-semibold text-text">触发：</span>
+                                  {sc.trigger}
+                                </div>
+                                {sc.target_range && (
+                                  <div>
+                                    <span className="font-semibold text-text">区间：</span>
+                                    <span className="font-mono text-text">{sc.target_range}</span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="border-t border-border/60 pt-2.5 text-[12px] text-text">
+                              <span className="font-semibold text-text-3">应对：</span>
+                              {sc.action}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {/* C1.10 Scannable Key Insight Bullets (Replaces dense wall-of-text prose) */}
+                {(structuredReport?.key_bullets?.length ?? 0) > 0 && (
+                  <section className="space-y-3 border-t border-border pt-6">
+                    <h2 className="font-display text-[17px] font-bold text-text">核心研判要点</h2>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {structuredReport!.key_bullets!.map((kb, idx) => (
+                        <div key={idx} className="rounded-xl border border-border bg-surface/40 p-4">
+                          <div className="text-[13.5px] font-bold text-text">{kb.title}</div>
+                          <p className="mt-1.5 text-[13px] leading-[1.72] text-text-2">
+                            <CitedText text={kb.detail || ""} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 {/* C2. Structured Comparison Table for Discovered Picks (Industry / Board modes) */}
                 {discoveredPicks.length > 0 && (
