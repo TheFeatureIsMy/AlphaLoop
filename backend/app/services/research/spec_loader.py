@@ -12,6 +12,10 @@ BUILTIN_STAGE_MAP: dict[str, str] = {
     "quant": "specialist",
     "news_macro": "specialist",
     "radar_risk": "specialist",
+    "financial_analyst": "specialist",
+    "field_researcher": "specialist",
+    "valuation_moat": "specialist",
+    "catalyst_tracer": "specialist",
     "bull_researcher": "bull",
     "bear_devil_advocate": "bear",
     "cio_judge": "judge",
@@ -69,6 +73,22 @@ TOOL_METADATA_CN: dict[str, dict[str, str]] = {
     "get_asset_profile_and_news": {
         "label": "标的档案与定向情报",
         "desc": "抓取项目/公司定位、代币流通率/FDV 或所属行业，并定向检索该标的专属催化新闻",
+    },
+    "get_financial_statements": {
+        "label": "多季度财报与主营拆解",
+        "desc": "拉取近4-5季营收/归母/扣非增速、毛利率/净利率、ROE、每股经营现金流及分产品/地区营收毛利结构",
+    },
+    "get_brokerage_consensus": {
+        "label": "卖方研报与一致盈利预测",
+        "desc": "拉取机构最新个股/行业研报、评级分布及今明两年 EPS/PE 一致预期",
+    },
+    "fetch_company_official_site": {
+        "label": "公司官网与新闻中心直连",
+        "desc": "自动识别公司/项目官网域名并直连提取最新官网动态、产品发布、产能与合作信息",
+    },
+    "web_investigate_search": {
+        "label": "自主全网深度调研",
+        "desc": "基于动态生成的调研问题，全网检索订单、建厂扩产、销售渠道、产业链价格或短期异动根因（支持 Tavily/博查/Brave）",
     },
 }
 
@@ -183,7 +203,8 @@ def load_effective_agent_specs(db: Any | None = None) -> dict[str, AgentSpec]:
             is_stale_builtin = (
                 not db_prompt
                 or any(db_prompt.startswith(p) for p in legacy_seeded_prefixes)
-                or (name == "cio_judge" and "verdict_headline" not in db_prompt)
+                or (name == "cio_judge" and ("verdict_headline" not in db_prompt or "earnings_forecast" not in db_prompt))
+                or (name == "radar_risk" and "stabilization_status" not in db_prompt)
             )
             instructions = base.instructions if is_stale_builtin else db_prompt
             steps = max(1, min(int(row.max_turns or base.steps), 12))
@@ -242,19 +263,27 @@ def load_skill_specs() -> dict[str, SkillSpec]:
 def select_skills_for_market(
     market: str,
     asset_subtype: str | None = None,
+    research_track: str | None = None,
 ) -> list[SkillSpec]:
-    """Return applicable Research Skills for the target market & asset subtype."""
+    """Return applicable Research Skills for the target market, asset subtype, and V5 research track."""
     all_skills = load_skill_specs()
     mkt = (market or "crypto").strip().lower()
     sub = (asset_subtype or "").strip().lower()
+    track = (research_track or "").strip().lower()
     selected: list[SkillSpec] = []
     for name in ("full-analysis", "thesis-review"):
         if name in all_skills:
             selected.append(all_skills[name])
+    if track == "fundamental_deep" and "earnings-channel-check" in all_skills:
+        selected.append(all_skills["earnings-channel-check"])
+    elif track == "tactical_momentum" and "short-term-catalyst-radar" in all_skills:
+        selected.append(all_skills["short-term-catalyst-radar"])
     if sub == "crypto_dex" and "crypto-dex-token" in all_skills:
         selected.append(all_skills["crypto-dex-token"])
     for skill in all_skills.values():
         if skill in selected:
+            continue
+        if skill.name in ("earnings-channel-check", "short-term-catalyst-radar"):
             continue
         if mkt in skill.markets:
             selected.append(skill)

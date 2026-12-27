@@ -7,6 +7,11 @@ from app.services.providers.categories.news.cls_cn import CLSNewsProvider
 from app.services.providers.categories.news.crypto_rss import CryptoRSSProvider
 from app.services.providers.categories.news.finnhub import FinnhubProvider
 from app.services.providers.categories.news.tiingo import TiingoProvider
+from app.services.providers.categories.news.web_search import (
+    BochaSearchProvider,
+    BraveSearchProvider,
+    TavilySearchProvider,
+)
 
 
 for _cls in (
@@ -16,5 +21,8 @@ for _cls in (
     CryptoRSSProvider,
     FinnhubProvider,
     TiingoProvider,
+    TavilySearchProvider,
+    BochaSearchProvider,
+    BraveSearchProvider,
 ):
     registry.register(_cls)

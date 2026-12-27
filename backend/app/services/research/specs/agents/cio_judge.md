@@ -55,6 +55,23 @@ Output STRICTLY valid JSON (no markdown fences, all string fields as plain strin
     {"title": "资金/衍生品与筹码", "detail": "带 [E#] 引用的精炼要点（40-80字）"},
     {"title": "识庄与尾部风控", "detail": "带 [E#] 引用的精炼要点（40-80字）"}
   ],
+  "earnings_forecast": {
+    "next_quarter_label": "【仅深度基本面/产业/投资理念轨道填写，如 2026Q4 / 2027Q1 业绩前瞻】",
+    "beat_miss_bias": "有望超预期|符合一致预期|存在低于预期风险|业绩分化待验证",
+    "revenue_outlook": "基于近几季营收趋势 + 订单/建厂/产能/渠道动态推演下季营收增速与核心驱动 [E#]",
+    "margin_outlook": "基于毛利率趋势、产品结构与上游原材料价格推演下季毛利率变化 [E#]",
+    "profit_outlook": "综合扣非利润、经营现金流与卖方EPS一致预期，给出下季归母净利与盈利质量判断 [E#]",
+    "key_leading_indicators": ["订单/客户线索 [E#]", "建厂/产能进度 [E#]", "销售渠道/官网动态 [E#]"],
+    "watch_triggers": "下季财报披露前最应跟踪的 1–2 个高频验证指标"
+  },
+  "momentum_diagnosis": {
+    "move_root_cause": "【仅标的短线/热门榜单轨道填写】明确指出推动本次大幅上涨或下跌的真实根因（真实催化/业绩/上线 vs 挤空/解锁/消息炒作）[E#]",
+    "manipulation_verdict": "结合历史90期K线拉砸前科、近10期放量上影派发与实时雷达分，判定是否存在操纵/拉高派发痕迹 [E#]",
+    "lifecycle_phase": "启动吸筹|主升加速|高位放量派发|急跌出清|缩量磨底|区间震荡",
+    "catalyst_half_life": "催化预计持续周期（如 1–3日情绪脉冲 / 1–2周资金接力 / 基本面重估）",
+    "rally_runway": "明确回答：当前推动力量还能支撑上涨多久？见顶派发/动能衰竭的触发信号是什么 [E#]",
+    "selloff_stabilization": "明确回答：下跌是否已经止住？（若处上涨期则说明回调强支撑与止跌确认条件）[E#]"
+  },
   "facts": ["[E1] 可观测事实1", "[E2] 可观测事实2"],
   "model_interpretation": "2-3段清晰的分点深度逻辑（用换行分段，每段聚焦一个核心判断，附 [E#]）",
   "trading_implication": "按「短期波段」与「中长线配置」两行清晰写出可执行操作节奏",

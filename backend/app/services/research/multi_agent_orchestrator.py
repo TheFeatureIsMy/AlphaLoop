@@ -71,6 +71,102 @@ _HORIZON_LABELS: dict[str, str] = {
     "long": "中长线配置（3–12 个月）",
 }
 
+_TRACK_LABELS: dict[str, str] = {
+    "fundamental_deep": "深度基本面与产业预测轨（财报 + 官网/订单/建厂/渠道全网调研）",
+    "tactical_momentum": "短期异动与识庄交易轨（量价结构 + 涨跌根因溯源 + K线识庄/止跌）",
+}
+
+
+def _resolve_research_track(*, mode: str, horizon: str, market: str) -> str:
+    m = (mode or "target_trading").strip().lower()
+    h = (horizon or "medium").strip().lower()
+    mkt = (market or "crypto").strip().lower()
+    if m in ("philosophy", "industry_discovery"):
+        return "fundamental_deep"
+    if m == "target_trading" and h == "long" and mkt != "crypto":
+        return "fundamental_deep"
+    return "tactical_momentum"
+
+
+async def _plan_investigative_queries(
+    llm_service: LLMService,
+    *,
+    track: str,
+    symbol: str,
+    display_name: str,
+    market: str,
+    mode: str,
+    user_prompt: str,
+    market_metrics: dict[str, Any] | None,
+    llm_provider: str | None,
+    llm_model: str | None,
+) -> tuple[list[str], int]:
+    """Autonomously plan 3-4 tailored open-web investigative search queries (no rigid static queries)."""
+    target_label = display_name or symbol.split("/")[0].split(".")[0]
+    chg = (market_metrics or {}).get("daily_change_pct")
+    chg_note = f"最新涨跌幅 {chg:+.2f}%" if isinstance(chg, (int, float)) else ""
+
+    if track == "fundamental_deep":
+        fallback = [
+            f"{target_label} 订单 客户 销售渠道 出货量",
+            f"{target_label} 建厂 扩产 产能利用率 投产进度",
+            f"{target_label} 财报 业绩预测 毛利率 现金流",
+            f"{target_label} 产业链 上下游价格 竞争格局 市场份额",
+        ]
+        planner_sys = (
+            "你是顶级买方产业与基本面研究员。请根据目标公司/行业，自主规划 4 条精准的开放网络调研检索词，"
+            "分别覆盖：1) 订单/核心客户/销售渠道；2) 建厂扩产/产能进度；3) 产业链上下游成本与竞争格局；4) 下一季度财报业绩前瞻/新产品催化。"
+            "仅返回 JSON 字符串数组，例如 [\"词1\", \"词2\", \"词3\", \"词4\"]，不要解释。"
+        )
+    else:
+        move_dir = "暴涨 涨停 异动 原因" if (isinstance(chg, (int, float)) and chg >= 3) else "暴跌 大跌 承压 利空 原因" if (isinstance(chg, (int, float)) and chg <= -3) else "异动 催化 消息面 原因"
+        if market == "crypto":
+            base = symbol.split("/")[0]
+            fallback = [
+                f'"{target_label}" OR "{base}" (listing OR airdrop OR pump OR dump OR unlock OR partnership)',
+                f"{target_label} {base} {move_dir}",
+                f'"{base}" crypto whale OR funding OR Binance OR roadmap',
+            ]
+        else:
+            fallback = [
+                f"{target_label} {move_dir}",
+                f"{target_label} 资金流向 龙虎榜 机构 研报 催化",
+                f"{target_label} 最新公告 订单 政策 利好 利空",
+            ]
+        planner_sys = (
+            "你是资深短期异动与事件驱动交易侦探。请根据目标资产和最新涨跌，自主规划 3 条精准的开放网络溯源检索词，"
+            "用于查明推动它大幅上涨或下跌的真实根因、催化真伪、解锁/减持/主力资金或行业事件。仅返回 JSON 字符串数组，不要解释。"
+        )
+
+    planner_user = (
+        f"标的：{target_label} ({symbol}) | 市场：{market} | 模式：{mode} | {chg_note}\n"
+        f"用户问题：{user_prompt or '全面深度研判'}\n"
+        "请输出 JSON 字符串数组："
+    )
+    try:
+        resp = await llm_service.chat(
+            [
+                {"role": "system", "content": planner_sys},
+                {"role": "user", "content": planner_user},
+            ],
+            temperature=0.2,
+            max_tokens=320,
+            provider_name=llm_provider,
+            role="fast",
+            model_override=llm_model,
+        )
+        raw = (resp.content or "").strip()
+        s_idx = raw.find("[")
+        e_idx = raw.rfind("]")
+        if s_idx != -1 and e_idx > s_idx:
+            arr = json.loads(raw[s_idx : e_idx + 1])
+            cleaned = [str(x).strip() for x in arr if isinstance(x, str) and len(str(x).strip()) >= 3][:4]
+            if len(cleaned) >= 2:
+                return cleaned, resp.tokens_used
+        return fallback, resp.tokens_used
+    except Exception:
+        return fallback, 0
+
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:32]
@@ -152,6 +248,18 @@ def _default_args_for_tool(
         return {"symbol": symbol, "market": market}
     if tool_name == "get_asset_profile_and_news":
         return {"symbol": symbol, "market": market, "query": user_prompt[:120]}
+    if tool_name == "get_financial_statements":
+        return {"symbol": symbol, "market": market}
+    if tool_name == "get_brokerage_consensus":
+        return {
+            "symbol": symbol,
+            "market": market,
+            "industry_query": user_prompt[:80] if (symbol.startswith(("INDUSTRY:", "SECTOR:")) or market == "all") else "",
+        }
+    if tool_name == "fetch_company_official_site":
+        return {"symbol": symbol, "market": market}
+    if tool_name == "web_investigate_search":
+        return {"symbol": symbol, "market": market, "queries": [f"{symbol} {user_prompt}"[:100]]}
     return {"symbol": symbol}
 
 
@@ -181,7 +289,7 @@ def _route_specialist_tools_for_market(
     sub = (asset_subtype or "").strip().lower()
     tools = list(base_tools)
 
-    if mode == "industry_discovery" and spec_name == "quant":
+    if mode == "industry_discovery" and spec_name in ("field_researcher", "quant"):
         tools.append("scan_industry_candidates")
     elif mode == "board_screening" and spec_name == "quant":
         tools.append("scan_market_leaderboard")
@@ -193,25 +301,32 @@ def _route_specialist_tools_for_market(
                     tools.insert(0, "get_crypto_derivatives_and_dex")
                 if sub == "crypto_dex":
                     tools = [t for t in tools if t not in ("get_price_and_technicals", "get_factor_lab_scores")]
-            elif spec_name == "news_macro" and "get_asset_profile_and_news" not in tools:
+            elif spec_name in ("news_macro", "catalyst_tracer") and "get_asset_profile_and_news" not in tools:
                 tools.insert(0, "get_asset_profile_and_news")
         elif mkt in ("a_share", "hk_stock", "us_stock"):
             if spec_name == "quant" and "get_equity_fundamentals_and_flow" not in tools:
                 tools.append("get_equity_fundamentals_and_flow")
-            elif spec_name == "news_macro" and "get_asset_profile_and_news" not in tools:
+            elif spec_name in ("news_macro", "catalyst_tracer") and "get_asset_profile_and_news" not in tools:
                 tools.insert(0, "get_asset_profile_and_news")
     else:
         tools = [
             t
             for t in tools
-            if t not in ("get_price_and_technicals", "get_factor_lab_scores", "get_asset_profile_and_news")
+            if t
+            not in (
+                "get_price_and_technicals",
+                "get_factor_lab_scores",
+                "get_asset_profile_and_news",
+                "get_financial_statements",
+                "fetch_company_official_site",
+            )
         ]
 
     return list(dict.fromkeys(tools))
 
 
 def _extract_structured_report(raw_content: str) -> dict[str, Any]:
-    """Extract V4 institutional report fields (verdict_headline, asset_overview, trade_plan, scenarios, key_bullets)."""
+    """Extract V5 institutional report fields including Track A `earnings_forecast` & Track B `momentum_diagnosis`."""
     try:
         data = _decode_report_dict(raw_content)
     except Exception:
@@ -247,6 +362,29 @@ def _extract_structured_report(raw_content: str) -> dict[str, Any]:
                 })
         if clean_kb:
             out["key_bullets"] = clean_kb
+    if isinstance(data.get("earnings_forecast"), dict):
+        ef = data["earnings_forecast"]
+        if any(str(ef.get(k) or "").strip() for k in ("revenue_outlook", "profit_outlook", "next_quarter_label")):
+            out["earnings_forecast"] = {
+                "next_quarter_label": str(ef.get("next_quarter_label") or "").strip(),
+                "beat_miss_bias": str(ef.get("beat_miss_bias") or "").strip(),
+                "revenue_outlook": str(ef.get("revenue_outlook") or "").strip(),
+                "margin_outlook": str(ef.get("margin_outlook") or "").strip(),
+                "profit_outlook": str(ef.get("profit_outlook") or "").strip(),
+                "key_leading_indicators": [str(x).strip() for x in (ef.get("key_leading_indicators") or []) if str(x).strip()][:5],
+                "watch_triggers": str(ef.get("watch_triggers") or "").strip(),
+            }
+    if isinstance(data.get("momentum_diagnosis"), dict):
+        md = data["momentum_diagnosis"]
+        if any(str(md.get(k) or "").strip() for k in ("move_root_cause", "rally_runway", "selloff_stabilization")):
+            out["momentum_diagnosis"] = {
+                "move_root_cause": str(md.get("move_root_cause") or "").strip(),
+                "manipulation_verdict": str(md.get("manipulation_verdict") or "").strip(),
+                "lifecycle_phase": str(md.get("lifecycle_phase") or "").strip(),
+                "catalyst_half_life": str(md.get("catalyst_half_life") or "").strip(),
+                "rally_runway": str(md.get("rally_runway") or "").strip(),
+                "selloff_stabilization": str(md.get("selloff_stabilization") or "").strip(),
+            }
     return out
 
 
@@ -263,12 +401,41 @@ def _build_market_metrics_panel(ledger: EvidenceLedger) -> dict[str, Any]:
         elif e.tool_name == "get_equity_fundamentals_and_flow":
             if isinstance(d.get("fundamentals"), dict) and d["fundamentals"]:
                 panel["equity"] = d["fundamentals"]
+        elif e.tool_name == "get_financial_statements":
+            if d.get("quarters") or d.get("ytd_reports") or d.get("segments"):
+                panel["financials"] = {
+                    "ytd_reports": (d.get("ytd_reports") or [])[:3],
+                    "quarters": (d.get("quarters") or [])[:4],
+                    "segments": (d.get("segments") or [])[:6],
+                }
+        elif e.tool_name == "get_brokerage_consensus":
+            if d.get("consensus") or d.get("reports"):
+                panel["consensus"] = {
+                    **(d.get("consensus") or {}),
+                    "reports": (d.get("reports") or [])[:4],
+                }
+        elif e.tool_name == "fetch_company_official_site":
+            if d.get("official_url"):
+                panel["official_site"] = {
+                    "org_name": d.get("org_name") or "",
+                    "url": d.get("official_url") or "",
+                    "has_excerpt": bool(d.get("excerpt")),
+                }
+        elif e.tool_name == "web_investigate_search":
+            if d.get("queries") or d.get("findings"):
+                panel["web_investigation"] = {
+                    "engine": d.get("engine") or "",
+                    "queries": (d.get("queries") or [])[:4],
+                    "findings_count": len(d.get("findings") or []),
+                    "top_findings": (d.get("findings") or [])[:5],
+                }
         elif e.tool_name == "get_manipulation_radar":
             panel["radar"] = {
                 "risk_score": d.get("risk_score"),
                 "live_stage": d.get("live_stage"),
                 "stage_label": d.get("stage_label"),
                 "drivers": d.get("drivers") or [],
+                "kline_patterns": d.get("kline_patterns") or {},
             }
         elif e.tool_name == "get_factor_lab_scores":
             panel["factors"] = {
@@ -447,9 +614,11 @@ async def run_multi_agent_research(
     is_non_ticker = is_sector or is_board or is_macro
     mode = (research_mode or "target_trading").strip().lower()
     horizon = (research_horizon or "medium").strip().lower()
+    track = _resolve_research_track(mode=mode, horizon=horizon, market=market)
+    track_label = _TRACK_LABELS.get(track, track)
 
     specs = load_effective_agent_specs(db)
-    skills = select_skills_for_market(market, asset_subtype=asset_subtype)
+    skills = select_skills_for_market(market, asset_subtype=asset_subtype, research_track=track)
     skills_block = "\n\n".join(f"### Skill: {s.name}\n{s.instructions}" for s in skills)
     market_profile_label = _MARKET_PROFILE_LABELS.get(
         (asset_subtype or market or "crypto").lower(),
@@ -464,9 +633,10 @@ async def run_multi_agent_research(
     ledger = EvidenceLedger()
     tool_reg = ResearchToolRegistry(db, tenant_id=tenant_id, ledger=ledger)
 
-    # ── Stage 0: Prefetch baseline market snapshot for UI header strip ──
+    # ── Stage 0: Prefetch baseline market snapshot + target display name ──
     market_metrics: dict[str, Any] | None = None
     extra_context = ""
+    display_name = ""
     try:
         if is_sector:
             extra_context, market_metrics = await _fetch_sector_anchor_summary(symbol, timeframe)
@@ -477,10 +647,15 @@ async def run_multi_agent_research(
             if prefetched_rows:
                 tool_reg._kline_cache[(sym_u, timeframe)] = prefetched_rows
                 market_metrics = _compute_kline_metrics(symbol, timeframe, prefetched_rows)
+        if not is_non_ticker and market.strip().lower() in ("a_share", "hk_stock", "us_stock"):
+            eq_meta = await tool_reg._fetch_equity_fundamentals(symbol)
+            display_name = str((eq_meta or {}).get("name") or "").strip()
     except Exception:
         market_metrics = None
 
     routed_tools_flat: list[str] = []
+    planned_queries: list[str] = []
+    active_specialists: list[AgentSpec] = []
 
     def _emit_stage(stage: str, detail: str, extra: dict[str, Any] | None = None) -> None:
         if on_stage is None:
@@ -490,11 +665,19 @@ async def run_multi_agent_research(
             "detail": detail,
             "research_mode": mode,
             "research_horizon": horizon,
+            "research_track": track,
+            "research_track_label": track_label,
             "investment_philosophy": investment_philosophy,
             "market_profile": market_profile_label,
             "asset_subtype": asset_subtype,
             "market_snapshot": market_metrics,
             "skills_applied": [s.name for s in skills],
+            "specialists": [sp.name for sp in active_specialists],
+            "specialist_meta": [
+                {"id": sp.name, "label": sp.label, "description": sp.description}
+                for sp in active_specialists
+            ],
+            "planned_queries": list(planned_queries),
             "routed_tools": list(routed_tools_flat),
             "tool_calls": ledger.to_trace_list(),
             "elapsed_ms": int((time.monotonic() - run_start) * 1000),
@@ -503,18 +686,15 @@ async def run_multi_agent_research(
             payload.update(extra)
         on_stage(payload)
 
-    # ── Stage 1a: Market-Routed Concurrent Real Tool Gathering (~1.5–2.5s) ──
-    active_specialists: list[AgentSpec] = []
-    if "quant" in specs and specs["quant"].enabled and (not selected_analysts or "market" in selected_analysts):
-        active_specialists.append(specs["quant"])
-    if (
-        "news_macro" in specs
-        and specs["news_macro"].enabled
-        and (not selected_analysts or "news" in selected_analysts or "social" in selected_analysts)
-    ):
-        active_specialists.append(specs["news_macro"])
-    if "radar_risk" in specs and specs["radar_risk"].enabled:
-        active_specialists.append(specs["radar_risk"])
+    # ── Stage 0.5: V5 Dual-Track Specialist Routing + Autonomous Query Planning ──
+    if track == "fundamental_deep":
+        preferred_names = ("financial_analyst", "field_researcher", "valuation_moat")
+    else:
+        preferred_names = ("quant", "catalyst_tracer", "radar_risk")
+
+    for sp_name in preferred_names:
+        if sp_name in specs and specs[sp_name].enabled:
+            active_specialists.append(specs[sp_name])
     for sp in specs.values():
         if not sp.is_builtin and sp.enabled and sp.stage == "specialist":
             active_specialists.append(sp)
@@ -523,7 +703,7 @@ async def run_multi_agent_research(
             specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs and specs[k].enabled
         ] or [specs[k] for k in ("quant", "news_macro", "radar_risk") if k in specs]
 
-    # Globally deduplicate tools across all specialists so no tool (e.g. get_app_signals_and_scanner) runs twice!
+    # Globally deduplicate tools across all specialists so no tool runs twice
     unique_tool_owner: dict[str, str] = {}
     routed_plan: dict[str, list[str]] = {}
     for sp in active_specialists:
@@ -541,9 +721,28 @@ async def run_multi_agent_research(
                 unique_tool_owner[t] = sp.name
                 routed_tools_flat.append(t)
 
+    planner_tokens = 0
+    if "web_investigate_search" in unique_tool_owner:
+        _emit_stage(
+            "gathering_tools",
+            f"已切换至「{track_label}」，正在自主规划全网调研维度（官网/订单/建厂/渠道/涨跌根因）…",
+        )
+        planned_queries, planner_tokens = await _plan_investigative_queries(
+            llm_service,
+            track=track,
+            symbol=symbol,
+            display_name=display_name or (clean_q[:20] if is_non_ticker else ""),
+            market=market,
+            mode=mode,
+            user_prompt=clean_q,
+            market_metrics=market_metrics,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+        )
+
     _emit_stage(
         "gathering_tools",
-        f"已匹配「{market_profile_label}」专属工具链与技能（{', '.join(s.name for s in skills)}），正在并发取证…",
+        f"已启动「{track_label}」专属席位（{' / '.join(sp.label for sp in active_specialists)}），正在并发拉取财报、官网与全网实盘线索…",
     )
 
     async def _run_unique_tool(tname: str, owner_agent: str) -> tuple[str, str]:
@@ -554,10 +753,14 @@ async def run_multi_agent_research(
             targs["asset_subtype"] = asset_subtype or "crypto_cex"
             if asset_meta:
                 targs["asset_meta"] = asset_meta
+        elif tname == "web_investigate_search" and planned_queries:
+            targs["queries"] = list(planned_queries)
         res = await tool_reg.execute(tname, targs, agent=owner_agent)
+        # Preserve rich multi-quarter financial / official site / web findings context
+        data_cap = 1800 if tname in ("get_financial_statements", "web_investigate_search", "fetch_company_official_site", "get_brokerage_consensus") else 1100
         block = (
             f"[{res.get('evidence_id')}] {tname}: {res.get('summary')}\n"
-            f"{json.dumps(res.get('data'), ensure_ascii=False)[:1100]}"
+            f"{json.dumps(res.get('data'), ensure_ascii=False)[:data_cap]}"
         )
         return tname, block
 
@@ -619,7 +822,7 @@ async def run_multi_agent_research(
         return_exceptions=True,
     )
 
-    total_tokens = 0
+    total_tokens = planner_tokens
     specialist_briefs: dict[str, dict[str, str]] = {}
     for sp, res in zip(active_specialists, specialist_results):
         if isinstance(res, Exception):
@@ -732,18 +935,23 @@ async def run_multi_agent_research(
     )
     cio_spec = specs["cio_judge"]
     # Provide CIO with BOTH concise citations AND structured real metrics digest so it never contradicts valid specialist metrics
-    structured_digest = json.dumps(market_metrics_panel, ensure_ascii=False)[:2200] if market_metrics_panel else ""
+    structured_digest = json.dumps(market_metrics_panel, ensure_ascii=False)[:3600] if market_metrics_panel else ""
+    track_required_block = (
+        "【Track A 必填】务必完整填写 `earnings_forecast`（基于多季度财报 + 官网/订单/建厂/渠道全网线索 + 卖方一致预期，给出下一季度营收/毛利率/净利前瞻与 Beat/Miss 偏向），`momentum_diagnosis` 可省略或置 null。"
+        if track == "fundamental_deep"
+        else "【Track B 必填】务必完整填写 `momentum_diagnosis`（明确回答：推动大幅涨跌的真实根因、历史90期K线操纵前科审计、当前所处生命周期阶段、还能推动上涨多久、下跌是否已经止住），`earnings_forecast` 可省略或置 null。"
+    )
     cio_user = (
-        f"请对标的/主题 {symbol}（市场：{market}，画像：{market_profile_label}，周期：{timeframe}，日期：{analysis_date}）作出最终投委会裁决。\n"
+        f"请对标的/主题 {symbol}（{display_name + ' · ' if display_name else ''}市场：{market}，画像：{market_profile_label}，研究轨道：{track_label}，周期：{timeframe}，日期：{analysis_date}）作出最终投委会裁决。\n"
         f"{('用户核心问题：' + clean_q + chr(10)) if clean_q else ''}"
         f"风控审查深度：{max_risk_rounds} 轮。\n\n"
-        f"=== 本次投研模式与输出框架 ===\n{mode_directive}\n\n"
+        f"=== 本次投研模式与输出框架 ===\n{mode_directive}\n{track_required_block}\n\n"
         f"=== 挂载的市场技能规则 ===\n{skills_block}\n\n"
         f"=== 实盘证据账本（所有事实必须引用 [E#]） ===\n{evidence_summary_text}\n\n"
-        f"{('=== 结构化实盘指标明细 ===' + chr(10) + structured_digest + chr(10) + chr(10)) if structured_digest else ''}"
+        f"{('=== 结构化实盘指标明细（财报/卖方预测/链上/雷达） ===' + chr(10) + structured_digest + chr(10) + chr(10)) if structured_digest else ''}"
         f"=== 专精分析师简报 ===\n{briefs_compiled}\n\n"
         f"=== Bull vs Bear 真对抗辩论实录 ===\n{debate_text}\n\n"
-        "请严格按 System Prompt 定义的 JSON Schema 输出完整中文裁决（纯 JSON，不要输出 Markdown 代码块标记，务必包含 verdict_headline / asset_overview / trade_plan / scenarios / key_bullets）。"
+        "请严格按 System Prompt 定义的 JSON Schema 输出完整中文裁决（纯 JSON，不要输出 Markdown 代码块标记，务必包含 verdict_headline / asset_overview / trade_plan / scenarios / key_bullets 以及当前轨道必填的 earnings_forecast 或 momentum_diagnosis）。"
     )
     input_hash = _sha256(cio_user)
 
@@ -840,15 +1048,22 @@ async def run_multi_agent_research(
     report.evidence = existing_ev[:16]
 
     orchestration_trace = {
-        "engine": "tradingagents_v3_native",
+        "engine": "tradingagents_v5_dual_track",
         "research_mode": mode,
         "research_horizon": horizon,
+        "research_track": track,
+        "research_track_label": track_label,
         "investment_philosophy": investment_philosophy,
         "market_profile": market_profile_label,
         "asset_subtype": asset_subtype,
+        "planned_queries": list(planned_queries),
         "routed_tools": list(routed_tools_flat),
         "skills_applied": [s.name for s in skills],
         "specialists": [sp.name for sp in active_specialists],
+        "specialist_meta": [
+            {"id": sp.name, "label": sp.label, "description": sp.description}
+            for sp in active_specialists
+        ],
         "tool_calls": ledger.to_trace_list(),
         "specialist_briefs": specialist_briefs,
         "debate_transcript": debate_transcript,

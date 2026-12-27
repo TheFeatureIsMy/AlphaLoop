@@ -266,16 +266,28 @@ function AgentDagNode({ data }: NodeProps<Node<AgentNodeData>>) {
 const NODE_TYPES = { agentNode: AgentDagNode };
 const EDGE_TYPES = { signalFlow: SignalFlowEdge };
 
-const EDGE_DEFS: Array<[AgentNodeId, AgentNodeId, string, string]> = [
+const EDGE_DEFS_TACTICAL: Array<[AgentNodeId, AgentNodeId, string, string]> = [
   ["tools", "quant", "#38bdf8", "量价/衍生品/因子"],
-  ["tools", "news_macro", "#a78bfa", "项目档案/定向快讯"],
-  ["tools", "radar_risk", "#f59e0b", "实时识庄/信号扫描"],
-  ["quant", "bull", "#38bdf8", "顺势结构"],
-  ["news_macro", "bull", "#a78bfa", "催化驱动"],
+  ["tools", "news_macro", "#a78bfa", "涨跌根因/消息溯源"],
+  ["tools", "radar_risk", "#f59e0b", "90期K线识庄/止跌"],
+  ["quant", "bull", "#38bdf8", "顺势续航结构"],
+  ["news_macro", "bull", "#a78bfa", "催化半衰期"],
   ["quant", "bear", "#38bdf8", "过热与背离"],
-  ["radar_risk", "bear", "#f59e0b", "操纵与流动性风险"],
+  ["radar_risk", "bear", "#f59e0b", "操纵派发与未止跌风险"],
   ["bull", "judge", "#00a86b", "多头立论"],
   ["bear", "judge", "#e5484d", "空头反证"],
+];
+
+const EDGE_DEFS_FUNDAMENTAL: Array<[AgentNodeId, AgentNodeId, string, string]> = [
+  ["tools", "quant", "#38bdf8", "多季财报/主营/卖方预测"],
+  ["tools", "news_macro", "#a78bfa", "官网/订单/建厂/渠道"],
+  ["tools", "radar_risk", "#f59e0b", "护城河/治理/估值分位"],
+  ["quant", "bull", "#38bdf8", "下季业绩超预期推演"],
+  ["news_macro", "bull", "#a78bfa", "订单产能先行验证"],
+  ["quant", "bear", "#38bdf8", "毛利与现金流承压点"],
+  ["radar_risk", "bear", "#f59e0b", "周期陷阱与治理风险"],
+  ["bull", "judge", "#00a86b", "长期复利立论"],
+  ["bear", "judge", "#e5484d", "事前验尸反证"],
 ];
 
 export function AgentExecutionGraph({
@@ -284,21 +296,26 @@ export function AgentExecutionGraph({
   nodeSummaries,
   stageFilter = "all",
   marketLabel,
+  researchTrack,
 }: {
   selectedNodeId: AgentNodeId;
   onSelectNode: (id: AgentNodeId) => void;
   nodeSummaries: Record<AgentNodeId, AgentNodeSummary>;
   stageFilter?: ReasoningStageFilter;
   marketLabel?: string;
+  researchTrack?: string;
 }) {
+  const isFundamental = researchTrack === "fundamental_deep";
+  const activeEdgeDefs = isFundamental ? EDGE_DEFS_FUNDAMENTAL : EDGE_DEFS_TACTICAL;
+
   const connectedNodes = useMemo(() => {
     const related = new Set<AgentNodeId>([selectedNodeId]);
-    for (const [src, tgt] of EDGE_DEFS) {
+    for (const [src, tgt] of activeEdgeDefs) {
       if (src === selectedNodeId) related.add(tgt);
       if (tgt === selectedNodeId) related.add(src);
     }
     return related;
-  }, [selectedNodeId]);
+  }, [selectedNodeId, activeEdgeDefs]);
 
   const nodes = useMemo<Node<AgentNodeData>[]>(() => {
     const defs: Array<{
@@ -317,8 +334,8 @@ export function AgentExecutionGraph({
         stage: "evidence",
         x: 8,
         y: 162,
-        title: "共享实盘取证总线",
-        roleTag: marketLabel ? `ROUTER · ${marketLabel}` : "STAGE 1A · TOOLS",
+        title: isFundamental ? "自主全网取证与官网直连" : "实盘行情与异动取证总线",
+        roleTag: marketLabel ? `PLANNER · ${marketLabel}` : "STAGE 1A · TOOLS",
         accent: "#06b6d4",
         hasIn: false,
       },
@@ -327,8 +344,8 @@ export function AgentExecutionGraph({
         stage: "evidence",
         x: 274,
         y: 18,
-        title: "量化结构与衍生品",
-        roleTag: "SPECIALIST · QUANT",
+        title: isFundamental ? "财报质量与业绩预测师" : "量价结构与续航测算师",
+        roleTag: isFundamental ? "TRACK A · FINANCIALS" : "TRACK B · QUANT",
         accent: "#38bdf8",
       },
       {
@@ -336,8 +353,8 @@ export function AgentExecutionGraph({
         stage: "evidence",
         x: 274,
         y: 162,
-        title: "项目情报与催化",
-        roleTag: "SPECIALIST · CATALYST",
+        title: isFundamental ? "全网草根与产业调研员" : "涨跌根因与消息溯源侦探",
+        roleTag: isFundamental ? "TRACK A · FIELD CHECK" : "TRACK B · CATALYST",
         accent: "#a78bfa",
       },
       {
@@ -345,8 +362,8 @@ export function AgentExecutionGraph({
         stage: "evidence",
         x: 274,
         y: 306,
-        title: "风控与识庄审计",
-        roleTag: "SPECIALIST · RISK",
+        title: isFundamental ? "护城河与安全边际官" : "K线识庄与止跌审计官",
+        roleTag: isFundamental ? "TRACK A · MOAT & VALUE" : "TRACK B · RADAR",
         accent: "#f59e0b",
       },
       {
@@ -404,10 +421,10 @@ export function AgentExecutionGraph({
         },
       };
     });
-  }, [nodeSummaries, selectedNodeId, stageFilter, connectedNodes, marketLabel]);
+  }, [nodeSummaries, selectedNodeId, stageFilter, connectedNodes, marketLabel, isFundamental]);
 
   const edges = useMemo<Edge<SignalEdgeData>[]>(() => {
-    return EDGE_DEFS.map(([source, target, customColor, signalLabel]) => {
+    return activeEdgeDefs.map(([source, target, customColor, signalLabel]) => {
       const srcStatus = nodeSummaries[source]?.status ?? "standby";
       const tgtStatus = nodeSummaries[target]?.status ?? "standby";
       const isLive = srcStatus === "running" || tgtStatus === "running";

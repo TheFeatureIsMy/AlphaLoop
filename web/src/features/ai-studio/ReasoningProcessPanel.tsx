@@ -61,12 +61,17 @@ export interface LiveStagePayload {
  detail?: string;
  research_mode?: string;
  research_horizon?: string;
+ research_track?: string;
+ research_track_label?: string;
  investment_philosophy?: string | null;
  market_profile?: string;
  asset_subtype?: string | null;
+ planned_queries?: string[];
  routed_tools?: string[];
  market_snapshot?: LiveMarketSnapshot | null;
  skills_applied?: string[];
+ specialists?: string[];
+ specialist_meta?: Array<{ id: string; label: string; description?: string }>;
  tool_calls?: LiveToolCallItem[];
  specialist_briefs?: Record<string, { label?: string; content?: string }>;
  debate_transcript?: LiveDebateTurn[];

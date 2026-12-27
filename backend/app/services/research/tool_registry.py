@@ -286,6 +286,71 @@ TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
             "required": ["symbol"],
         },
     },
+    "get_financial_statements": {
+        "name": "get_financial_statements",
+        "description": (
+            "Fetch real multi-quarter financial statements (revenue, YoY/QoQ growth, net profit, deducted "
+            "net profit, gross/net margin, ROE, operating cash flow per share, debt ratio) plus business-line "
+            "revenue & gross-margin breakdown for A-share, HK, and US equities."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "market": {"type": "string", "default": "a_share"},
+            },
+            "required": ["symbol"],
+        },
+    },
+    "get_brokerage_consensus": {
+        "name": "get_brokerage_consensus",
+        "description": (
+            "Fetch latest institutional sell-side brokerage research reports, analyst ratings, and 2-year "
+            "EPS/PE consensus earnings forecasts (company-specific or industry-wide)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "market": {"type": "string", "default": "a_share"},
+                "industry_query": {"type": "string", "default": ""},
+            },
+            "required": ["symbol"],
+        },
+    },
+    "fetch_company_official_site": {
+        "name": "fetch_company_official_site",
+        "description": (
+            "Auto-discover a company or crypto protocol's official website / newsroom / IR URL and extract "
+            "recent product launches, order partnerships, factory/capacity milestones, and official updates."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "market": {"type": "string", "default": "a_share"},
+                "url": {"type": "string", "default": ""},
+            },
+            "required": ["symbol"],
+        },
+    },
+    "web_investigate_search": {
+        "name": "web_investigate_search",
+        "description": (
+            "Execute autonomous multi-angle open-web investigative searches (orders, factory expansion, "
+            "sales channels, supply-chain pricing, OR move root-cause attribution) across configured search "
+            "providers (Tavily/Bocha/Brave) and built-in EastMoney Financial Search + Google News RSS."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "market": {"type": "string", "default": "a_share"},
+                "queries": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["queries"],
+        },
+    },
 }
 
 
@@ -802,9 +867,10 @@ class ResearchToolRegistry:
                 "drivers": [f"命中历史案例：{top['stage']}"],
             }, summary
 
-        # Compute deterministic live manipulation & crowding score from cached klines when no DB case exists
+        # Compute deterministic live manipulation & historical K-line pattern score from cached klines
         live_score = 18
         drivers: list[str] = []
+        kline_patterns: dict[str, Any] = {}
         cached_rows = None
         for (k_sym, _k_tf), k_rows in self._kline_cache.items():
             if k_sym == symbol or k_sym.split("/")[0] == base:
@@ -813,7 +879,13 @@ class ResearchToolRegistry:
         if cached_rows and len(cached_rows) >= 15:
             closes, highs, lows, vols = self._extract_ohlcv(cached_rows)
             if len(closes) >= 15:
-                ret1 = abs(float(closes.iloc[-1] / closes.iloc[-2] - 1.0) * 100.0) if closes.iloc[-2] > 0 else 0.0
+                is_crypto = "/" in symbol
+                surge_thr = 15.0 if is_crypto else 7.5
+                dump_thr = -10.0 if is_crypto else -4.5
+                pct_rets = closes.pct_change().fillna(0.0) * 100.0
+                ret1 = float(pct_rets.iloc[-1])
+                abs_ret1 = abs(ret1)
+                ret5 = float((closes.iloc[-1] / closes.iloc[-min(6, len(closes))] - 1.0) * 100.0)
                 avg_v = float(vols.tail(20).mean()) if len(vols) else 0.0
                 vratio = float(vols.iloc[-1] / avg_v) if avg_v > 0 else 1.0
                 bar_range = float(highs.iloc[-1] - lows.iloc[-1])
@@ -822,16 +894,77 @@ class ResearchToolRegistry:
                     if bar_range > 0
                     else 0.0
                 )
+                lower_wick_ratio = (
+                    float(min(float(closes.iloc[-1]), float(closes.iloc[-2])) - lows.iloc[-1]) / bar_range
+                    if bar_range > 0
+                    else 0.0
+                )
                 delta = closes.diff()
                 gain = delta.clip(lower=0).rolling(14).mean().iloc[-1]
                 loss = (-delta.clip(upper=0)).rolling(14).mean().iloc[-1]
                 rsi14 = 100.0 - (100.0 / (1.0 + gain / loss)) if loss > 0 else 50.0
-                if ret1 >= 30:
+
+                # Historical K-line manipulation pattern audit (last 90 bars)
+                hist_n = min(90, len(closes) - 4)
+                pump_count = 0
+                pump_and_dump_count = 0
+                if hist_n >= 10:
+                    start_i = len(closes) - hist_n
+                    for idx in range(start_i, len(closes) - 3):
+                        if float(pct_rets.iloc[idx]) >= surge_thr:
+                            pump_count += 1
+                            fwd_min = float(
+                                (closes.iloc[idx + 1 : idx + 4].min() / closes.iloc[idx] - 1.0) * 100.0
+                            )
+                            if fwd_min <= dump_thr:
+                                pump_and_dump_count += 1
+
+                # Recent 10-bar high-volume upper-wick distribution count
+                dist_wicks_10 = 0
+                for idx in range(max(1, len(closes) - 10), len(closes)):
+                    br = float(highs.iloc[idx] - lows.iloc[idx])
+                    if br > 0 and avg_v > 0:
+                        uw = float(highs.iloc[idx] - max(float(closes.iloc[idx]), float(closes.iloc[idx - 1]))) / br
+                        if uw >= 0.45 and float(vols.iloc[idx]) >= avg_v * 1.8:
+                            dist_wicks_10 += 1
+
+                # Drawdown from 20-bar high & stabilization detector
+                high_20 = float(highs.tail(20).max())
+                dd_from_20h = round((float(closes.iloc[-1]) / high_20 - 1.0) * 100.0, 2) if high_20 > 0 else 0.0
+                ema7_now = float(closes.ewm(span=7, adjust=False).mean().iloc[-1])
+                higher_low_3d = bool(len(lows) >= 4 and float(lows.iloc[-1]) >= float(lows.iloc[-3:-1].min()))
+                vol_shrinking = bool(vratio < 0.78)
+                reclaimed_ema7 = bool(float(closes.iloc[-1]) >= ema7_now)
+
+                if ret5 >= (12.0 if is_crypto else 5.0):
+                    stab_status = "处于拉升/脉冲期（重点评估续航与派发风险，非下跌阶段）"
+                elif dd_from_20h <= (-12.0 if is_crypto else -6.0):
+                    if reclaimed_ema7 and higher_low_3d:
+                        stab_status = "初步止跌修复（站回EMA7且近3日低点抬高）"
+                    elif vol_shrinking and (higher_low_3d or lower_wick_ratio >= 0.4):
+                        stab_status = "缩量磨底观察（抛压衰减，待放量阳线确认右侧止跌）"
+                    else:
+                        stab_status = "尚未止跌（仍处均线下方，跌势未出现缩量企稳或反包确认）"
+                else:
+                    stab_status = "区间震荡整理（无极端拉砸或单边恐慌）"
+
+                kline_patterns = {
+                    "historical_pump_bars_90d": pump_count,
+                    "historical_pump_and_dump_cycles_90d": pump_and_dump_count,
+                    "upper_wick_distribution_bars_10d": dist_wicks_10,
+                    "drawdown_from_20d_high_pct": dd_from_20h,
+                    "stabilization_status": stab_status,
+                    "higher_low_3d": higher_low_3d,
+                    "vol_shrinking": vol_shrinking,
+                    "reclaimed_ema7": reclaimed_ema7,
+                }
+
+                if abs_ret1 >= 30:
                     live_score += 28
-                    drivers.append(f"单日异动幅度 {ret1:.1f}%（极端脉冲）")
-                elif ret1 >= 12:
+                    drivers.append(f"单日异动幅度 {abs_ret1:.1f}%（极端脉冲）")
+                elif abs_ret1 >= 12:
                     live_score += 14
-                    drivers.append(f"单日波动幅度 {ret1:.1f}%")
+                    drivers.append(f"单日波动幅度 {abs_ret1:.1f}%")
                 if vratio >= 4.0:
                     live_score += 20
                     drivers.append(f"量比飙升至 {vratio:.1f}x（高度警惕拉高派发/插针）")
@@ -844,6 +977,14 @@ class ResearchToolRegistry:
                 if upper_wick_ratio >= 0.45 and vratio >= 2.0:
                     live_score += 12
                     drivers.append(f"放量长上影占比 {upper_wick_ratio * 100:.0f}%（上方抛压明显）")
+                if pump_and_dump_count >= 2:
+                    live_score += 10
+                    drivers.append(f"近90期出现 {pump_and_dump_count}/{pump_count} 次脉冲后3日回撤拉砸前科")
+                elif pump_count >= 1:
+                    drivers.append(f"近90期脉冲 {pump_count} 次（拉砸回撤 {pump_and_dump_count} 次）")
+                if dist_wicks_10 >= 2:
+                    live_score += 8
+                    drivers.append(f"近10期出现 {dist_wicks_10} 根放量长上影派发 K 线")
         live_score = max(5, min(95, live_score))
         live_stage = (
             "pump_distribution_warning"
@@ -861,7 +1002,8 @@ class ResearchToolRegistry:
             "normal": "常态低操纵风险",
         }[live_stage]
         driver_txt = "；".join(drivers) if drivers else "量价与波幅处于常态区间"
-        summary = f"反操纵雷达实时评分 {live_score}/100（阶段：{stage_cn}；历史入库案例 0 条）：{driver_txt}"
+        stab_note = f"；止跌/阶段状态：{kline_patterns['stabilization_status']}" if kline_patterns.get("stabilization_status") else ""
+        summary = f"反操纵雷达实时评分 {live_score}/100（阶段：{stage_cn}；历史入库案例 0 条）：{driver_txt}{stab_note}"
         return {
             "symbol": symbol,
             "risk_score": live_score,
@@ -869,6 +1011,7 @@ class ResearchToolRegistry:
             "stage_label": stage_cn,
             "cases": [],
             "drivers": drivers,
+            "kline_patterns": kline_patterns,
         }, summary
 
     async def _tool_get_app_signals_and_scanner(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -1369,6 +1512,45 @@ class ResearchToolRegistry:
         summary = "；".join(parts) if parts else f"{symbol} 暂未检索到 Binance 永续合约或链上 DEX 实时池数据"
         return {"symbol": symbol, "perp": perp_data, "dex": dex_data}, summary
 
+    async def _fetch_equity_announcements(self, symbol: str, limit: int = 6) -> list[dict[str, str]]:
+        """Fetch latest official exchange announcements for A-share tickers (EastMoney CNINFO mirror)."""
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        base_token = symbol.strip().upper().split("/")[0].split(".")[0]
+        if not (base_token.isdigit() and len(base_token) == 6):
+            return []
+        url = (
+            "https://np-anotice-stock.eastmoney.com/api/security/ann"
+            f"?page_size={max(1, min(limit, 12))}&page_index=1&ann_type=A&client_source=web"
+            f"&stock_list={base_token}&f_node=0&s_node=0"
+        )
+        try:
+            timeout = aiohttp.ClientTimeout(total=6)
+            connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+            async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                async with session.get(url, headers={"User-Agent": "Mozilla/5.0 AlphaLoop/2.5"}) as resp:
+                    if resp.status != 200:
+                        return []
+                    payload = await resp.json(content_type=None)
+            out: list[dict[str, str]] = []
+            for row in ((payload or {}).get("data") or {}).get("list") or []:
+                title = str(row.get("title") or "").strip()
+                if not title:
+                    continue
+                cols = row.get("columns") or []
+                col_name = str(cols[0].get("column_name") or "") if cols and isinstance(cols[0], dict) else ""
+                out.append({
+                    "title": title[:160],
+                    "notice_date": str(row.get("notice_date") or row.get("display_time") or "")[:19],
+                    "category": col_name,
+                    "art_code": str(row.get("art_code") or ""),
+                })
+            return out
+        except Exception as exc:
+            logger.debug("_fetch_equity_announcements skipped for %s: %s", symbol, exc)
+            return []
+
     async def _tool_get_equity_fundamentals_and_flow(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         """Fetch live equity valuation multiples, turnover, and official announcements (A/HK/US)."""
         import asyncio
@@ -1550,4 +1732,736 @@ class ResearchToolRegistry:
             "market": market,
             "profile": profile,
             "targeted_news": targeted_news,
+        }, summary
+
+    @staticmethod
+    def _em_secucode(symbol: str, market: str) -> tuple[str, str]:
+        """Return (dot_code e.g. '300750.SZ', prefix_code e.g. 'SZ300750') for EastMoney F10 endpoints."""
+        s = symbol.strip().upper()
+        base = s.split("/")[0].split(".")[0]
+        if market == "a_share" or (base.isdigit() and len(base) == 6):
+            if s.endswith(".SH") or base.startswith(("6", "9")):
+                return f"{base}.SH", f"SH{base}"
+            if s.endswith(".BJ") or base.startswith(("4", "8")):
+                return f"{base}.BJ", f"BJ{base}"
+            return f"{base}.SZ", f"SZ{base}"
+        if market == "hk_stock" or s.endswith(".HK"):
+            padded = base.zfill(5) if base.isdigit() else base
+            return f"{padded}.HK", f"HK{padded}"
+        return f"{base}.O", base
+
+    async def _tool_get_financial_statements(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Fetch real multi-quarter financial statements + business breakdown for A/HK/US equities."""
+        import asyncio
+        import urllib.parse
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        symbol = str(args.get("symbol") or "").strip().upper()
+        market = str(args.get("market") or "a_share").strip().lower()
+        base = symbol.split("/")[0].split(".")[0]
+        if market == "crypto" or "/" in symbol:
+            return (
+                {"symbol": symbol, "market": market, "quarters": [], "segments": []},
+                f"{symbol} 为加密代币，请参考链上协议/DEX与代币流通率数据（无传统上市公司季报）",
+            )
+
+        dot_code, prefix_code = self._em_secucode(symbol, market)
+        timeout = aiohttp.ClientTimeout(total=10)
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        hdrs = {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "application/json,text/plain,*/*",
+        }
+
+        def _yi(val: Any) -> float | None:
+            try:
+                f = float(val)
+                return round(f / 1e8, 2)
+            except (TypeError, ValueError):
+                return None
+
+        def _pct(val: Any) -> float | None:
+            try:
+                return round(float(val), 2)
+            except (TypeError, ValueError):
+                return None
+
+        quarters: list[dict[str, Any]] = []
+        ytd_reports: list[dict[str, Any]] = []
+        segments: list[dict[str, Any]] = []
+        mgmt_summary = ""
+
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            if market == "a_share" or (base.isdigit() and len(base) == 6):
+                async def _fetch_qtr() -> list[dict[str, Any]]:
+                    url = f"https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/ZYZBAjaxNew?type=2&code={prefix_code}"
+                    try:
+                        async with session.get(url, headers=hdrs) as r:
+                            if r.status != 200:
+                                return []
+                            d = await r.json(content_type=None)
+                        rows = (d or {}).get("data") or []
+                        out = []
+                        for row in rows[:5]:
+                            rdate = str(row.get("REPORT_DATE") or "")[:10]
+                            out.append({
+                                "period": rdate,
+                                "revenue_yi": _yi(row.get("TOTALOPERATEREVE")),
+                                "rev_yoy_pct": _pct(row.get("TOTALOPERATEREVETZ")),
+                                "rev_qoq_pct": _pct(row.get("YYZSRGDHBZC")),
+                                "net_profit_yi": _yi(row.get("PARENTNETPROFIT")),
+                                "np_yoy_pct": _pct(row.get("PARENTNETPROFITTZ")),
+                                "np_qoq_pct": _pct(row.get("NETPROFITRPHBZC")),
+                                "dedu_profit_yi": _yi(row.get("DEDU_PARENT_PROFIT")),
+                                "dedu_yoy_pct": _pct(row.get("DPNP_YOY_RATIO")),
+                                "gross_margin_pct": _pct(row.get("GROSS_PROFIT_RATIO")),
+                                "net_margin_pct": _pct(row.get("NET_PROFIT_RATIO")),
+                                "roe_pct": _pct(row.get("ROE_DILUTED")),
+                                "ocf_per_share": _pct(row.get("PER_NETCASH")),
+                                "eps": _pct(row.get("EPSJB")),
+                            })
+                        return out
+                    except Exception:
+                        return []
+
+                async def _fetch_ytd() -> list[dict[str, Any]]:
+                    cols = "REPORT_DATE_NAME,TOTALOPERATEREVE,TOTALOPERATEREVETZ,PARENTNETPROFIT,PARENTNETPROFITTZ,KCFJCXSYJLR,KCFJCXSYJLRTZ,XSMLL,XSJLL,ROEJQ,MGJYXJJE,ZCFZL,EPSJB"
+                    flt = urllib.parse.quote(f'(SECUCODE="{dot_code}")')
+                    url = (
+                        "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+                        f"?reportName=RPT_F10_FINANCE_MAINFINADATA&columns={cols}&filter={flt}&pageSize=4&sortColumns=REPORT_DATE&sortTypes=-1"
+                    )
+                    try:
+                        async with session.get(url, headers=hdrs) as r:
+                            if r.status != 200:
+                                return []
+                            d = await r.json(content_type=None)
+                        rows = ((d or {}).get("result") or {}).get("data") or []
+                        return [
+                            {
+                                "report_name": str(row.get("REPORT_DATE_NAME") or ""),
+                                "revenue_yi": _yi(row.get("TOTALOPERATEREVE")),
+                                "rev_yoy_pct": _pct(row.get("TOTALOPERATEREVETZ")),
+                                "net_profit_yi": _yi(row.get("PARENTNETPROFIT")),
+                                "np_yoy_pct": _pct(row.get("PARENTNETPROFITTZ")),
+                                "dedu_profit_yi": _yi(row.get("KCFJCXSYJLR")),
+                                "dedu_yoy_pct": _pct(row.get("KCFJCXSYJLRTZ")),
+                                "gross_margin_pct": _pct(row.get("XSMLL")),
+                                "net_margin_pct": _pct(row.get("XSJLL")),
+                                "roe_pct": _pct(row.get("ROEJQ")),
+                                "ocf_per_share": _pct(row.get("MGJYXJJE")),
+                                "debt_ratio_pct": _pct(row.get("ZCFZL")),
+                                "eps": _pct(row.get("EPSJB")),
+                            }
+                            for row in rows[:4]
+                        ]
+                    except Exception:
+                        return []
+
+                async def _fetch_biz() -> tuple[list[dict[str, Any]], str]:
+                    url = f"https://emweb.securities.eastmoney.com/PC_HSF10/BusinessAnalysis/PageAjax?code={prefix_code}"
+                    try:
+                        async with session.get(url, headers=hdrs) as r:
+                            if r.status != 200:
+                                return [], ""
+                            d = await r.json(content_type=None)
+                        zygcfx = (d or {}).get("zygcfx") or []
+                        latest_date = str(zygcfx[0].get("REPORT_DATE") or "")[:10] if zygcfx else ""
+                        segs = []
+                        for row in zygcfx:
+                            if latest_date and str(row.get("REPORT_DATE") or "")[:10] != latest_date:
+                                continue
+                            mtype = str(row.get("MAINOP_TYPE") or "")
+                            if mtype not in ("2", "3"):
+                                continue
+                            rev_yi = _yi(row.get("MAIN_BUSINESS_INCOME"))
+                            ratio = _pct(float(row.get("MBI_RATIO") or 0) * 100.0) if row.get("MBI_RATIO") is not None else None
+                            gm = _pct(float(row.get("GROSS_RPOFIT_RATIO") or 0) * 100.0) if row.get("GROSS_RPOFIT_RATIO") is not None else None
+                            name = str(row.get("ITEM_NAME") or "").strip()
+                            if name and rev_yi is not None and rev_yi > 0:
+                                segs.append({
+                                    "group": "分产品" if mtype == "2" else "分地区",
+                                    "name": name,
+                                    "revenue_yi": rev_yi,
+                                    "revenue_share_pct": ratio,
+                                    "gross_margin_pct": gm,
+                                    "period": latest_date,
+                                })
+                        jyps = (d or {}).get("jyps") or []
+                        mgmt = str(jyps[0].get("BUSINESS_REVIEW") or "").strip()[:360] if jyps and isinstance(jyps[0], dict) else ""
+                        return segs[:8], mgmt
+                    except Exception:
+                        return [], ""
+
+                quarters, ytd_reports, (segments, mgmt_summary) = await asyncio.gather(
+                    _fetch_qtr(), _fetch_ytd(), _fetch_biz()
+                )
+
+            elif market == "hk_stock" or symbol.endswith(".HK"):
+                flt = urllib.parse.quote(f'(SECUCODE="{dot_code}")')
+                url = (
+                    "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+                    f"?reportName=RPT_HKF10_FN_MAININDICATOR&columns=ALL&filter={flt}&pageSize=4&sortColumns=REPORT_DATE&sortTypes=-1"
+                )
+                try:
+                    async with session.get(url, headers=hdrs) as r:
+                        if r.status == 200:
+                            d = await r.json(content_type=None)
+                            for row in (((d or {}).get("result") or {}).get("data") or [])[:4]:
+                                ytd_reports.append({
+                                    "report_name": str(row.get("REPORT_DATE_NAME") or str(row.get("REPORT_DATE") or "")[:10]),
+                                    "revenue_yi": _yi(row.get("OPERATE_INCOME")),
+                                    "rev_yoy_pct": _pct(row.get("OPERATE_INCOME_YOY")),
+                                    "net_profit_yi": _yi(row.get("HOLDER_PROFIT")),
+                                    "np_yoy_pct": _pct(row.get("HOLDER_PROFIT_YOY")),
+                                    "gross_margin_pct": _pct(row.get("GROSS_PROFIT_RATIO")),
+                                    "net_margin_pct": _pct(row.get("NET_PROFIT_RATIO")),
+                                    "roe_pct": _pct(row.get("ROE_AVG")),
+                                    "eps": _pct(row.get("BASIC_EPS")),
+                                })
+                except Exception:
+                    pass
+            else:
+                for suffix in (".O", ".N"):
+                    flt = urllib.parse.quote(f'(SECUCODE="{base}{suffix}")')
+                    url = (
+                        "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+                        f"?reportName=RPT_USF10_FN_GMAININDICATOR&columns=ALL&filter={flt}&pageSize=4&sortColumns=REPORT_DATE&sortTypes=-1"
+                    )
+                    try:
+                        async with session.get(url, headers=hdrs) as r:
+                            if r.status != 200:
+                                continue
+                            d = await r.json(content_type=None)
+                            rows = ((d or {}).get("result") or {}).get("data") or []
+                            if not rows:
+                                continue
+                            for row in rows[:4]:
+                                ytd_reports.append({
+                                    "report_name": str(row.get("REPORT_DATE_NAME") or str(row.get("REPORT_DATE") or "")[:10]),
+                                    "revenue_yi": _yi(row.get("OPERATE_INCOME")),
+                                    "rev_yoy_pct": _pct(row.get("OPERATE_INCOME_YOY")),
+                                    "net_profit_yi": _yi(row.get("PARENT_HOLDER_NETPROFIT")),
+                                    "np_yoy_pct": _pct(row.get("PARENT_HOLDER_NETPROFIT_YOY")),
+                                    "gross_margin_pct": _pct(row.get("GROSS_PROFIT_RATIO")),
+                                    "net_margin_pct": _pct(row.get("NET_PROFIT_RATIO")),
+                                    "roe_pct": _pct(row.get("ROE_AVG")),
+                                    "eps": _pct(row.get("BASIC_EPS")),
+                                })
+                            break
+                    except Exception:
+                        continue
+
+        parts: list[str] = []
+        if ytd_reports:
+            y0 = ytd_reports[0]
+            parts.append(
+                f"最新累计财报({y0.get('report_name')}): 营收={y0.get('revenue_yi')}亿(同比{y0.get('rev_yoy_pct')}%), "
+                f"归母净利={y0.get('net_profit_yi')}亿(同比{y0.get('np_yoy_pct')}%), "
+                f"扣非净利={y0.get('dedu_profit_yi') or '-'}亿(同比{y0.get('dedu_yoy_pct') or '-'}%), "
+                f"毛利率={y0.get('gross_margin_pct')}%, 净利率={y0.get('net_margin_pct')}%, "
+                f"ROE={y0.get('roe_pct')}%, 每股经营现金流={y0.get('ocf_per_share') or '-'}元, 资产负债率={y0.get('debt_ratio_pct') or '-'}%"
+            )
+        if quarters:
+            q0 = quarters[0]
+            parts.append(
+                f"最近单季({q0.get('period')}): 单季营收={q0.get('revenue_yi')}亿(同比{q0.get('rev_yoy_pct')}%/环比{q0.get('rev_qoq_pct')}%), "
+                f"单季归母净利={q0.get('net_profit_yi')}亿(同比{q0.get('np_yoy_pct')}%/环比{q0.get('np_qoq_pct')}%), "
+                f"毛利率={q0.get('gross_margin_pct')}%, 每股经营现金流={q0.get('ocf_per_share')}元（已拉取近{len(quarters)}季趋势）"
+            )
+        if segments:
+            top_s = "、".join(
+                f"{s['name']}({s.get('revenue_share_pct')}%/毛利{s.get('gross_margin_pct')}%)"
+                for s in segments[:3]
+            )
+            parts.append(f"主营结构({segments[0].get('period')}): {top_s}")
+        summary = "；".join(parts) if parts else f"{symbol} 暂未拉取到多季度财务报表"
+        return {
+            "symbol": symbol,
+            "market": market,
+            "ytd_reports": ytd_reports,
+            "quarters": quarters,
+            "segments": segments,
+            "management_review": mgmt_summary,
+        }, summary
+
+    async def _tool_get_brokerage_consensus(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Fetch latest sell-side brokerage research reports & 2-year EPS/PE consensus forecasts."""
+        import urllib.parse
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        symbol = str(args.get("symbol") or "").strip().upper()
+        market = str(args.get("market") or "a_share").strip().lower()
+        industry_query = str(args.get("industry_query") or "").strip()
+        base = symbol.split("/")[0].split(".")[0]
+        is_a_code = base.isdigit() and len(base) == 6
+        q_type = 0 if is_a_code and not industry_query else 1
+
+        timeout = aiohttp.ClientTimeout(total=8)
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        hdrs = {"User-Agent": "Mozilla/5.0 AlphaLoop/2.5", "Accept": "application/json"}
+
+        params = {
+            "cb": "",
+            "pageNo": "1",
+            "pageSize": "8",
+            "industryCode": "*",
+            "industry": "*",
+            "rating": "",
+            "ratingchange": "",
+            "beginTime": "2025-06-01",
+            "endTime": "2027-12-31",
+            "fields": "",
+            "qType": str(q_type),
+        }
+        if q_type == 0:
+            params["code"] = base
+        url = "https://reportapi.eastmoney.com/report/list?" + urllib.parse.urlencode(params)
+
+        reports: list[dict[str, Any]] = []
+        eps_this: list[float] = []
+        eps_next: list[float] = []
+        pe_this: list[float] = []
+        pe_next: list[float] = []
+        ratings: dict[str, int] = {}
+
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                async with session.get(url, headers=hdrs) as r:
+                    if r.status == 200:
+                        payload = await r.json(content_type=None)
+                        for row in ((payload or {}).get("data") or [])[:8]:
+                            title = str(row.get("title") or "").strip()
+                            if not title:
+                                continue
+                            if industry_query and q_type == 1:
+                                kw = [w for w in industry_query.split() if len(w) >= 2]
+                                if kw and not any(k in title or k in str(row.get("industryName") or "") for k in kw):
+                                    pass
+                            rat = str(row.get("emRatingName") or row.get("sRatingName") or "").strip()
+                            if rat:
+                                ratings[rat] = ratings.get(rat, 0) + 1
+                            e1 = row.get("predictThisYearEps")
+                            e2 = row.get("predictNextYearEps")
+                            p1 = row.get("predictThisYearPe")
+                            p2 = row.get("predictNextYearPe")
+                            for arr, val in ((eps_this, e1), (eps_next, e2), (pe_this, p1), (pe_next, p2)):
+                                try:
+                                    fv = float(val)
+                                    if fv > 0:
+                                        arr.append(fv)
+                                except (TypeError, ValueError):
+                                    pass
+                            reports.append({
+                                "title": title[:120],
+                                "broker": str(row.get("orgSName") or row.get("orgName") or "")[:20],
+                                "date": str(row.get("publishDate") or "")[:10],
+                                "rating": rat,
+                                "eps_this_year": round(float(e1), 2) if e1 not in (None, "") else None,
+                                "eps_next_year": round(float(e2), 2) if e2 not in (None, "") else None,
+                                "pe_this_year": round(float(p1), 1) if p1 not in (None, "") else None,
+                                "pe_next_year": round(float(p2), 1) if p2 not in (None, "") else None,
+                            })
+        except Exception as exc:
+            logger.debug("Brokerage consensus fetch failed for %s: %s", symbol, exc)
+
+        consensus: dict[str, Any] = {}
+        if eps_this:
+            consensus["avg_eps_this_year"] = round(sum(eps_this) / len(eps_this), 2)
+        if eps_next:
+            consensus["avg_eps_next_year"] = round(sum(eps_next) / len(eps_next), 2)
+        if consensus.get("avg_eps_this_year") and consensus.get("avg_eps_next_year"):
+            consensus["implied_eps_growth_pct"] = round(
+                (consensus["avg_eps_next_year"] / consensus["avg_eps_this_year"] - 1.0) * 100.0, 1
+            )
+        if pe_this:
+            consensus["avg_pe_this_year"] = round(sum(pe_this) / len(pe_this), 1)
+        if pe_next:
+            consensus["avg_pe_next_year"] = round(sum(pe_next) / len(pe_next), 1)
+        consensus["ratings"] = ratings
+
+        if reports:
+            c_parts = []
+            if consensus.get("avg_eps_this_year"):
+                c_parts.append(
+                    f"一致预期EPS 今年={consensus['avg_eps_this_year']} / 明年={consensus.get('avg_eps_next_year', '-')} "
+                    f"(增速 {consensus.get('implied_eps_growth_pct', '-')}%), 前瞻PE={consensus.get('avg_pe_this_year', '-')}/{consensus.get('avg_pe_next_year', '-')}"
+                )
+            if ratings:
+                c_parts.append("评级分布：" + "/".join(f"{k}{v}家" for k, v in ratings.items()))
+            titles = " | ".join(f"[{rp['broker']} {rp['date']}] {rp['title']}" for rp in reports[:3])
+            summary = f"卖方机构研报 {len(reports)} 份" + (f"（{'；'.join(c_parts)}）" if c_parts else "") + f"；最新：{titles}"
+        else:
+            summary = f"{symbol} 暂无最新中文卖方一致预期研报（将结合全网调研与财报自主推演）"
+
+        return {
+            "symbol": symbol,
+            "market": market,
+            "consensus": consensus,
+            "reports": reports[:6],
+        }, summary
+
+    async def _tool_fetch_company_official_site(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Auto-discover official company/protocol website URL and fetch live newsroom/updates via Jina Reader."""
+        import re as _re
+        import urllib.parse
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        symbol = str(args.get("symbol") or "").strip().upper()
+        market = str(args.get("market") or "a_share").strip().lower()
+        explicit_url = str(args.get("url") or "").strip()
+        base = symbol.split("/")[0].split(".")[0]
+
+        timeout = aiohttp.ClientTimeout(total=10)
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        hdrs = {"User-Agent": "AlphaLoopResearch/2.5", "Accept": "application/json,text/plain,*/*"}
+
+        site_url = explicit_url
+        org_name = ""
+        main_business = ""
+
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            # 1. Discover official website URL automatically
+            if not site_url:
+                if market == "a_share" or (base.isdigit() and len(base) == 6):
+                    dot_code, _ = self._em_secucode(symbol, market)
+                    flt = urllib.parse.quote(f'(SECUCODE="{dot_code}")')
+                    info_url = (
+                        "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+                        f"?reportName=RPT_F10_BASIC_ORGINFO&columns=SECUCODE,ORG_NAME,ORG_WEB,MAIN_BUSINESS&filter={flt}&pageSize=1"
+                    )
+                    try:
+                        async with session.get(info_url, headers=hdrs) as r:
+                            if r.status == 200:
+                                d = await r.json(content_type=None)
+                                rows = ((d or {}).get("result") or {}).get("data") or []
+                                if rows:
+                                    org_name = str(rows[0].get("ORG_NAME") or "")
+                                    main_business = str(rows[0].get("MAIN_BUSINESS") or "")[:240]
+                                    raw_web = str(rows[0].get("ORG_WEB") or "").strip().split(";")[0].split(",")[0].strip()
+                                    if raw_web and "." in raw_web:
+                                        site_url = raw_web if raw_web.startswith("http") else f"https://{raw_web}"
+                    except Exception:
+                        pass
+                elif market == "crypto":
+                    try:
+                        surl = f"https://api.coingecko.com/api/v3/search?query={urllib.parse.quote(base)}"
+                        async with session.get(surl, headers=hdrs) as r:
+                            if r.status == 200:
+                                sd = await r.json(content_type=None)
+                                coins = (sd or {}).get("coins") or []
+                                exact = [c for c in coins if str(c.get("symbol") or "").upper() == base]
+                                cid = str((exact[0] if exact else coins[0]).get("id") or "") if coins else ""
+                                if cid:
+                                    durl = f"https://api.coingecko.com/api/v3/coins/{urllib.parse.quote(cid)}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false"
+                                    async with session.get(durl, headers=hdrs) as dr:
+                                        if dr.status == 200:
+                                            dd = await dr.json(content_type=None)
+                                            org_name = str(dd.get("name") or "")
+                                            hps = ((dd.get("links") or {}).get("homepage")) or []
+                                            for hp in hps:
+                                                if hp and str(hp).startswith("http"):
+                                                    site_url = str(hp).strip()
+                                                    break
+                    except Exception:
+                        pass
+
+            # 2. Fetch official newsroom or homepage via Jina Reader (clean Markdown)
+            fetched_url = ""
+            excerpt = ""
+            if site_url:
+                base_site = site_url.rstrip("/")
+                candidates = [f"{base_site}/news/", base_site] if not site_url.endswith("/news") else [site_url]
+                for cand in candidates:
+                    try:
+                        jurl = f"https://r.jina.ai/{cand}"
+                        async with session.get(jurl, headers={"User-Agent": "AlphaLoopResearch/2.5", "X-Return-Format": "markdown"}) as r:
+                            if r.status != 200:
+                                continue
+                            md = await r.text()
+                            # Strip image tags & excessive blank lines
+                            cleaned = _re.sub(r"!\[[^\]]*\]\([^)]+\)", "", md)
+                            cleaned = _re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+                            lines = [ln.strip() for ln in cleaned.splitlines() if len(ln.strip()) >= 12]
+                            useful = [
+                                ln for ln in lines
+                                if not ln.startswith(("URL Source:", "Markdown Content:", "Warning:", "http"))
+                            ]
+                            if useful:
+                                fetched_url = cand
+                                excerpt = "\n".join(useful[:22])[:1500]
+                                break
+                    except Exception:
+                        continue
+
+        if fetched_url and excerpt:
+            first_line = excerpt.splitlines()[0][:80]
+            summary = f"已直连抓取官网 {fetched_url}（{org_name or symbol}）最新动态：{first_line}（共提取 {len(excerpt)} 字官网正文）"
+        elif site_url:
+            summary = f"已识别官网 {site_url}（{org_name or symbol}），官网防爬限制正文提取；主营：{main_business[:100]}"
+        else:
+            summary = f"未自动定位到 {symbol} 的官网域名（将由全网深度搜索覆盖官方公告与新闻）"
+
+        return {
+            "symbol": symbol,
+            "org_name": org_name,
+            "official_url": fetched_url or site_url,
+            "main_business": main_business,
+            "excerpt": excerpt,
+        }, summary
+
+    async def _search_configured_web_provider(self, query: str) -> list[dict[str, str]]:
+        """Use tenant-configured Tavily / Bocha / Brave search provider if enabled in ProviderConfig."""
+        import aiohttp
+        from app.services.providers.base import ProviderCategory
+        from app.services.providers.config_service import ProviderConfigService
+        from app.services.system_trust import client_ssl_context
+
+        try:
+            cfg_svc = ProviderConfigService()
+            rows = cfg_svc.list(self._db, category=ProviderCategory.NEWS.value, tenant_id=self._tenant_id)
+        except Exception:
+            return []
+
+        search_rows = [
+            r for r in rows
+            if r.enabled and r.provider_name in ("tavily_search", "bocha_search", "brave_search")
+        ]
+        if not search_rows:
+            return []
+
+        row = search_rows[0]
+        creds = cfg_svc.decrypt_credentials(row) or {}
+        api_key = str(creds.get("api_key") or "").strip()
+        if not api_key:
+            return []
+
+        timeout = aiohttp.ClientTimeout(total=8)
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        try:
+            async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                if row.provider_name == "tavily_search":
+                    async with session.post(
+                        "https://api.tavily.com/search",
+                        json={"api_key": api_key, "query": query, "search_depth": "basic", "max_results": 5},
+                    ) as r:
+                        if r.status == 200:
+                            d = await r.json(content_type=None)
+                            return [
+                                {
+                                    "title": str(x.get("title") or "")[:140],
+                                    "snippet": str(x.get("content") or "")[:240],
+                                    "url": str(x.get("url") or ""),
+                                    "source": "Tavily",
+                                    "published": str(x.get("published_date") or "")[:16],
+                                }
+                                for x in (d.get("results") or [])[:5]
+                                if x.get("title")
+                            ]
+                elif row.provider_name == "bocha_search":
+                    async with session.post(
+                        "https://api.bochaai.com/v1/web-search",
+                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                        json={"query": query, "summary": True, "count": 5},
+                    ) as r:
+                        if r.status == 200:
+                            d = await r.json(content_type=None)
+                            pages = (((d.get("data") or {}).get("webPages")) or {}).get("value") or []
+                            return [
+                                {
+                                    "title": str(x.get("name") or "")[:140],
+                                    "snippet": str(x.get("summary") or x.get("snippet") or "")[:240],
+                                    "url": str(x.get("url") or ""),
+                                    "source": str(x.get("siteName") or "Bocha"),
+                                    "published": str(x.get("datePublished") or "")[:16],
+                                }
+                                for x in pages[:5]
+                                if x.get("name")
+                            ]
+                elif row.provider_name == "brave_search":
+                    async with session.get(
+                        "https://api.search.brave.com/res/v1/web/search",
+                        headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
+                        params={"q": query, "count": 5},
+                    ) as r:
+                        if r.status == 200:
+                            d = await r.json(content_type=None)
+                            results = ((d.get("web") or {}).get("results")) or []
+                            return [
+                                {
+                                    "title": str(x.get("title") or "")[:140],
+                                    "snippet": str(x.get("description") or "")[:240],
+                                    "url": str(x.get("url") or ""),
+                                    "source": "Brave",
+                                    "published": str(x.get("age") or "")[:16],
+                                }
+                                for x in results[:5]
+                                if x.get("title")
+                            ]
+        except Exception as exc:
+            logger.debug("Configured web search provider %s failed: %s", row.provider_name, exc)
+        return []
+
+    async def _tool_web_investigate_search(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Run dynamic multi-angle open-web investigative searches (orders/factories/channels OR move root-cause)."""
+        import asyncio
+        import json as _json
+        import re as _re
+        import urllib.parse
+        import xml.etree.ElementTree as ET
+        import aiohttp
+        from app.services.system_trust import client_ssl_context
+
+        raw_queries = args.get("queries") or []
+        if isinstance(raw_queries, str):
+            raw_queries = [raw_queries]
+        queries = [str(q).strip() for q in raw_queries if str(q).strip()][:4]
+        market = str(args.get("market") or "a_share").strip().lower()
+        if not queries:
+            return {"queries": [], "findings": []}, "未提供全网检索关键词"
+
+        _NOISE = (
+            "实时汇率", "今日价格", "汇率与计算", "转换为", "兑 ", "price today",
+            "live price", "price prediction", "calculator", "converter",
+        )
+
+        def _clean_html(s: str) -> str:
+            return _re.sub(r"<[^>]+>", "", s or "").strip()
+
+        timeout = aiohttp.ClientTimeout(total=8)
+        connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+        hdrs = {"User-Agent": "Mozilla/5.0 AlphaLoopResearch/2.5", "Accept": "application/json,application/xml,text/xml"}
+
+        async def _em_cms_search(session: aiohttp.ClientSession, q: str) -> list[dict[str, str]]:
+            param_obj = {
+                "uid": "",
+                "keyword": q,
+                "type": ["cmsArticleWebOld"],
+                "client": "web",
+                "clientType": "web",
+                "clientVersion": "curr",
+                "param": {
+                    "cmsArticleWebOld": {
+                        "searchScope": "default",
+                        "sort": "default",
+                        "pageIndex": 1,
+                        "pageSize": 4,
+                    }
+                },
+            }
+            url = "https://search-api-web.eastmoney.com/search/jsonp?cb=&param=" + urllib.parse.quote(_json.dumps(param_obj, ensure_ascii=False))
+            try:
+                async with session.get(url, headers=hdrs) as r:
+                    if r.status != 200:
+                        return []
+                    raw = (await r.text()).strip()
+                    if raw.startswith("(") and raw.endswith(")"):
+                        raw = raw[1:-1]
+                    d = _json.loads(raw)
+                articles = ((d or {}).get("result") or {}).get("cmsArticleWebOld") or []
+                out = []
+                for a in articles[:4]:
+                    title = _clean_html(str(a.get("title") or ""))
+                    if not title or any(p in title.lower() for p in _NOISE):
+                        continue
+                    out.append({
+                        "query": q,
+                        "title": title[:140],
+                        "snippet": _clean_html(str(a.get("content") or ""))[:220],
+                        "published": str(a.get("date") or "")[:16],
+                        "source": "东方财富财经库",
+                        "url": str(a.get("url") or ""),
+                    })
+                return out
+            except Exception:
+                return []
+
+        async def _gnews_search(session: aiohttp.ClientSession, q: str) -> list[dict[str, str]]:
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in q)
+            params = (
+                {"q": q, "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"}
+                if has_cjk
+                else {"q": q, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+            )
+            url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(params)
+            try:
+                async with session.get(url, headers=hdrs) as r:
+                    if r.status != 200:
+                        return []
+                    xml_txt = await r.text()
+                root = ET.fromstring(xml_txt)
+                out = []
+                for item in root.findall(".//item")[:8]:
+                    title = (item.findtext("title") or "").strip()
+                    if not title or any(p in title.lower() for p in _NOISE):
+                        continue
+                    out.append({
+                        "query": q,
+                        "title": title[:140],
+                        "snippet": _clean_html(item.findtext("description") or "")[:180],
+                        "published": (item.findtext("pubDate") or "")[:22],
+                        "source": (item.findtext("source") or "Google News").strip(),
+                        "url": (item.findtext("link") or "").strip(),
+                    })
+                    if len(out) >= 3:
+                        break
+                return out
+            except Exception:
+                return []
+
+        findings: list[dict[str, str]] = []
+        seen_titles: set[str] = set()
+        used_engine = "东方财富全网财经库 + Google News 实时检索"
+
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            # Try tenant-configured commercial web search first (if configured)
+            provider_tasks = [self._search_configured_web_provider(q) for q in queries]
+            builtin_tasks = []
+            for q in queries:
+                if market in ("a_share", "hk_stock", "all") or any("\u4e00" <= ch <= "\u9fff" for ch in q):
+                    builtin_tasks.append(_em_cms_search(session, q))
+                builtin_tasks.append(_gnews_search(session, q))
+
+            prov_results, builtin_results = await asyncio.gather(
+                asyncio.gather(*provider_tasks, return_exceptions=True),
+                asyncio.gather(*builtin_tasks, return_exceptions=True),
+            )
+
+        prov_hits = 0
+        for q, res in zip(queries, prov_results):
+            if isinstance(res, list) and res:
+                prov_hits += len(res)
+                for item in res:
+                    t = item.get("title", "")
+                    key = t[:32].lower()
+                    if t and key not in seen_titles:
+                        seen_titles.add(key)
+                        item["query"] = q
+                        findings.append(item)
+        if prov_hits > 0:
+            used_engine = f"租户配置搜索源 + {used_engine}"
+
+        for res in builtin_results:
+            if isinstance(res, list):
+                for item in res:
+                    t = item.get("title", "")
+                    key = t[:32].lower()
+                    if t and key not in seen_titles:
+                        seen_titles.add(key)
+                        findings.append(item)
+
+        findings = findings[:14]
+        top_titles = " | ".join(f["title"][:48] for f in findings[:3])
+        summary = (
+            f"自主全网调研完成（{used_engine}，覆盖 {len(queries)} 个调研维度，命中 {len(findings)} 条去重线索）：{top_titles}"
+            if findings
+            else f"已完成 {len(queries)} 组全网关键词检索，暂无高相关新增线索"
+        )
+        return {
+            "queries": queries,
+            "engine": used_engine,
+            "findings": findings,
         }, summary

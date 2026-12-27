@@ -304,6 +304,23 @@ export function ResearchReportShowcase({
     title?: string;
     detail?: string;
   }
+  interface StructuredEarningsForecast {
+    next_quarter_label?: string;
+    beat_miss_bias?: string;
+    revenue_outlook?: string;
+    margin_outlook?: string;
+    profit_outlook?: string;
+    key_leading_indicators?: string[];
+    watch_triggers?: string;
+  }
+  interface StructuredMomentumDiagnosis {
+    move_root_cause?: string;
+    manipulation_verdict?: string;
+    lifecycle_phase?: string;
+    catalyst_half_life?: string;
+    rally_runway?: string;
+    selloff_stabilization?: string;
+  }
   const structuredReport = useMemo(() => {
     const raw = orchTrace?.structured_report;
     if (!raw || typeof raw !== "object") return null;
@@ -313,6 +330,8 @@ export function ResearchReportShowcase({
       trade_plan?: StructuredTradePlan;
       scenarios?: StructuredScenario[];
       key_bullets?: StructuredBullet[];
+      earnings_forecast?: StructuredEarningsForecast;
+      momentum_diagnosis?: StructuredMomentumDiagnosis;
     };
   }, [orchTrace]);
 
@@ -344,7 +363,69 @@ export function ResearchReportShowcase({
         net_profit_yoy_pct?: number;
         turnover_rate_pct?: number;
       };
-      radar?: { risk_score?: number; live_stage?: string; stage_label?: string; drivers?: string[] };
+      financials?: {
+        ytd_reports?: Array<{
+          report_name?: string;
+          revenue_yi?: number | null;
+          rev_yoy_pct?: number | null;
+          net_profit_yi?: number | null;
+          np_yoy_pct?: number | null;
+          dedu_profit_yi?: number | null;
+          dedu_yoy_pct?: number | null;
+          gross_margin_pct?: number | null;
+          net_margin_pct?: number | null;
+          roe_pct?: number | null;
+          ocf_per_share?: number | null;
+          debt_ratio_pct?: number | null;
+        }>;
+        quarters?: Array<{
+          period?: string;
+          revenue_yi?: number | null;
+          rev_yoy_pct?: number | null;
+          rev_qoq_pct?: number | null;
+          net_profit_yi?: number | null;
+          np_yoy_pct?: number | null;
+          gross_margin_pct?: number | null;
+          ocf_per_share?: number | null;
+        }>;
+        segments?: Array<{
+          group?: string;
+          name?: string;
+          revenue_yi?: number | null;
+          revenue_share_pct?: number | null;
+          gross_margin_pct?: number | null;
+          period?: string;
+        }>;
+      };
+      consensus?: {
+        avg_eps_this_year?: number;
+        avg_eps_next_year?: number;
+        implied_eps_growth_pct?: number;
+        avg_pe_this_year?: number;
+        avg_pe_next_year?: number;
+        ratings?: Record<string, number>;
+        reports?: Array<{ title?: string; broker?: string; date?: string; rating?: string }>;
+      };
+      official_site?: { org_name?: string; url?: string; has_excerpt?: boolean };
+      web_investigation?: {
+        engine?: string;
+        queries?: string[];
+        findings_count?: number;
+        top_findings?: Array<{ query?: string; title?: string; source?: string; published?: string }>;
+      };
+      radar?: {
+        risk_score?: number;
+        live_stage?: string;
+        stage_label?: string;
+        drivers?: string[];
+        kline_patterns?: {
+          historical_pump_bars_90d?: number;
+          historical_pump_and_dump_cycles_90d?: number;
+          upper_wick_distribution_bars_10d?: number;
+          drawdown_from_20d_high_pct?: number;
+          stabilization_status?: string;
+        };
+      };
       factors?: { hurst?: number; z_score?: number; momentum_20?: number; rsv20?: number };
       profile?: { name?: string; categories?: string[]; circulating_ratio_pct?: number; market_cap_usd?: number; description?: string };
       price_tech?: { last_close?: number; daily_change_pct?: number; rsi14?: number; ann_vol_pct?: number; max_dd_pct?: number; var_95_pct?: number; vol_ratio?: number };
@@ -1039,6 +1120,154 @@ export function ResearchReportShowcase({
                   </div>
                 </section>
 
+                {/* C1.4A Track A: Next-Quarter Earnings Forecast Card (Fundamental / Industry / Philosophy) */}
+                {structuredReport?.earnings_forecast && (
+                  <section className="space-y-4 rounded-xl border border-accent/30 bg-gradient-to-br from-accent-soft/20 via-card to-card p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-display text-[16.5px] font-bold text-text">
+                          下一季度财报前瞻与业绩推演
+                        </h2>
+                        {structuredReport.earnings_forecast.next_quarter_label && (
+                          <span className="rounded-md bg-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-text-2">
+                            {structuredReport.earnings_forecast.next_quarter_label}
+                          </span>
+                        )}
+                      </div>
+                      {structuredReport.earnings_forecast.beat_miss_bias && (
+                        <span
+                          className={cn(
+                            "rounded-full px-2.5 py-0.5 font-mono text-[11.5px] font-bold",
+                            structuredReport.earnings_forecast.beat_miss_bias.includes("超预期")
+                              ? "bg-bull-soft text-bull"
+                              : structuredReport.earnings_forecast.beat_miss_bias.includes("低于")
+                              ? "bg-bear-soft text-bear"
+                              : "bg-accent-soft text-accent-text"
+                          )}
+                        >
+                          {structuredReport.earnings_forecast.beat_miss_bias}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      {structuredReport.earnings_forecast.revenue_outlook && (
+                        <div className="rounded-lg border border-border/80 bg-surface/50 p-3.5">
+                          <div className="text-[11px] font-semibold text-accent-text">下季营收推演</div>
+                          <p className="mt-1.5 text-[12.5px] leading-[1.65] text-text">
+                            <CitedText text={structuredReport.earnings_forecast.revenue_outlook} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      )}
+                      {structuredReport.earnings_forecast.margin_outlook && (
+                        <div className="rounded-lg border border-border/80 bg-surface/50 p-3.5">
+                          <div className="text-[11px] font-semibold text-accent-text">毛利率与成本趋势</div>
+                          <p className="mt-1.5 text-[12.5px] leading-[1.65] text-text">
+                            <CitedText text={structuredReport.earnings_forecast.margin_outlook} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      )}
+                      {structuredReport.earnings_forecast.profit_outlook && (
+                        <div className="rounded-lg border border-border/80 bg-surface/50 p-3.5">
+                          <div className="text-[11px] font-semibold text-accent-text">归母净利与盈利质量</div>
+                          <p className="mt-1.5 text-[12.5px] leading-[1.65] text-text">
+                            <CitedText text={structuredReport.earnings_forecast.profit_outlook} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {(structuredReport.earnings_forecast.key_leading_indicators?.length ?? 0) > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-text-3">全网先行指标（官网 / 订单 / 建厂 / 渠道）</div>
+                        <div className="flex flex-wrap gap-2">
+                          {structuredReport.earnings_forecast.key_leading_indicators!.map((ind, i) => (
+                            <span
+                              key={i}
+                              className="rounded-lg border border-border bg-card px-2.5 py-1 text-[12px] text-text-2"
+                            >
+                              <CitedText text={ind} onCiteClick={handleCiteClick} />
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {structuredReport.earnings_forecast.watch_triggers && (
+                      <div className="border-t border-border/70 pt-2.5 text-[12px] text-text-2">
+                        <span className="font-semibold text-text">下季财报披露前高频跟踪点：</span>
+                        <CitedText text={structuredReport.earnings_forecast.watch_triggers} onCiteClick={handleCiteClick} />
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* C1.4B Track B: Move Root-Cause, Manipulation Audit, Rally Runway & Stabilization Card */}
+                {structuredReport?.momentum_diagnosis && (
+                  <section className="space-y-4 rounded-xl border border-border bg-card p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-display text-[16.5px] font-bold text-text">
+                          涨跌根因溯源 · K线识庄 · 续航与止跌判定
+                        </h2>
+                        {structuredReport.momentum_diagnosis.lifecycle_phase && (
+                          <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-text">
+                            当前阶段：{structuredReport.momentum_diagnosis.lifecycle_phase}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                        {structuredReport.momentum_diagnosis.catalyst_half_life && (
+                          <span className="rounded border border-border bg-surface px-2 py-0.5 text-text-2">
+                            催化半衰期：{structuredReport.momentum_diagnosis.catalyst_half_life}
+                          </span>
+                        )}
+                        {metricsPanel?.radar?.kline_patterns?.historical_pump_bars_90d != null && (
+                          <span className="rounded border border-warn/30 bg-warn/10 px-2 py-0.5 text-warn">
+                            近90期拉砸前科 {metricsPanel.radar.kline_patterns.historical_pump_and_dump_cycles_90d ?? 0}/
+                            {metricsPanel.radar.kline_patterns.historical_pump_bars_90d} 次
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {structuredReport.momentum_diagnosis.move_root_cause && (
+                        <div className="rounded-lg border border-border/80 bg-surface/45 p-3.5">
+                          <div className="text-[11px] font-semibold text-accent-text">推动大幅涨跌的真实根因</div>
+                          <p className="mt-1.5 text-[12.5px] leading-[1.65] text-text">
+                            <CitedText text={structuredReport.momentum_diagnosis.move_root_cause} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      )}
+                      {structuredReport.momentum_diagnosis.manipulation_verdict && (
+                        <div className="rounded-lg border border-warn/30 bg-warn/5 p-3.5">
+                          <div className="text-[11px] font-semibold text-warn">历史 K 线识庄与操纵审计</div>
+                          <p className="mt-1.5 text-[12.5px] leading-[1.65] text-text">
+                            <CitedText text={structuredReport.momentum_diagnosis.manipulation_verdict} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      )}
+                      {structuredReport.momentum_diagnosis.rally_runway && (
+                        <div className="rounded-lg border border-bull/30 bg-bull-soft/10 p-3.5">
+                          <div className="text-[11px] font-semibold text-bull">还能推动上涨多久（续航评估）</div>
+                          <p className="mt-1.5 text-[12.5px] leading-[1.65] text-text">
+                            <CitedText text={structuredReport.momentum_diagnosis.rally_runway} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      )}
+                      {structuredReport.momentum_diagnosis.selloff_stabilization && (
+                        <div className="rounded-lg border border-border/80 bg-surface/45 p-3.5">
+                          <div className="text-[11px] font-semibold text-text-2">下跌是否已经止住（止跌确认）</div>
+                          <p className="mt-1.5 text-[12.5px] leading-[1.65] text-text">
+                            <CitedText text={structuredReport.momentum_diagnosis.selloff_stabilization} onCiteClick={handleCiteClick} />
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                )}
+
                 {/* C1.5 Structured Actionable Trade Plan & Visual Price Ladder */}
                 {structuredReport?.trade_plan && (
                   <section className="space-y-4 rounded-xl border border-border bg-card p-5">
@@ -1237,6 +1466,157 @@ export function ResearchReportShowcase({
                               <div className="tnum mt-0.5 font-mono text-[12.5px] font-semibold text-text">{cell.v}</div>
                             </div>
                           ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* C1.85 Multi-Quarter Financial Statements + Business Breakdown + Brokerage Consensus (Track A) */}
+                {(metricsPanel?.financials?.quarters?.length || metricsPanel?.financials?.ytd_reports?.length || metricsPanel?.consensus?.avg_eps_this_year) && (
+                  <section className="space-y-4 rounded-xl border border-border bg-card p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-[16.5px] font-bold text-text">
+                        多季度真实财报、主营构成与卖方一致预期
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                        {metricsPanel.official_site?.url && (
+                          <a
+                            href={metricsPanel.official_site.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded border border-accent/30 bg-accent-soft/40 px-2 py-0.5 text-accent-text hover:underline"
+                          >
+                            已直连官网：{metricsPanel.official_site.url.replace(/^https?:\/\//, "")}
+                          </a>
+                        )}
+                        {metricsPanel.web_investigation?.findings_count ? (
+                          <span className="rounded border border-border bg-surface px-2 py-0.5 text-text-2">
+                            全网调研命中 {metricsPanel.web_investigation.findings_count} 条
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {/* Multi-quarter real financial trend table */}
+                    {((metricsPanel.financials?.quarters?.length ?? 0) > 0 || (metricsPanel.financials?.ytd_reports?.length ?? 0) > 0) && (
+                      <div className="overflow-x-auto rounded-lg border border-border">
+                        <table className="w-full text-left font-mono text-[12px]">
+                          <thead className="bg-surface/70 text-[11px] text-text-3">
+                            <tr>
+                              <th className="px-3 py-2">报告期</th>
+                              <th className="px-3 py-2 text-right">营收 (亿)</th>
+                              <th className="px-3 py-2 text-right">营收同比</th>
+                              <th className="px-3 py-2 text-right">归母净利 (亿)</th>
+                              <th className="px-3 py-2 text-right">净利同比</th>
+                              <th className="px-3 py-2 text-right">毛利率</th>
+                              <th className="px-3 py-2 text-right">每股经营现金流</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border/70">
+                            {(metricsPanel.financials?.quarters?.length
+                              ? metricsPanel.financials.quarters.map((q) => ({
+                                  label: q.period || "—",
+                                  rev: q.revenue_yi,
+                                  revYoy: q.rev_yoy_pct,
+                                  np: q.net_profit_yi,
+                                  npYoy: q.np_yoy_pct,
+                                  gm: q.gross_margin_pct,
+                                  ocf: q.ocf_per_share,
+                                }))
+                              : (metricsPanel.financials?.ytd_reports ?? []).map((y) => ({
+                                  label: y.report_name || "—",
+                                  rev: y.revenue_yi,
+                                  revYoy: y.rev_yoy_pct,
+                                  np: y.net_profit_yi,
+                                  npYoy: y.np_yoy_pct,
+                                  gm: y.gross_margin_pct,
+                                  ocf: y.ocf_per_share,
+                                }))
+                            ).map((row, idx) => (
+                              <tr key={idx} className="bg-card hover:bg-surface/40">
+                                <td className="px-3 py-2 font-semibold text-text">{row.label}</td>
+                                <td className="tnum px-3 py-2 text-right text-text">{row.rev ?? "—"}</td>
+                                <td
+                                  className={cn(
+                                    "tnum px-3 py-2 text-right",
+                                    (row.revYoy ?? 0) >= 0 ? "text-bull" : "text-bear"
+                                  )}
+                                >
+                                  {row.revYoy != null ? `${row.revYoy >= 0 ? "+" : ""}${row.revYoy}%` : "—"}
+                                </td>
+                                <td className="tnum px-3 py-2 text-right text-text">{row.np ?? "—"}</td>
+                                <td
+                                  className={cn(
+                                    "tnum px-3 py-2 text-right",
+                                    (row.npYoy ?? 0) >= 0 ? "text-bull" : "text-bear"
+                                  )}
+                                >
+                                  {row.npYoy != null ? `${row.npYoy >= 0 ? "+" : ""}${row.npYoy}%` : "—"}
+                                </td>
+                                <td className="tnum px-3 py-2 text-right text-text">
+                                  {row.gm != null ? `${row.gm}%` : "—"}
+                                </td>
+                                <td className="tnum px-3 py-2 text-right text-text-2">
+                                  {row.ocf != null ? `${row.ocf}元` : "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {/* Business segments & Brokerage Consensus row */}
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {(metricsPanel.financials?.segments?.length ?? 0) > 0 && (
+                        <div className="rounded-lg border border-border/80 bg-surface/40 p-3">
+                          <div className="text-[11px] font-semibold text-text-3">主营产品与地区营收/毛利拆解</div>
+                          <div className="mt-2 space-y-1.5">
+                            {metricsPanel.financials!.segments!.slice(0, 4).map((seg, i) => (
+                              <div key={i} className="flex items-center justify-between gap-2 text-[12px]">
+                                <span className="truncate text-text">
+                                  <span className="mr-1.5 text-[10.5px] text-text-3">[{seg.group}]</span>
+                                  {seg.name}
+                                </span>
+                                <span className="tnum shrink-0 font-mono text-[11.5px] text-text-2">
+                                  占比 {seg.revenue_share_pct ?? "-"}% · 毛利 {seg.gross_margin_pct ?? "-"}%
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {metricsPanel.consensus?.avg_eps_this_year && (
+                        <div className="rounded-lg border border-border/80 bg-surface/40 p-3">
+                          <div className="text-[11px] font-semibold text-text-3">机构卖方一致盈利预测</div>
+                          <div className="mt-2 grid grid-cols-3 gap-2 font-mono">
+                            <div>
+                              <div className="text-[10.5px] text-text-3">今年预测 EPS</div>
+                              <div className="tnum text-[14px] font-bold text-text">
+                                {metricsPanel.consensus.avg_eps_this_year}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10.5px] text-text-3">明年预测 EPS</div>
+                              <div className="tnum text-[14px] font-bold text-bull">
+                                {metricsPanel.consensus.avg_eps_next_year ?? "—"}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10.5px] text-text-3">隐含 EPS 增速</div>
+                              <div className="tnum text-[14px] font-bold text-accent-text">
+                                {metricsPanel.consensus.implied_eps_growth_pct != null
+                                  ? `+${metricsPanel.consensus.implied_eps_growth_pct}%`
+                                  : "—"}
+                              </div>
+                            </div>
+                          </div>
+                          {metricsPanel.consensus.reports?.[0]?.title && (
+                            <div className="mt-2 truncate text-[11.5px] text-text-2">
+                              最新研报：[{metricsPanel.consensus.reports[0].broker}] {metricsPanel.consensus.reports[0].title}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </section>
                 )}

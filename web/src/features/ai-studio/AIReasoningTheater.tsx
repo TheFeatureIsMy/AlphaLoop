@@ -193,6 +193,18 @@ export function AIReasoningTheater({
     (typeof traceObj?.market_profile === "string" ? traceObj.market_profile : "") ||
     "";
 
+  const researchTrack =
+    liveStage?.research_track ||
+    (typeof traceObj?.research_track === "string" ? traceObj.research_track : "") ||
+    "";
+  const isFundamentalTrack = researchTrack === "fundamental_deep";
+
+  const plannedQueries: string[] = useMemo(() => {
+    const fromTrace = Array.isArray(traceObj?.planned_queries) ? (traceObj.planned_queries as string[]) : [];
+    const fromLive = Array.isArray(liveStage?.planned_queries) ? liveStage.planned_queries : [];
+    return fromTrace.length >= fromLive.length ? fromTrace : fromLive;
+  }, [traceObj, liveStage]);
+
   const realTotalTokens = typeof traceObj?.total_tokens === "number" ? traceObj.total_tokens : null;
   const realLatencyMs = typeof traceObj?.total_latency_ms === "number" ? traceObj.total_latency_ms : null;
 
@@ -225,9 +237,9 @@ export function AIReasoningTheater({
   const focusMeta = MARKET_METAS[focusMarketId] ?? meta;
 
   const opinions = useMemo(() => Object.entries(report?.agent_opinions ?? {}), [report]);
-  const quantOp = opinions.find(([r]) => r === "quant" || r.includes("market"))?.[1];
-  const newsOp = opinions.find(([r]) => r === "news_macro" || r.includes("news"))?.[1];
-  const radarOp = opinions.find(([r]) => r === "radar_risk" || r.includes("fund") || r.includes("risk"))?.[1];
+  const quantOp = opinions.find(([r]) => r === "financial_analyst" || r === "quant" || r.includes("market"))?.[1];
+  const newsOp = opinions.find(([r]) => r === "field_researcher" || r === "catalyst_tracer" || r === "news_macro" || r.includes("news"))?.[1];
+  const radarOp = opinions.find(([r]) => r === "valuation_moat" || r === "radar_risk" || r.includes("fund") || r.includes("risk"))?.[1];
   const bullOp = opinions.find(([r, op]) => r.includes("bull") || String(op.stance).toLowerCase().includes("bull"));
   const bearOp = opinions.find(([r, op]) => r.includes("bear") || String(op.stance).toLowerCase().includes("bear"));
 
@@ -305,10 +317,11 @@ export function AIReasoningTheater({
         stance: toNodeStance(quantOp?.stance),
         confidence: quantOp?.confidence,
         metric: (
+          realBriefs.financial_analyst?.content ||
           realBriefs.quant?.content ||
-          findToolSummary("get_crypto_derivatives_and_dex", "get_price_and_technicals", "get_equity_fundamentals_and_flow") ||
+          findToolSummary("get_financial_statements", "get_brokerage_consensus", "get_crypto_derivatives_and_dex", "get_price_and_technicals", "get_equity_fundamentals_and_flow") ||
           quantOp?.reasoning ||
-          `${activeSymbol} 量价、衍生品/估值与因子结构`
+          (isFundamentalTrack ? `${activeSymbol} 多季财报、主营毛利与下季业绩推演` : `${activeSymbol} 量价、衍生品/估值与续航结构`)
         ).slice(0, 62),
       },
       news_macro: {
@@ -316,10 +329,12 @@ export function AIReasoningTheater({
         stance: toNodeStance(newsOp?.stance),
         confidence: newsOp?.confidence,
         metric: (
+          realBriefs.field_researcher?.content ||
+          realBriefs.catalyst_tracer?.content ||
           realBriefs.news_macro?.content ||
-          findToolSummary("get_asset_profile_and_news", "get_realtime_news", "get_sentiment_and_onchain") ||
+          findToolSummary("web_investigate_search", "fetch_company_official_site", "get_asset_profile_and_news", "get_realtime_news") ||
           newsOp?.reasoning ||
-          "项目百科定位、定向催化新闻与宏观情绪"
+          (isFundamentalTrack ? "官网动态、订单、建厂产能与销售渠道调研" : "涨跌根因溯源与消息面催化半衰期评估")
         ).slice(0, 62),
       },
       radar_risk: {
@@ -329,10 +344,11 @@ export function AIReasoningTheater({
           (report?.risk_level === "high" || report?.risk_level === "extreme" ? "bearish" : undefined),
         confidence: radarOp?.confidence,
         metric: (
+          realBriefs.valuation_moat?.content ||
           realBriefs.radar_risk?.content ||
-          findToolSummary("get_manipulation_radar", "get_app_signals_and_scanner") ||
+          findToolSummary("get_manipulation_radar", "get_app_signals_and_scanner", "recall_past_decisions") ||
           radarOp?.reasoning ||
-          "实时 0–100 操纵风险评分与流动性陷阱审计"
+          (isFundamentalTrack ? "商业护城河、公司治理与长期安全边际审计" : "90期K线识庄、派发痕迹与下跌是否止住判定")
         ).slice(0, 62),
       },
       bull: {
@@ -393,15 +409,24 @@ export function AIReasoningTheater({
     const map: Record<AgentNodeId, string[]> = {
       tools: [],
       quant: [
+        "get_financial_statements",
+        "get_brokerage_consensus",
         "get_price_and_technicals",
         "get_crypto_derivatives_and_dex",
         "get_equity_fundamentals_and_flow",
         "get_factor_lab_scores",
-        "scan_industry_candidates",
         "scan_market_leaderboard",
       ],
-      news_macro: ["get_asset_profile_and_news", "get_realtime_news", "get_sentiment_and_onchain", "search_rag_knowledge"],
-      radar_risk: ["get_manipulation_radar", "get_app_signals_and_scanner", "recall_past_decisions"],
+      news_macro: [
+        "web_investigate_search",
+        "fetch_company_official_site",
+        "scan_industry_candidates",
+        "get_asset_profile_and_news",
+        "get_realtime_news",
+        "get_sentiment_and_onchain",
+        "search_rag_knowledge",
+      ],
+      radar_risk: ["get_manipulation_radar", "get_app_signals_and_scanner", "recall_past_decisions", "get_price_and_technicals"],
       bull: [],
       bear: [],
       judge: [],
@@ -432,11 +457,11 @@ export function AIReasoningTheater({
           ? realToolCalls.map((t) => `[${t.evidence_id}] (${t.tool} · ${t.latency_ms}ms) ${t.summary}`).join("\n")
           : "正在按市场画像并发采集实盘数据…";
       case "quant":
-        return realBriefs.quant?.content || quantOp?.reasoning || "等待量化结构与衍生品/估值简报产出…";
+        return realBriefs.financial_analyst?.content || realBriefs.quant?.content || quantOp?.reasoning || "等待首席分析简报产出…";
       case "news_macro":
-        return realBriefs.news_macro?.content || newsOp?.reasoning || "等待项目档案与定向催化简报产出…";
+        return realBriefs.field_researcher?.content || realBriefs.catalyst_tracer?.content || realBriefs.news_macro?.content || newsOp?.reasoning || "等待全网草根调研 / 涨跌溯源简报产出…";
       case "radar_risk":
-        return realBriefs.radar_risk?.content || radarOp?.reasoning || "等待实时识庄风险评分与风控简报产出…";
+        return realBriefs.valuation_moat?.content || realBriefs.radar_risk?.content || radarOp?.reasoning || "等待护城河估值 / K线识庄审计简报产出…";
       case "bull":
         return bullTranscript || bullOp?.[1]?.reasoning || "等待多头立论…";
       case "bear":
@@ -446,7 +471,44 @@ export function AIReasoningTheater({
     }
   }, [focusedRun, selectedNodeId, realToolCalls, realBriefs, realDebate, quantOp, newsOp, radarOp, bullOp, bearOp, report]);
 
-  const selectedMeta = NODE_META[selectedNodeId];
+  const selectedMeta = useMemo(() => {
+    if (isFundamentalTrack) {
+      if (selectedNodeId === "quant") {
+        return {
+          title: "财报质量与业绩预测师",
+          role: "Track A · Financial Statements & Next-Q Forecast",
+          desc: "审计近4-5季营收、毛利、扣非利润、经营现金流与主营构成，结合卖方一致预期推演下季财报。",
+        };
+      }
+      if (selectedNodeId === "news_macro") {
+        return {
+          title: "全网草根与产业调研员",
+          role: "Track A · Official Site + Orders / Factories / Channels",
+          desc: "自主规划多维检索并直连官网动态，追踪订单、建厂扩产、销售渠道与产业链价格变化。",
+        };
+      }
+      if (selectedNodeId === "radar_risk") {
+        return {
+          title: "护城河与安全边际官",
+          role: "Track A · Moat, Governance & Valuation Cycle",
+          desc: "对照投资理念框架审计商业护城河、治理公告与长期赔率安全边际。",
+        };
+      }
+    } else if (selectedNodeId === "news_macro") {
+      return {
+        title: "涨跌根因与消息面溯源侦探",
+        role: "Track B · Root-Cause & Catalyst Half-Life",
+        desc: "深挖推动资产大幅涨跌的真实根因，评估催化半衰期与还能推动行情多久。",
+      };
+    } else if (selectedNodeId === "radar_risk") {
+      return {
+        title: "K线识庄与止跌/派发审计官",
+        role: "Track B · 90-Bar Manipulation & Stabilization",
+        desc: "审计历史90期K线拉砸前科与放量上影派发，明确判定还能拉多久及下跌是否已经止住。",
+      };
+    }
+    return NODE_META[selectedNodeId];
+  }, [isFundamentalTrack, selectedNodeId]);
   const miniSteps = [
     { num: 1, label: "去重取证" },
     { num: 2, label: "三席研判" },
@@ -504,6 +566,22 @@ export function AIReasoningTheater({
           </div>
         </div>
 
+        {plannedQueries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-accent/25 bg-accent-soft/15 px-3.5 py-2 text-[11px]">
+            <span className="font-mono font-semibold text-accent-text">
+              {isFundamentalTrack ? "自主全网调研维度：" : "自主涨跌溯源检索："}
+            </span>
+            {plannedQueries.map((q, idx) => (
+              <span
+                key={idx}
+                className="rounded-md border border-border bg-card px-2 py-0.5 text-text-2"
+              >
+                {q}
+              </span>
+            ))}
+          </div>
+        )}
+
         <AgentExecutionGraph
           selectedNodeId={selectedNodeId}
           onSelectNode={(id) => {
@@ -513,6 +591,7 @@ export function AIReasoningTheater({
           nodeSummaries={nodeSummaries}
           stageFilter={stageFilter}
           marketLabel={marketProfileLabel || focusMeta.shortLabel}
+          researchTrack={researchTrack}
         />
       </div>
 
