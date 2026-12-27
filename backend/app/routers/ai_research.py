@@ -8,10 +8,12 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.security.deps import get_current_tenant_id
 from app.models.research import AIResearchRun
 from app.models.research_v2 import (
@@ -431,9 +433,50 @@ async def create_research_run_v2(request: ResearchRunCreateV2, db: Session = Dep
     return run
 
 
+_background_research_tasks: dict[int, asyncio.Task] = {}
+
+
+async def _execute_research_in_background(run_id: int, tenant_raw: str | None) -> None:
+    """Run ResearchService.execute_research in a detached DB session so HTTP/Cloudflare never times out."""
+    import logging as _logging
+
+    _log = _logging.getLogger(__name__)
+    db = SessionLocal()
+    try:
+        tid = _tenant_int(tenant_raw)
+        if tid is not None and db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT set_config('app.tenant_id', :tid, false)"), {"tid": str(tid)})
+        run = db.query(AIResearchRun).filter(AIResearchRun.id == run_id).first()
+        if run is None:
+            return
+        config = run.runtime_config or {}
+        svc = ResearchService(db, _get_llm_service(tenant_raw))
+        await svc.execute_research(
+            run=run,
+            symbol=run.symbol,
+            market=run.asset_type,
+            timeframe=config.get("timeframe", "1d"),
+            analysis_date=str(run.analysis_date),
+            selected_analysts=config.get("selected_analysts", ["market", "social", "news", "fundamentals"]),
+            user_prompt=config.get("user_prompt"),
+            llm_provider=config.get("llm_provider"),
+            max_debate_rounds=int(config.get("max_debate_rounds") or 1),
+            max_risk_rounds=int(config.get("max_risk_rounds") or 1),
+            research_mode=str(config.get("research_mode") or "target_trading"),
+            research_horizon=str(config.get("research_horizon") or "medium"),
+            investment_philosophy=config.get("investment_philosophy"),
+        )
+    except Exception as exc:
+        _log.warning("Background research run #%s failed: %s", run_id, exc)
+    finally:
+        _background_research_tasks.pop(run_id, None)
+        db.close()
+
+
 @router.post("/v2/runs/{run_id}/execute", response_model=ResearchReportResponse)
 async def execute_research_run_v2(
     run_id: int,
+    async_mode: bool = Query(default=False, description="Return 202 immediately and run in background (prevents proxy 100s timeouts)"),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
@@ -445,6 +488,27 @@ async def execute_research_run_v2(
         raise HTTPException(status_code=409, detail="Research run is already running")
 
     config = run.runtime_config or {}
+    if async_mode:
+        run.status = "running"
+        run.started_at = datetime.now(timezone.utc)
+        run.error_message = None
+        run.runtime_config = {
+            **config,
+            "live_stage": {
+                "stage": "fetching_market",
+                "detail": "已启动后台多智能体引擎，正在并发采集实盘数据…",
+                "market_snapshot": None,
+                "tool_calls": [],
+            },
+        }
+        db.commit()
+        task = asyncio.create_task(_execute_research_in_background(run_id, tenant_raw))
+        _background_research_tasks[run_id] = task
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={"accepted": True, "run_id": run_id, "status": "running"},
+        )
+
     svc = ResearchService(db, _get_llm_service(tenant_raw))
 
     try:

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Brain, Loader2, Search, Settings2, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
@@ -109,6 +110,7 @@ function ratingBadgeStyle(rating: string | null, status?: string): { text: strin
 }
 
 export default function AIResearchRoomPage() {
+ const queryClient = useQueryClient();
  const { notify } = useToast();
  const { zenMode } = useZenMode();
  const { isDark } = useTheme();
@@ -171,7 +173,28 @@ export default function AIResearchRoomPage() {
     }));
   }, [llmProviders]);
 
- const busy = createV2.isPending || execV2.isPending;
+ const hasActiveRun = useMemo(
+ () => (runs ?? []).some((r) => r.status === "running" || r.status === "pending"),
+ [runs]
+ );
+ const busy = createV2.isPending || execV2.isPending || hasActiveRun;
+ const trackedRunStatusRef = useRef<Record<number, string>>({});
+
+ // Watch background async runs transitioning from running/pending -> completed/failed
+ useEffect(() => {
+ const prevMap = trackedRunStatusRef.current;
+ for (const r of runs ?? []) {
+ const prev = prevMap[r.id];
+ if ((prev === "running" || prev === "pending") && r.status === "completed") {
+ queryClient.invalidateQueries({ queryKey: ["ai", "report", r.id] });
+ queryClient.invalidateQueries({ queryKey: ["ai", "candidates", r.id] });
+ notify("研报已就绪", `#${r.id} ${r.symbol} 结论与多空交锋已更新至主舞台`, "bull");
+ } else if ((prev === "running" || prev === "pending") && r.status === "failed") {
+ notify("研究执行受阻", r.error_message || `#${r.id} 推演失败，请检查模型配置`, "bear");
+ }
+ prevMap[r.id] = r.status;
+ }
+ }, [runs, queryClient, notify]);
 
  const handleDeleteRun = (runId: number) => {
  deleteRun.mutate(runId, {
@@ -268,10 +291,9 @@ export default function AIResearchRoomPage() {
  model: chosenModel,
  runId: run.id,
           });
- notify("开始推演", `#${run.id} · ${run.symbol}（${chosenModel}）已建档执行`, "amber");
+ notify("开始推演", `#${run.id} · ${run.symbol}（${chosenModel}）已提交后台引擎执行`, "amber");
  execV2.mutate(run.id, {
- onSuccess: () => notify("研报已就绪", `#${run.id} ${run.symbol} 结论与多空交锋已更新至主舞台`, "bull"),
- onError: (e) => notify("研究执行受阻", e instanceof Error ? e.message : "请检查模型配置", "bear"),
+ onError: (e) => notify("研究启动受阻", e instanceof Error ? e.message : "请检查模型配置", "bear"),
           });
         },
  onError: (e) => notify("创建研究失败", e instanceof Error ? e.message : "请求失败", "bear"),

@@ -1563,8 +1563,23 @@ export function useCreateResearchRunV2() {
 export function useExecuteResearchRunV2() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (runId: number) => api.post<ResearchReportResponse>(`/api/ai-research/v2/runs/${runId}/execute`),
-    onSuccess: (reportData, runId) => {
+    mutationFn: (runId: number) =>
+      api.post<ResearchReportResponse | { accepted: true; run_id: number; status: string }>(
+        `/api/ai-research/v2/runs/${runId}/execute?async_mode=true`
+      ),
+    onSuccess: (respData, runId) => {
+      const isAccepted =
+        respData && typeof respData === "object" && "accepted" in respData && respData.accepted === true;
+      if (isAccepted) {
+        qc.setQueryData(["ai-research", "runs"], (old: unknown) =>
+          updateCachedRuns(old, (list) =>
+            list.map((r) => (r.id === runId ? { ...r, status: "running" } : r))
+          )
+        );
+        qc.invalidateQueries({ queryKey: ["ai-research", "runs"] });
+        return;
+      }
+      const reportData = respData as ResearchReportResponse;
       qc.setQueryData(["ai", "report", runId], reportData);
       qc.setQueryData(["ai-research", "runs"], (old: unknown) =>
         updateCachedRuns(old, (list) =>
