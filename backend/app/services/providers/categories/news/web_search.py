@@ -83,14 +83,15 @@ class BochaSearchProvider:
                 async with session.post(
                     "https://api.bochaai.com/v1/web-search",
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                    json={"query": "宁德时代 财报", "count": 1},
+                    json={"query": "宁德时代 财报", "freshness": "oneMonth", "summary": True, "count": 1},
                 ) as resp:
                     latency = int((time.monotonic() - start) * 1000)
-                    if resp.status == 200:
+                    body = await resp.json(content_type=None)
+                    if resp.status == 200 and isinstance(body, dict) and int(body.get("code") or 200) == 200:
                         return HealthCheckResult(success=True, status=ProviderStatus.ACTIVE, latency_ms=latency)
-                    txt = await resp.text()
+                    err_msg = body.get("msg") if isinstance(body, dict) else str(body)[:120]
                     st = ProviderStatus.INACTIVE if resp.status in (401, 403) else ProviderStatus.ERROR
-                    return HealthCheckResult(success=False, status=st, latency_ms=latency, error=f"HTTP {resp.status}: {txt[:120]}")
+                    return HealthCheckResult(success=False, status=st, latency_ms=latency, error=f"HTTP {resp.status}: {str(err_msg)[:120]}")
         except Exception as exc:
             return HealthCheckResult(success=False, status=ProviderStatus.ERROR, error=str(exc)[:200])
 

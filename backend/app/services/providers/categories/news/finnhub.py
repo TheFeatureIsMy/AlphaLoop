@@ -45,6 +45,15 @@ class FinnhubProvider:
                     latency = int((time.monotonic() - start) * 1000)
                     rl = RateLimitParser.parse(dict(resp.headers))
                     if resp.status == 200:
+                        data = await resp.json(content_type=None)
+                        if isinstance(data, dict) and data.get("error"):
+                            return HealthCheckResult(
+                                success=False,
+                                status=ProviderStatus.INACTIVE,
+                                latency_ms=latency,
+                                error=str(data.get("error"))[:140],
+                                rate_limit=rl,
+                            )
                         return HealthCheckResult(success=True, status=ProviderStatus.ACTIVE, latency_ms=latency, rate_limit=rl)
                     text = await resp.text()
                     status = ProviderStatus.INACTIVE if resp.status in (401, 403) else ProviderStatus.ERROR

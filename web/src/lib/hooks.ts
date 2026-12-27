@@ -915,6 +915,60 @@ export function usePushSignalOrderTicket() {
   });
 }
 
+export function useFutuOAuthStart() {
+  return useMutation({
+    mutationFn: (body: { redirect_uri: string; scope?: string }) =>
+      api.post<{
+        authorize_url: string;
+        client_id: string;
+        state: string;
+        code_verifier: string;
+        redirect_uri: string;
+        scope: string;
+      }>("/api/admin/providers/futu/oauth/start", body),
+  });
+}
+
+export function useFutuOAuthExchange() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      code: string;
+      code_verifier: string;
+      client_id: string;
+      redirect_uri: string;
+      mode?: string;
+      trd_market?: string;
+    }) =>
+      api.post<{
+        provider: Record<string, unknown>;
+        mcp: { mcp_server_id: number; tools_count: number };
+        expires_in: number;
+      }>("/api/admin/providers/futu/oauth/exchange", body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+      void qc.invalidateQueries({ queryKey: ["agent-platform"] });
+    },
+  });
+}
+
+export function useFutuOAuthRefresh() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api.post<{
+        provider: Record<string, unknown>;
+        mcp: { mcp_server_id: number; tools_count: number };
+        expires_in: number;
+      }>("/api/admin/providers/futu/oauth/refresh", {}),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
+      void qc.invalidateQueries({ queryKey: ["agent-platform"] });
+    },
+  });
+}
+
 export function useDeployFutuOpenD() {
   return useMutation({
     mutationFn: (body?: { login_account?: string; login_pwd_md5?: string; port?: number; dry_run?: boolean }) =>

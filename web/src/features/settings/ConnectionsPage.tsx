@@ -36,6 +36,9 @@ import {
   useDeployFutuOpenD,
   useDetectLocalRuntimes,
   useFetchLLMModels,
+  useFutuOAuthExchange,
+  useFutuOAuthRefresh,
+  useFutuOAuthStart,
   useOpenRouterOAuthExchange,
   useProviderRoutingSummary,
   useSetPrimaryProvider,
@@ -88,6 +91,7 @@ const GROUP_BENEFITS: Record<string, string> = {
 
 const DRAFT_PREFIX = "alphaloop:provider-draft:";
 const PKCE_VERIFIER_KEY = "alphaloop:openrouter-pkce-verifier";
+const FUTU_OAUTH_STATE_KEY = "alphaloop:futu-oauth-pkce";
 
 type DraftPayload = {
   values: Record<string, string>;
@@ -199,7 +203,53 @@ export default function ConnectionsPage() {
   const detectLocal = useDetectLocalRuntimes();
   const createProvider = useCreateProvider();
   const oauthExchange = useOpenRouterOAuthExchange();
+  const futuOAuthExchange = useFutuOAuthExchange();
   const rows = providers ?? [];
+
+  useEffect(() => {
+    const code = params.get("code");
+    const futuFlag = params.get("futu_oauth");
+    if (!code || !futuFlag) return;
+    const rawSaved = sessionStorage.getItem(FUTU_OAUTH_STATE_KEY);
+    if (!rawSaved) return;
+    sessionStorage.removeItem(FUTU_OAUTH_STATE_KEY);
+    let saved: { code_verifier: string; client_id: string; redirect_uri: string; state: string; mode?: string; trd_market?: string } | null = null;
+    try {
+      saved = JSON.parse(rawSaved);
+    } catch {
+      return;
+    }
+    if (!saved?.code_verifier || !saved?.client_id) return;
+    const stateParam = params.get("state");
+    if (saved.state && stateParam && saved.state !== stateParam) {
+      setBannerMsg("富途 OAuth state 校验不匹配，请重新发起授权。");
+      return;
+    }
+    futuOAuthExchange.mutate(
+      {
+        code,
+        code_verifier: saved.code_verifier,
+        client_id: saved.client_id,
+        redirect_uri: saved.redirect_uri,
+        mode: saved.mode || "simulate",
+        trd_market: saved.trd_market || "HK",
+      },
+      {
+        onSuccess: (res) => {
+          setBannerMsg(
+            `富途 OAuth 2.1 免 OpenD 授权成功！已自动加密保存令牌并同步官方 MCP（发现 ${res.mcp?.tools_count ?? 0} 个工具）。`
+          );
+          const next = new URLSearchParams(params);
+          next.delete("code");
+          next.delete("state");
+          next.delete("futu_oauth");
+          next.set("group", "trade");
+          setParams(next, { replace: true });
+        },
+        onError: (err) => setBannerMsg(`富途 OAuth 换取令牌失败：${explain(err)}`),
+      },
+    );
+  }, [params, setParams, futuOAuthExchange]);
 
   useEffect(() => {
     const code = params.get("code");
@@ -236,10 +286,6 @@ export default function ConnectionsPage() {
     return catalogSchemas.filter((schema) => {
       if (!spec.categories.includes(schema.category)) return false;
       const existing = rowsFor(schema, rows)[0];
-      // Futu OpenD is reserved for platform administrators; regular tenants use Alpaca for equities
-      if (schema.category === "cex" && schema.name === "futu" && !egressInfo.is_platform_admin && !existing) {
-        return false;
-      }
       const configured = isConfiguredRow(schema, existing);
       if (statusFilter === "configured" && !configured) return false;
       if (statusFilter === "unconfigured" && configured) return false;
@@ -588,6 +634,7 @@ export default function ConnectionsPage() {
           schema={editingSchema}
           providers={rows}
           egressIp={egressInfo.egress_ip}
+          isPlatformAdmin={egressInfo.is_platform_admin}
           onClose={() => setEditingSchema(null)}
           onNotice={(key, msg) => setCardNotice((prev) => ({ ...prev, [key]: msg }))}
         />
@@ -879,12 +926,14 @@ function ProviderConfigDrawer({
   schema,
   providers,
   egressIp,
+  isPlatformAdmin,
   onClose,
   onNotice,
 }: {
   schema: ProviderSchema;
   providers: AdminProvider[];
   egressIp?: string | null;
+  isPlatformAdmin?: boolean;
   onClose: () => void;
   onNotice: (key: string, msg: string) => void;
 }) {
@@ -895,6 +944,8 @@ function ProviderConfigDrawer({
   const test = useTestProvider();
   const setPrimary = useSetPrimaryProvider();
   const deployOpenD = useDeployFutuOpenD();
+  const futuOAuthStart = useFutuOAuthStart();
+  const futuOAuthRefresh = useFutuOAuthRefresh();
   const fetchModels = useFetchLLMModels();
   const [opendStatusMsg, setOpendStatusMsg] = useState("");
   const [discoveredModels, setDiscoveredModels] = useState<LLMModelOption[]>([]);
@@ -1377,50 +1428,121 @@ function ProviderConfigDrawer({
         )}
 
         {futu && (
-          <div className="space-y-2.5 rounded-xl border border-accent/35 bg-accent-soft/45 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5 font-mono text-[11.5px] font-semibold text-accent-text">
-                  <Terminal className="size-3.5" />
-                  <span>FutuOpenD 网关一键部署与探测</span>
+          <div className="space-y-3">
+            {/* Primary Cloud OAuth 2.1 PKCE Card — Zero OpenD, available for ALL users */}
+            <div className="space-y-2.5 rounded-xl border border-accent/40 bg-accent-soft/50 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-mono text-[11.5px] font-semibold text-accent-text">
+                    <KeyRound className="size-3.5" />
+                    <span>富途牛牛 OAuth 2.1 一键登录（免 OpenD · 官方 MCP）</span>
+                  </div>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-text-2">
+                    采用富途官方 OAuth 2.1 PKCE + 云端 MCP（<code className="font-mono text-text">https://mcp.futunn.com/mcp</code>），无需部署 OpenD 进程；授权后自动加密保存令牌并接入 130+ 港/美/A 股行情与交易工具。
+                  </p>
                 </div>
-                <p className="mt-0.5 text-[11.5px] text-text-2">
-                  富途 OpenAPI 需在本地或 Docker 运行 FutuOpenD 守护进程（默认端口 11111）。
-                </p>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {existing && (
+                    <VoltButton
+                      size="sm"
+                      variant="secondary"
+                      disabled={futuOAuthRefresh.isPending}
+                      onClick={() => {
+                        setOpendStatusMsg("");
+                        futuOAuthRefresh.mutate(undefined, {
+                          onSuccess: (res) =>
+                            setOpendStatusMsg(`富途 OAuth 令牌已刷新（有效期 ${Math.round((res.expires_in || 3600) / 60)} 分钟）`),
+                          onError: (err) => setOpendStatusMsg(explain(err)),
+                        });
+                      }}
+                    >
+                      {futuOAuthRefresh.isPending ? "刷新中…" : "刷新授权"}
+                    </VoltButton>
+                  )}
+                  <VoltButton
+                    size="sm"
+                    variant="primary"
+                    icon={<KeyRound className="size-3.5" />}
+                    disabled={futuOAuthStart.isPending}
+                    onClick={() => {
+                      setOpendStatusMsg("");
+                      const redirectUri = `${window.location.origin}/settings?tab=connections&group=trade&futu_oauth=1`;
+                      futuOAuthStart.mutate(
+                        { redirect_uri: redirectUri, scope: "quote:read trade:read trade:write" },
+                        {
+                          onSuccess: (res) => {
+                            sessionStorage.setItem(
+                              FUTU_OAUTH_STATE_KEY,
+                              JSON.stringify({
+                                code_verifier: res.code_verifier,
+                                client_id: res.client_id,
+                                redirect_uri: res.redirect_uri,
+                                state: res.state,
+                                mode: values.mode || "simulate",
+                                trd_market: values.trd_market || "HK",
+                              }),
+                            );
+                            window.location.href = res.authorize_url;
+                          },
+                          onError: (err) => setOpendStatusMsg(`发起富途 OAuth 失败：${explain(err)}`),
+                        },
+                      );
+                    }}
+                  >
+                    {futuOAuthStart.isPending ? "跳转富途授权…" : "富途 OAuth 一键登录"}
+                  </VoltButton>
+                </div>
               </div>
-              <VoltButton
-                size="sm"
-                variant="primary"
-                disabled={deployOpenD.isPending}
-                onClick={() => {
-                  setOpendStatusMsg("");
-                  deployOpenD.mutate(
-                    {
-                      login_account: values.login_account || "",
-                      login_pwd_md5: values.trd_pwd_md5 || "",
-                      port: Number(values.opend_port) || 11111,
-                    },
-                    {
-                      onSuccess: (res) => setOpendStatusMsg(res.message),
-                      onError: (err) => setOpendStatusMsg(explain(err)),
-                    },
-                  );
-                }}
-              >
-                {deployOpenD.isPending ? "检测/部署中…" : "一键部署 / 检测 OpenD"}
-              </VoltButton>
+              {opendStatusMsg && <p className="font-mono text-[11px] text-accent-text">{opendStatusMsg}</p>}
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 font-mono text-[11px] text-text-2">
-              <code className="truncate">docker compose -f docker-compose.futu.yml up -d futu-opend</code>
-              <button
-                type="button"
-                onClick={() => navigator.clipboard?.writeText("docker compose -f docker-compose.futu.yml up -d futu-opend")}
-                className="shrink-0 text-accent-text hover:underline"
-              >
-                复制命令
-              </button>
-            </div>
-            {opendStatusMsg && <p className="font-mono text-[11px] text-accent-text">{opendStatusMsg}</p>}
+
+            {/* Admin-only legacy FutuOpenD Docker Deploy */}
+            {isPlatformAdmin && (
+              <div className="space-y-2.5 rounded-xl border border-border bg-surface/55 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-text-2">
+                      <Terminal className="size-3.5" />
+                      <span>宿主机 FutuOpenD 网关部署（仅管理员备用）</span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-text-3">
+                      仅当需要传统 TCP OpenD 协议（端口 11111）时使用；一般场景推荐直接使用上方 OAuth 2.1 免 OpenD 模式。
+                    </p>
+                  </div>
+                  <VoltButton
+                    size="sm"
+                    variant="secondary"
+                    disabled={deployOpenD.isPending}
+                    onClick={() => {
+                      setOpendStatusMsg("");
+                      deployOpenD.mutate(
+                        {
+                          login_account: values.login_account || "",
+                          login_pwd_md5: values.trd_pwd_md5 || "",
+                          port: Number(values.opend_port) || 11111,
+                        },
+                        {
+                          onSuccess: (res) => setOpendStatusMsg(res.message),
+                          onError: (err) => setOpendStatusMsg(explain(err)),
+                        },
+                      );
+                    }}
+                  >
+                    {deployOpenD.isPending ? "检测/部署中…" : "检测 / 部署 OpenD"}
+                  </VoltButton>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 font-mono text-[11px] text-text-2">
+                  <code className="truncate">docker compose -f docker-compose.futu.yml up -d futu-opend</code>
+                  <button
+                    type="button"
+                    onClick={() => navigator.clipboard?.writeText("docker compose -f docker-compose.futu.yml up -d futu-opend")}
+                    className="shrink-0 text-accent-text hover:underline"
+                  >
+                    复制命令
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

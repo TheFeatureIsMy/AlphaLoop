@@ -154,17 +154,18 @@ const CEX_PROVIDERS: ProviderSchema[] = [
   },
   {
     category: "cex", name: "futu", label: "富途牛牛 (Futu OpenAPI)",
-    badge: { text: "仅管理员 · 港/美股", tone: "optional" },
+    badge: { text: "OAuth 免 OpenD · 港/美股", tone: "recommended" },
     configFields: [
-      { key: "opend_host", label: "OpenD Host", type: "text", defaultValue: "127.0.0.1", placeholder: "127.0.0.1" },
-      { key: "opend_port", label: "OpenD Port", type: "number", defaultValue: "11111", placeholder: "11111" },
+      { key: "auth_mode", label: "连接模式 (oauth_mcp 免OpenD / opend)", type: "text", defaultValue: "oauth_mcp", placeholder: "oauth_mcp 或 opend", hint: "推荐 oauth_mcp（点击上方一键登录，无需部署 OpenD 守护进程）" },
+      { key: "mode", label: "交易环境 (simulate 模拟 / real 实盘)", type: "text", defaultValue: "simulate", placeholder: "simulate 或 real" },
       { key: "trd_market", label: "默认交易市场", type: "text", defaultValue: "HK", placeholder: "HK / US / CN" },
-      { key: "rest_base_url", label: "REST 网关地址（可选）", type: "url", placeholder: "留空直连 OpenD，也可填 https://webapi.futunn.com" },
+      { key: "opend_host", label: "OpenD Host（仅 opend 模式）", type: "text", defaultValue: "127.0.0.1", placeholder: "127.0.0.1" },
+      { key: "opend_port", label: "OpenD Port（仅 opend 模式）", type: "number", defaultValue: "11111", placeholder: "11111" },
     ],
     credentialFields: [
-      { key: "login_account", label: "牛牛号 / 账号（可选）", type: "text", placeholder: "本机 OpenD 已登录时可留空" },
-      { key: "trd_pwd_md5", label: "交易解锁密码 MD5（实盘可选）", type: "password", placeholder: "32 位小写 MD5" },
-      { key: "api_token", label: "REST Bearer Token（可选）", type: "password", placeholder: "仅走 HTTP REST 网关时填写" },
+      { key: "access_token", label: "OAuth Bearer Token（一键登录自动填充）", type: "password", placeholder: "点击上方「富途 OAuth 2.1 一键登录」自动获取" },
+      { key: "login_account", label: "牛牛号 / 账号（仅 OpenD 模式）", type: "text", placeholder: "OAuth 模式留空" },
+      { key: "trd_pwd_md5", label: "交易解锁密码 MD5（仅 OpenD 实盘）", type: "password", placeholder: "32 位小写 MD5" },
     ],
   },
 ];
@@ -172,12 +173,14 @@ const CEX_PROVIDERS: ProviderSchema[] = [
 const DEX_PROVIDERS: ProviderSchema[] = [
   {
     category: "dex", name: "hyperliquid", label: "Hyperliquid",
-    badge: { text: "免密钥行情", tone: "free" },
+    badge: { text: "免密钥行情 · 代理钱包下单", tone: "free" },
     configFields: [
-      { key: "base_url", label: "Base URL", type: "url", defaultValue: "https://api.hyperliquid.xyz" },
+      { key: "network", label: "网络 (mainnet / testnet)", type: "text", defaultValue: "mainnet", placeholder: "mainnet 或 testnet", hint: "主网最低需 Arbitrum 充值 5 USDC；测试网水龙头也要求同地址曾有主网充值记录" },
+      { key: "wallet_address", label: "主钱包地址 0x...（可选 · 只读查仓）", type: "text", placeholder: "0x...", hint: "仅填公开地址即可实时校验账户权益与持仓，无需主钱包私钥" },
+      { key: "base_url", label: "自定义 Base URL（可选）", type: "url", placeholder: "留空自动按 mainnet / testnet 切换" },
     ],
     credentialFields: [
-      { key: "private_key", label: "Private Key（仅链上下单时填写）", type: "password", placeholder: "留空即可连接公开行情与深度" },
+      { key: "private_key", label: "API Agent 代理钱包私钥（严禁填主钱包私钥）", type: "password", placeholder: "在 app.hyperliquid.xyz/API 授权生成的纯交易代理私钥" },
     ],
   },
 ];
@@ -329,10 +332,13 @@ const NOTIFICATION_PROVIDERS: ProviderSchema[] = [
   {
     category: "notification", name: "wxpusher", label: "个人微信 (WxPusher)",
     badge: { text: "个人微信直收", tone: "free" },
-    configFields: [],
+    configFields: [
+      { key: "topic_ids", label: "主题 Topic IDs（可选 · 群发逗号分隔）", type: "text", placeholder: "如 12345（填写后可不填单人 UID）" },
+      { key: "detail_url", label: "卡片点击跳转链接（可选）", type: "url", placeholder: "https://app.novspaceai.xyz/research?tab=signals" },
+    ],
     credentialFields: [
       { key: "app_token", label: "App Token", type: "password", required: true, placeholder: "AT_..." },
-      { key: "uid", label: "微信 UID（多个逗号分隔）", type: "text", required: true, placeholder: "UID_..." },
+      { key: "uid", label: "微信 UID（多个逗号分隔）", type: "text", required: false, placeholder: "UID_...（与 topic_ids 至少填一个）" },
     ],
   },
   {
@@ -641,14 +647,14 @@ export const CONNECTION_META: Record<string, ConnectionMeta> = {
     hrefLabel: "去 Alpaca 免费开模拟盘",
   },
   "cex/futu": {
-    purpose: "富途牛牛 / moomoo OpenAPI，覆盖港股、美股与 A 股通模拟/实盘，支持一键检测 FutuOpenD。",
-    href: "https://openapi.futunn.com/futu-api-doc/",
-    hrefLabel: "查看富途 OpenAPI 文档",
+    purpose: "富途牛牛官方 OAuth 2.1 + 云端 MCP（https://mcp.futunn.com/mcp），彻底免 OpenD 守护进程！授权后自动同步 130+ 港美A股行情与交易工具。",
+    href: "https://open.futunn.com/zh-cn/api/overview/",
+    hrefLabel: "查看富途官方 API 文档",
   },
   "dex/hyperliquid": {
-    purpose: "头部链上永续 DEX，公开行情与盘口深度免私钥直连；仅链上实盘签名下单时才需填写子钱包私钥。",
+    purpose: "头部链上永续 DEX：公开行情免私钥；填主钱包地址可只读查仓；链上下单请仅在官网授权纯交易 API Agent 代理私钥（严禁填主钱包私钥，无提现风险）。",
     href: "https://app.hyperliquid.xyz/API",
-    hrefLabel: "打开 Hyperliquid",
+    hrefLabel: "去 Hyperliquid API 授权",
   },
 
   // Market Data
@@ -687,9 +693,9 @@ export const CONNECTION_META: Record<string, ConnectionMeta> = {
     hrefLabel: "去 Finnhub 免费拿 Key",
   },
   "news/bocha_search": {
-    purpose: "博查中文 AI 搜索引擎：专为中文公司官网、招投标、建厂扩产、渠道新闻与产业链调研优化，启用后「草根产业调研」与「涨跌溯源」自动升级。",
-    href: "https://open.bochaai.com/",
-    hrefLabel: "去博查开放平台拿 Key",
+    purpose: "博查 Web Search API（/v1/web-search + summary 长摘要 + freshness 时效过滤）：中文公司官网、招投标、扩产与产业链调研主力，自动与 Tavily 英文金融检索双引擎并行融合。",
+    href: "https://docs.bocha.cn/api-reference/web-search",
+    hrefLabel: "查看博查 Web Search 文档",
   },
   "news/tavily_search": {
     purpose: "Tavily AI 专为多智能体打造的全球实时全网搜索（每月 1000 次免费额度），支持美股/港股/Crypto 全网官网与深度报道检索。",
@@ -721,9 +727,9 @@ export const CONNECTION_META: Record<string, ConnectionMeta> = {
     hrefLabel: "查看钉钉机器人文档",
   },
   "notification/wxpusher": {
-    purpose: "合规的个人普通微信服务号推送（基础永久免费），扫码关注获取 AppToken + UID 即可直达微信。",
-    href: "https://wxpusher.zjiecode.com/admin/",
-    hrefLabel: "打开 WxPusher 控制台",
+    purpose: "合规个人微信服务号推送（官方 /api/send/message，支持 Markdown、多 UID 及 Topic 主题群发），已校验逐条接收状态避免假成功。",
+    href: "https://wxpusher.zjiecode.com/docs/#/",
+    hrefLabel: "查看 WxPusher 官方文档",
   },
   "notification/wecom": {
     purpose: "企业微信内部群机器人 Webhook（消息收在企业微信 App 内，适合已使用企微团队的用户）。",

@@ -760,6 +760,238 @@ async def deploy_futu_opend(
     }
 
 
+class FutuOAuthStartRequest(BaseModel):
+    redirect_uri: str = Field(..., min_length=8, max_length=512)
+    scope: str = Field(default="quote:read trade:read trade:write", max_length=256)
+
+
+class FutuOAuthExchangeRequest(BaseModel):
+    code: str = Field(..., min_length=4, max_length=512)
+    code_verifier: str = Field(..., min_length=16, max_length=256)
+    client_id: str = Field(..., min_length=4, max_length=256)
+    redirect_uri: str = Field(..., min_length=8, max_length=512)
+    mode: str = Field(default="simulate", max_length=16)
+    trd_market: str = Field(default="HK", max_length=8)
+
+
+def _sync_futu_external_mcp(
+    db: Session,
+    *,
+    tenant_id: int | None,
+    access_token: str,
+    tools_list: list[dict] | None = None,
+) -> dict:
+    """Create or update tenant's `futu-official-mcp` ExternalMcpServer with OAuth Bearer token."""
+    from datetime import datetime, timezone
+    from app.models.external_mcp import ExternalMcpServer
+    from app.services.providers.categories.cex.futu import FUTU_MCP_URL
+    from app.services.providers.encryption import encrypt_dict
+
+    q = db.query(ExternalMcpServer).filter(ExternalMcpServer.name == "futu-official-mcp")
+    q = q.filter(ExternalMcpServer.tenant_id.is_(None)) if tenant_id is None else q.filter(ExternalMcpServer.tenant_id == tenant_id)
+    srv = q.first()
+    enc = encrypt_dict({"api_key": access_token}, tenant_id=tenant_id)
+    now = datetime.now(timezone.utc)
+    if srv is None:
+        srv = ExternalMcpServer(
+            tenant_id=tenant_id,
+            name="futu-official-mcp",
+            label="富途官方 MCP（免 OpenD · OAuth 2.1）",
+            base_url=FUTU_MCP_URL,
+            auth_header="Authorization",
+            auth_prefix="Bearer",
+            credentials_ct=enc,
+            enabled=True,
+            auto_attach_tracks=["fundamental"],
+            discovered_tools=tools_list or [],
+            last_status="ok" if tools_list else "configured",
+            last_error="",
+            last_checked_at=now,
+        )
+        db.add(srv)
+    else:
+        srv.base_url = FUTU_MCP_URL
+        srv.credentials_ct = enc
+        srv.enabled = True
+        if tools_list is not None:
+            srv.discovered_tools = tools_list
+            srv.last_status = "ok"
+            srv.last_error = ""
+            srv.last_checked_at = now
+    db.flush()
+    return {"mcp_server_id": srv.id, "tools_count": len(srv.discovered_tools or [])}
+
+
+@router.post("/futu/oauth/start")
+async def futu_oauth_start(body: FutuOAuthStartRequest):
+    """Start Futu OAuth 2.1 PKCE login (RFC 7591 dynamic client registration, zero OpenD)."""
+    import secrets
+    from app.services.providers.categories.cex.futu import (
+        futu_oauth_build_authorize_url,
+        futu_oauth_register_client,
+        generate_pkce_pair,
+    )
+
+    try:
+        client_id = await futu_oauth_register_client(body.redirect_uri, scope=body.scope)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "futu_oauth_register_failed", "message": str(exc)[:220]},
+        )
+    verifier, challenge = generate_pkce_pair()
+    state = secrets.token_urlsafe(24)
+    authorize_url = futu_oauth_build_authorize_url(
+        client_id=client_id,
+        redirect_uri=body.redirect_uri,
+        code_challenge=challenge,
+        state=state,
+        scope=body.scope,
+    )
+    return {
+        "authorize_url": authorize_url,
+        "client_id": client_id,
+        "state": state,
+        "code_verifier": verifier,
+        "redirect_uri": body.redirect_uri,
+        "scope": body.scope,
+    }
+
+
+@router.post("/futu/oauth/exchange")
+async def futu_oauth_exchange(
+    body: FutuOAuthExchangeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Exchange Futu OAuth 2.1 PKCE code, save encrypted tokens, and auto-mount Futu Official MCP."""
+    import time
+    from app.services.providers.categories.cex.futu import (
+        FUTU_MCP_URL,
+        futu_oauth_exchange_code,
+    )
+    from app.services.research.external_mcp_client import ExternalMcpClient
+
+    try:
+        tok_data = await futu_oauth_exchange_code(
+            client_id=body.client_id,
+            code=body.code,
+            redirect_uri=body.redirect_uri,
+            code_verifier=body.code_verifier,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "futu_oauth_exchange_failed", "message": str(exc)[:220]},
+        )
+
+    access_token = str(tok_data.get("access_token") or "").strip()
+    refresh_token = str(tok_data.get("refresh_token") or "").strip()
+    expires_in = int(tok_data.get("expires_in") or 3600)
+    expires_at = int(time.time()) + expires_in
+
+    # Auto-discover Futu official MCP tools (130+ market/trade tools, zero OpenD)
+    discovered_tools: list[dict] = []
+    try:
+        discovered_tools = await ExternalMcpClient().discover_tools(
+            FUTU_MCP_URL,
+            api_key=access_token,
+            timeout_s=12.0,
+        )
+    except Exception:
+        discovered_tools = []
+
+    svc = ProviderConfigService()
+    tenant_id = _tenant_int(tenant_raw)
+    cfg = {
+        "auth_mode": "oauth_mcp",
+        "mode": body.mode if body.mode in ("simulate", "real") else "simulate",
+        "trd_market": body.trd_market if body.trd_market in ("HK", "US", "CN") else "HK",
+        "mcp_url": FUTU_MCP_URL,
+        "token_expires_at": expires_at,
+    }
+    creds = {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "client_id": body.client_id,
+    }
+    row = svc.upsert(
+        db,
+        {
+            "category": "cex",
+            "provider_name": "futu",
+            "enabled": True,
+            "config": cfg,
+            "credentials": creds,
+        },
+        tenant_id=tenant_id,
+    )
+    row.status = "active"
+    mcp_sync = _sync_futu_external_mcp(
+        db,
+        tenant_id=tenant_id,
+        access_token=access_token,
+        tools_list=discovered_tools,
+    )
+    db.commit()
+    db.refresh(row)
+    _record_audit(db, row.id, "futu_oauth_login", after_hash=_hash_creds(row.credentials_ct), ip=_get_client_ip(request))
+    db.commit()
+    return {
+        "provider": svc.to_view(row).model_dump(),
+        "mcp": mcp_sync,
+        "expires_in": expires_in,
+    }
+
+
+@router.post("/futu/oauth/refresh")
+async def futu_oauth_refresh(
+    request: Request,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Refresh stored Futu OAuth 2.1 access token and update both cex/futu and futu-official-mcp."""
+    import time
+    from app.services.providers.categories.cex.futu import futu_oauth_refresh_token
+
+    svc = ProviderConfigService()
+    tenant_id = _tenant_int(tenant_raw)
+    row = svc.get_by_identity(db, "cex", "futu", None, tenant_id=tenant_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail={"code": "futu_not_configured"})
+    creds = svc.decrypt_credentials(row) or {}
+    rtok = str(creds.get("refresh_token") or "").strip()
+    cid = str(creds.get("client_id") or "").strip()
+    if not rtok or not cid:
+        raise HTTPException(status_code=400, detail={"code": "missing_refresh_token", "message": "请重新点击富途 OAuth 一键登录"})
+
+    try:
+        tok_data = await futu_oauth_refresh_token(client_id=cid, refresh_token=rtok)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail={"code": "futu_refresh_failed", "message": str(exc)[:200]})
+
+    new_access = str(tok_data.get("access_token") or "").strip()
+    new_refresh = str(tok_data.get("refresh_token") or rtok).strip()
+    expires_in = int(tok_data.get("expires_in") or 3600)
+    new_cfg = {**(row.config or {}), "auth_mode": "oauth_mcp", "token_expires_at": int(time.time()) + expires_in}
+    svc.update(
+        db,
+        row.id,
+        {
+            "config": new_cfg,
+            "credentials": {"access_token": new_access, "refresh_token": new_refresh, "client_id": cid},
+        },
+        tenant_id=tenant_id,
+    )
+    mcp_sync = _sync_futu_external_mcp(db, tenant_id=tenant_id, access_token=new_access)
+    db.commit()
+    db.refresh(row)
+    _record_audit(db, row.id, "futu_oauth_refresh", after_hash=_hash_creds(row.credentials_ct), ip=_get_client_ip(request))
+    db.commit()
+    return {"provider": svc.to_view(row).model_dump(), "mcp": mcp_sync, "expires_in": expires_in}
+
+
 class RoutingUpdateRequest(BaseModel):
     priority: int | None = Field(default=None, ge=0, le=10_000)
     is_active: bool | None = None
@@ -850,13 +1082,20 @@ def create_provider(
     if not registry.has(category, payload.provider_name):
         raise HTTPException(status_code=400, detail={"code": "unknown_provider"})
     if payload.provider_name == "futu" and settings.auth_required and (user is None or not user.is_superuser):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "futu_admin_only",
-                "message": "富途 OpenD 目前仅对平台管理员开放，普通用户请使用 Alpaca（美股纯 REST API，免部署守护进程）",
-            },
+        cfg_dict = payload.config if isinstance(payload.config, dict) else {}
+        creds_dict = payload.credentials if isinstance(payload.credentials, dict) else {}
+        is_cloud_oauth = (
+            str(cfg_dict.get("auth_mode") or "").lower() == "oauth_mcp"
+            or bool(creds_dict.get("access_token") or creds_dict.get("api_token"))
         )
+        if not is_cloud_oauth:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "futu_admin_only",
+                    "message": "宿主机 OpenD 网关仅对管理员开放，普通用户请使用「富途 OAuth 2.1 一键登录（免 OpenD）」或 Alpaca",
+                },
+            )
 
     svc = ProviderConfigService()
     try:

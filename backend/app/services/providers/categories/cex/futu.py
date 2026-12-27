@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import secrets
 import time
 from typing import Any, Literal
+from urllib.parse import urlencode
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -16,14 +20,133 @@ from app.services.providers.base import (
 )
 from app.services.system_trust import client_ssl_context
 
+FUTU_OAUTH_AUTHORIZE_URL = "https://webapi.futunn.com/oauth2/authorize/confirm"
+FUTU_OAUTH_TOKEN_URL = "https://webapi.futunn.com/oauth2/token"
+FUTU_OAUTH_REGISTER_URL = "https://webapi.futunn.com/oauth2/register"
+FUTU_MCP_URL = "https://mcp.futunn.com/mcp"
+FUTU_DEFAULT_SCOPES = "quote:read trade:read trade:write"
+
+# Cache dynamically registered public PKCE client_id per redirect_uri
+_FUTU_CLIENT_CACHE: dict[str, str] = {}
+
+
+def generate_pkce_pair() -> tuple[str, str]:
+    """Generate RFC 7636 PKCE (code_verifier, S256 code_challenge)."""
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+async def futu_oauth_register_client(
+    redirect_uri: str,
+    *,
+    scope: str = FUTU_DEFAULT_SCOPES,
+    client_name: str = "AlphaLoop Quant Terminal",
+) -> str:
+    """RFC 7591 Dynamic Client Registration on Futu OAuth 2.1 server (no static client_secret needed)."""
+    cached = _FUTU_CLIENT_CACHE.get(redirect_uri)
+    if cached:
+        return cached
+    payload = {
+        "client_name": client_name,
+        "redirect_uris": [redirect_uri],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+        "scope": scope,
+    }
+    timeout = aiohttp.ClientTimeout(total=12.0)
+    connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+        async with session.post(FUTU_OAUTH_REGISTER_URL, json=payload) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status >= 400 or not isinstance(data, dict) or not data.get("client_id"):
+                raise RuntimeError(f"Futu OAuth client registration failed ({resp.status}): {str(data)[:180]}")
+            cid = str(data["client_id"]).strip()
+            _FUTU_CLIENT_CACHE[redirect_uri] = cid
+            return cid
+
+
+def futu_oauth_build_authorize_url(
+    *,
+    client_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    state: str,
+    scope: str = FUTU_DEFAULT_SCOPES,
+) -> str:
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": scope,
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+    }
+    return f"{FUTU_OAUTH_AUTHORIZE_URL}?{urlencode(params)}"
+
+
+async def futu_oauth_exchange_code(
+    *,
+    client_id: str,
+    code: str,
+    redirect_uri: str,
+    code_verifier: str,
+) -> dict[str, Any]:
+    """Exchange OAuth 2.1 authorization_code + PKCE verifier for Bearer access_token & refresh_token."""
+    form = {
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "code_verifier": code_verifier,
+    }
+    timeout = aiohttp.ClientTimeout(total=12.0)
+    connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+        async with session.post(
+            FUTU_OAUTH_TOKEN_URL,
+            data=form,
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        ) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status >= 400 or not isinstance(data, dict) or not data.get("access_token"):
+                raise RuntimeError(f"Futu OAuth token exchange failed ({resp.status}): {str(data)[:200]}")
+            return data
+
+
+async def futu_oauth_refresh_token(*, client_id: str, refresh_token: str) -> dict[str, Any]:
+    """Refresh Futu OAuth 2.1 Bearer access_token."""
+    form = {
+        "grant_type": "refresh_token",
+        "client_id": client_id,
+        "refresh_token": refresh_token,
+    }
+    timeout = aiohttp.ClientTimeout(total=12.0)
+    connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+        async with session.post(
+            FUTU_OAUTH_TOKEN_URL,
+            data=form,
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        ) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status >= 400 or not isinstance(data, dict) or not data.get("access_token"):
+                raise RuntimeError(f"Futu OAuth refresh failed ({resp.status}): {str(data)[:200]}")
+            return data
+
 
 class FutuConfig(BaseModel):
+    auth_mode: Literal["oauth_mcp", "opend", "rest"] = Field(default="oauth_mcp")
     mode: Literal["simulate", "real"] = Field(default="simulate")
+    mcp_url: str = Field(default=FUTU_MCP_URL)
     opend_host: str = Field(default="127.0.0.1")
     opend_port: int = Field(default=11111, ge=1, le=65535)
     trd_market: Literal["HK", "US", "CN"] = Field(default="HK")
     rest_base_url: str = Field(default="")
-    timeout_s: float = Field(default=6.0)
+    timeout_s: float = Field(default=8.0)
 
 
 def normalize_futu_code(symbol: str) -> str:
@@ -75,12 +198,45 @@ class FutuProvider:
 
     async def test_connection(self, credentials: dict, config: dict) -> HealthCheckResult:
         cfg = self.config_schema.model_validate(config or {})
+        creds = credentials or {}
+        oauth_tok = str(creds.get("access_token") or creds.get("api_token") or "").strip()
+
+        # 1. Official Futu Cloud OAuth 2.1 + MCP (zero OpenD required!)
+        if oauth_tok and (cfg.auth_mode == "oauth_mcp" or not cfg.rest_base_url):
+            from app.services.research.external_mcp_client import ExternalMcpClient
+
+            mcp_endpoint = (cfg.mcp_url or FUTU_MCP_URL).strip()
+            start = time.monotonic()
+            try:
+                tools = await ExternalMcpClient().discover_tools(
+                    mcp_endpoint,
+                    api_key=oauth_tok,
+                    timeout_s=cfg.timeout_s,
+                )
+                latency = int((time.monotonic() - start) * 1000)
+                return HealthCheckResult(
+                    success=True,
+                    status=ProviderStatus.ACTIVE,
+                    latency_ms=latency,
+                    rate_limit=None,
+                )
+            except Exception as exc:
+                latency = int((time.monotonic() - start) * 1000)
+                msg = str(exc)[:200]
+                is_auth = "401" in msg or "403" in msg or "unauthorized" in msg.lower()
+                return HealthCheckResult(
+                    success=False,
+                    status=ProviderStatus.INACTIVE if is_auth else ProviderStatus.ERROR,
+                    latency_ms=latency,
+                    error=f"富途 OAuth/MCP 校验失败（若 Token 过期请点击「刷新授权」或重新一键登录）：{msg}",
+                )
+
+        # 2. Custom HTTP REST bridge
         rest = (cfg.rest_base_url or "").strip().rstrip("/")
         if rest:
             headers = {}
-            tok = str((credentials or {}).get("api_token") or "").strip()
-            if tok:
-                headers["Authorization"] = f"Bearer {tok}"
+            if oauth_tok:
+                headers["Authorization"] = f"Bearer {oauth_tok}"
             timeout = aiohttp.ClientTimeout(total=cfg.timeout_s)
             connector = aiohttp.TCPConnector(ssl=client_ssl_context())
             start = time.monotonic()
@@ -107,6 +263,7 @@ class FutuProvider:
                     success=False, status=ProviderStatus.ERROR, latency_ms=None, error=str(exc)[:200]
                 )
 
+        # 3. Legacy local/admin FutuOpenD TCP probe
         try:
             latency = await self._probe_tcp(cfg.opend_host, cfg.opend_port, min(cfg.timeout_s, 4.0))
             return HealthCheckResult(
@@ -158,6 +315,18 @@ class FutuProvider:
 
     async def get_account(self, credentials: dict, config: dict) -> dict[str, Any]:
         cfg = self.config_schema.model_validate(config or {})
+        oauth_tok = str((credentials or {}).get("access_token") or (credentials or {}).get("api_token") or "").strip()
+        if oauth_tok and cfg.auth_mode == "oauth_mcp":
+            return {
+                "provider": self.provider_name,
+                "mode": cfg.mode,
+                "account_id": f"Futu-OAuth-{cfg.trd_market}",
+                "currency": "HKD" if cfg.trd_market == "HK" else "USD",
+                "equity": 0.0,
+                "cash": 0.0,
+                "buying_power": 0.0,
+                "status": "OAUTH_MCP_READY",
+            }
         ft = self._sdk_module()
         if ft is not None and not cfg.rest_base_url:
             def _sync_acc() -> dict[str, Any]:

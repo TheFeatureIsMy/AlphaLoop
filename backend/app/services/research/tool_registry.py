@@ -2338,8 +2338,14 @@ class ResearchToolRegistry:
             "excerpt": excerpt,
         }, summary
 
-    async def _search_configured_web_provider(self, query: str) -> list[dict[str, str]]:
-        """Use tenant-configured Tavily / Bocha / Brave search provider if enabled in ProviderConfig."""
+    async def _search_configured_web_provider(
+        self,
+        query: str,
+        *,
+        recency: str = "90d",
+    ) -> list[dict[str, str]]:
+        """Use ALL tenant-configured commercial search engines (Bocha 中文 + Tavily 全球 + Brave) with language routing."""
+        import asyncio
         import aiohttp
         from app.services.providers.base import ProviderCategory
         from app.services.providers.config_service import ProviderConfigService
@@ -2351,34 +2357,62 @@ class ResearchToolRegistry:
         except Exception:
             return []
 
-        search_rows = [
-            r for r in rows
+        by_name = {
+            r.provider_name: r
+            for r in rows
             if r.enabled and r.provider_name in ("tavily_search", "bocha_search", "brave_search")
-        ]
-        if not search_rows:
+        }
+        if not by_name:
             return []
 
-        row = search_rows[0]
-        creds = cfg_svc.decrypt_credentials(row) or {}
-        api_key = str(creds.get("api_key") or "").strip()
-        if not api_key:
-            return []
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in query)
+        rec = (recency or "90d").strip().lower()
+        bocha_freshness = (
+            "oneDay" if rec in ("1d", "3d", "oneday")
+            else "oneWeek" if rec in ("7d", "14d", "oneweek")
+            else "oneMonth" if rec in ("30d", "onemonth")
+            else "oneYear"
+        )
+
+        # Smart dual-engine selection: CJK queries prefer Bocha (plus Tavily if present); EN queries prefer Tavily + Brave
+        selected_names: list[str] = []
+        if has_cjk:
+            for cand in ("bocha_search", "tavily_search", "brave_search"):
+                if cand in by_name:
+                    selected_names.append(cand)
+        else:
+            for cand in ("tavily_search", "brave_search", "bocha_search"):
+                if cand in by_name:
+                    selected_names.append(cand)
+        selected_names = selected_names[:2]
 
         timeout = aiohttp.ClientTimeout(total=8)
         connector = aiohttp.TCPConnector(ssl=client_ssl_context())
-        try:
-            async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-                if row.provider_name == "tavily_search":
+
+        async def _call_one(session: aiohttp.ClientSession, pname: str) -> list[dict[str, str]]:
+            row = by_name[pname]
+            creds = cfg_svc.decrypt_credentials(row) or {}
+            api_key = str(creds.get("api_key") or "").strip()
+            if not api_key:
+                return []
+            try:
+                if pname == "tavily_search":
                     async with session.post(
                         "https://api.tavily.com/search",
-                        json={"api_key": api_key, "query": query, "search_depth": "basic", "max_results": 5},
+                        json={
+                            "api_key": api_key,
+                            "query": query,
+                            "topic": "finance",
+                            "search_depth": "basic",
+                            "max_results": 5,
+                        },
                     ) as r:
                         if r.status == 200:
                             d = await r.json(content_type=None)
                             return [
                                 {
                                     "title": str(x.get("title") or "")[:140],
-                                    "snippet": str(x.get("content") or "")[:240],
+                                    "snippet": str(x.get("content") or "")[:450],
                                     "url": str(x.get("url") or ""),
                                     "source": "Tavily",
                                     "published": str(x.get("published_date") or "")[:16],
@@ -2386,27 +2420,34 @@ class ResearchToolRegistry:
                                 for x in (d.get("results") or [])[:5]
                                 if x.get("title")
                             ]
-                elif row.provider_name == "bocha_search":
+                elif pname == "bocha_search":
                     async with session.post(
                         "https://api.bochaai.com/v1/web-search",
                         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                        json={"query": query, "summary": True, "count": 5},
+                        json={
+                            "query": query,
+                            "freshness": bocha_freshness,
+                            "summary": True,
+                            "count": 5,
+                        },
                     ) as r:
                         if r.status == 200:
                             d = await r.json(content_type=None)
+                            if int(d.get("code") or 200) != 200:
+                                return []
                             pages = (((d.get("data") or {}).get("webPages")) or {}).get("value") or []
                             return [
                                 {
                                     "title": str(x.get("name") or "")[:140],
-                                    "snippet": str(x.get("summary") or x.get("snippet") or "")[:240],
+                                    "snippet": str(x.get("summary") or x.get("snippet") or "")[:450],
                                     "url": str(x.get("url") or ""),
-                                    "source": str(x.get("siteName") or "Bocha"),
-                                    "published": str(x.get("datePublished") or "")[:16],
+                                    "source": f"Bocha/{x.get('siteName')}" if x.get("siteName") else "Bocha",
+                                    "published": str(x.get("datePublished") or x.get("dateLastCrawled") or "")[:16],
                                 }
                                 for x in pages[:5]
                                 if x.get("name")
                             ]
-                elif row.provider_name == "brave_search":
+                elif pname == "brave_search":
                     async with session.get(
                         "https://api.search.brave.com/res/v1/web/search",
                         headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
@@ -2418,7 +2459,7 @@ class ResearchToolRegistry:
                             return [
                                 {
                                     "title": str(x.get("title") or "")[:140],
-                                    "snippet": str(x.get("description") or "")[:240],
+                                    "snippet": str(x.get("description") or "")[:360],
                                     "url": str(x.get("url") or ""),
                                     "source": "Brave",
                                     "published": str(x.get("age") or "")[:16],
@@ -2426,9 +2467,25 @@ class ResearchToolRegistry:
                                 for x in results[:5]
                                 if x.get("title")
                             ]
-        except Exception as exc:
-            logger.debug("Configured web search provider %s failed: %s", row.provider_name, exc)
-        return []
+            except Exception as exc:
+                logger.debug("Configured web search provider %s failed: %s", pname, exc)
+            return []
+
+        merged: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            batches = await asyncio.gather(*(_call_one(session, n) for n in selected_names), return_exceptions=True)
+            for batch in batches:
+                if not isinstance(batch, list):
+                    continue
+                for item in batch:
+                    u = (item.get("url") or "").strip()
+                    if u and u in seen_urls:
+                        continue
+                    if u:
+                        seen_urls.add(u)
+                    merged.append(item)
+        return merged[:8]
 
     async def _tool_web_investigate_search(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         """Run dynamic multi-angle open-web investigative searches (orders/factories/channels OR move root-cause)."""
@@ -2576,7 +2633,7 @@ class ResearchToolRegistry:
         used_engine = "东方财富全网财经库 + Google News 时效检索"
 
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-            provider_tasks = [self._search_configured_web_provider(q) for q in queries]
+            provider_tasks = [self._search_configured_web_provider(q, recency=recency) for q in queries]
             builtin_tasks = []
             for q in queries:
                 if market in ("a_share", "hk_stock", "all") or any("\u4e00" <= ch <= "\u9fff" for ch in q):
