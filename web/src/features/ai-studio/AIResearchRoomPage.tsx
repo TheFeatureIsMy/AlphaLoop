@@ -5,16 +5,13 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
   BookMarked,
-  BookOpen,
   Check,
   ChevronDown,
   Compass,
   Flame,
-  FlaskConical,
   Loader2,
   MessageSquarePlus,
   Search,
-  Settings2,
   SlidersHorizontal,
   Square,
   Star,
@@ -603,57 +600,12 @@ export default function AIResearchRoomPage() {
               )}
             </div>
           </div>
-
-          {/* Pinned Bottom Tools & Model Status (Always visible inside viewport-locked sidebar) */}
-          <div className="mt-3 shrink-0 space-y-1 border-t border-border pt-3 text-[12px]">
-            <button
-              type="button"
-              onClick={() => setWorkspaceTab(workspaceTab === "factors" ? "debate" : "factors")}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition",
-                workspaceTab === "factors" ? "bg-surface font-medium text-accent-text" : "text-text-2 hover:bg-surface/50 hover:text-text"
-              )}
-            >
-              <FlaskConical className="size-3.5" />
-              <span>因子实验室</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceTab(workspaceTab === "rag" ? "debate" : "rag")}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 transition",
-                workspaceTab === "rag" ? "bg-surface font-medium text-accent-text" : "text-text-2 hover:bg-surface/50 hover:text-text"
-              )}
-            >
-              <BookOpen className="size-3.5" />
-              <span>RAG 知识库</span>
-            </button>
-            <Link
-              to="/settings?tab=connections&group=model"
-              title={llmLastError || undefined}
-              className={cn(
-                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition hover:bg-surface/50",
-                isLlmHealthy ? "text-text-3 hover:text-text" : activeLlmProvider ? "text-bear" : "text-warn"
-              )}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <span
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    isLlmHealthy ? "bg-bull" : activeLlmProvider ? "bg-bear" : "bg-warn"
-                  )}
-                />
-                <span className="truncate font-mono text-[11px]">{activeModelDisplay}</span>
-              </span>
-              <Settings2 className="size-3 shrink-0" />
-            </Link>
-          </div>
         </aside>
       )}
 
       {/* Main Content Stage — scrolls independently from the pinned left sidebar */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Compact Mobile / Sub-View Switch Bar */}
+        {/* Compact Mobile New-Research Bar */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5 lg:hidden">
           <button
             type="button"
@@ -665,21 +617,6 @@ export default function AIResearchRoomPage() {
           >
             <MessageSquarePlus className="size-3.5" /> 新建研究
           </button>
-          <div className="flex items-center gap-1 text-[12px]">
-            {(["debate", "factors", "rag"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setWorkspaceTab(t)}
-                className={cn(
-                  "rounded-md px-2.5 py-1",
-                  workspaceTab === t ? "bg-surface font-medium text-text" : "text-text-3"
-                )}
-              >
-                {t === "debate" ? "投研" : t === "factors" ? "因子" : "知识库"}
-              </button>
-            ))}
-          </div>
         </div>
 
         {workspaceTab === "factors" && (

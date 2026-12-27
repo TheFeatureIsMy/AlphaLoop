@@ -1959,10 +1959,70 @@ export function useSyncRagReflections() {
   });
 }
 
+export interface RagDocumentDetail {
+  id: number;
+  filename: string;
+  content_type?: string | null;
+  chunk_count: number;
+  created_at?: string | null;
+  full_text: string;
+  symbols: string[];
+  top_keywords: string[];
+  related_documents: Array<{
+    id: number;
+    filename: string;
+    shared_symbols: string[];
+    shared_keywords: string[];
+    score: number;
+  }>;
+  chunks: Array<{
+    id: number;
+    chunk_index: number;
+    content: string;
+    keywords: string[];
+  }>;
+}
+
+export interface RagGraphResponse {
+  nodes: Array<{
+    id: string;
+    type: "document" | "symbol" | "concept";
+    doc_id?: number;
+    label: string;
+    meta?: string;
+    symbols?: string[];
+    keywords?: string[];
+  }>;
+  edges: Array<{
+    id: string;
+    source: string;
+    target: string;
+    relation: string;
+  }>;
+  stats: { documents: number; symbols: number; concepts: number };
+}
+
 export function useRagKnowledge() {
   return useQuery({
     queryKey: ["rag", "knowledge"],
     queryFn: async () => unwrapList<RagDocument>(await api.get("/api/rag/knowledge")),
+  });
+}
+
+export function useRagDocumentDetail(docId: number | string | null) {
+  return useQuery({
+    queryKey: ["rag", "doc", docId],
+    enabled: docId !== null && docId !== "",
+    queryFn: () => api.get<RagDocumentDetail>(`/api/rag/knowledge/${docId}`),
+    staleTime: 60_000,
+  });
+}
+
+export function useRagGraph() {
+  return useQuery({
+    queryKey: ["rag", "graph"],
+    queryFn: () => api.get<RagGraphResponse>("/api/rag/graph"),
+    staleTime: 30_000,
   });
 }
 
@@ -2388,6 +2448,21 @@ export function useRefreshPaperPositions() {
   return useMutation({
     mutationFn: () =>
       api.post<{ open: number; updated: number; closed: number }>("/api/v2/signals/paper-positions/refresh"),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["paper-signals"] });
+      qc.invalidateQueries({ queryKey: ["signals"] });
+    },
+  });
+}
+
+export function useAutoDiscoverSignals() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body?: { market?: string; open_paper?: boolean; max_signals?: number }) =>
+      api.post<{ created_count: number; paper_opened: number; signals: Array<{ symbol: string; direction: string }> }>(
+        "/api/v2/signals/auto-discover",
+        body ?? { market: "all", open_paper: true, max_signals: 5 }
+      ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["paper-signals"] });
       qc.invalidateQueries({ queryKey: ["signals"] });

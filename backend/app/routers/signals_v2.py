@@ -79,6 +79,159 @@ def get_signal_source_stats(
     return PaperSignalService(db).source_stats(tenant_id=_tenant_int(tenant_raw))
 
 
+class AutoDiscoverRequest(BaseModel):
+    market: str = "all"
+    open_paper: bool = True
+    max_signals: int = 5
+
+
+@router.post("/auto-discover")
+async def auto_discover_signals(
+    body: AutoDiscoverRequest | None = None,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """One-click signal discovery: sync recent actionable AI research reports + scan live momentum breakouts."""
+    import asyncio
+    from app.models.research_v2 import ResearchReport as ResearchReportModel
+    from app.services.research.report_builder import fetch_public_klines
+
+    req = body or AutoDiscoverRequest()
+    tid = _tenant_int(tenant_raw)
+    svc = SignalService(db)
+    existing = svc.list_signals(days=2, limit=100)
+    existing_keys = {(s.symbol.upper(), (s.source_type or "").lower()) for s in existing}
+
+    created: list[dict] = []
+    paper_opened = 0
+
+    def _try_create(payload: dict, entry_px: float | None = None) -> None:
+        nonlocal paper_opened
+        sym = str(payload["symbol"]).upper()
+        src = str(payload["source_type"]).lower()
+        if (sym, src) in existing_keys:
+            return
+        sig = svc.create_signal(payload)
+        existing_keys.add((sym, src))
+        opened = False
+        if req.open_paper and payload.get("direction") in ("long", "short"):
+            try:
+                svc.observe_paper(sig.id, tenant_id=tid, entry_price=entry_px, size_usdt=1000.0)
+                paper_opened += 1
+                opened = True
+            except Exception:
+                pass
+        created.append({
+            "id": str(sig.id),
+            "symbol": sym,
+            "direction": payload["direction"],
+            "source_type": src,
+            "confidence": payload["confidence"],
+            "paper_opened": opened,
+        })
+
+    # 1. Sync actionable recent AI research reports into Signal Center
+    rep_q = db.query(ResearchReportModel).order_by(ResearchReportModel.created_at.desc()).limit(10)
+    for rep in rep_q.all():
+        if len(created) >= req.max_signals:
+            break
+        sym = (rep.symbol or "").upper()
+        if not sym or sym.startswith(("SECTOR:", "BOARD:", "INDUSTRY:", "MACRO")):
+            continue
+        rating = (rep.rating or "").lower()
+        direction = "long" if rating in ("buy", "overweight") else "short" if rating in ("sell", "underweight") else None
+        if not direction:
+            continue
+        _try_create(
+            {
+                "source_type": "ai_research",
+                "source_id": str(rep.run_id),
+                "symbol": sym,
+                "direction": direction,
+                "confidence": max(0.55, min(0.95, float(rep.confidence or 0.68))),
+                "score": round(float(rep.confidence or 0.68) * 100.0, 1),
+                "risk_level": (rep.risk_level or "medium").lower(),
+                "thesis": (rep.summary or f"AI 多智体投研给出 {rep.rating}")[:360],
+                "time_horizon": rep.timeframe or "1d",
+                "metadata": {"run_id": rep.run_id, "rating": rep.rating},
+            }
+        )
+
+    # 2. Live multi-market technical momentum/breakout scan (Crypto + A-share blue chips)
+    mkt = (req.market or "all").strip().lower()
+    scan_pool: list[str] = []
+    if mkt in ("all", "crypto"):
+        scan_pool.extend(["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "SUI/USDT"])
+    if mkt in ("all", "a_share"):
+        scan_pool.extend(["300750.SZ", "600519.SH", "002594.SZ", "601318.SH"])
+
+    async def _probe(sym: str):
+        try:
+            rows = await fetch_public_klines(sym, "1d")
+            if not rows or len(rows) < 25:
+                return None
+            closes = [float(r["close"] if isinstance(r, dict) else r[4]) for r in rows]
+            vols = [float(r["volume"] if isinstance(r, dict) else r[5]) for r in rows]
+            last = closes[-1]
+            ema7 = sum(closes[-7:]) / 7.0
+            ema20 = sum(closes[-20:]) / 20.0
+            ret5 = (last / closes[-6] - 1.0) * 100.0
+            avg_v = sum(vols[-20:]) / 20.0
+            vratio = (vols[-1] / avg_v) if avg_v > 0 else 1.0
+            score = abs(ret5) * 4.0 + min(vratio, 4.0) * 12.0 + (15.0 if (ema7 > ema20) == (ret5 > 0) else 0.0)
+            direction = "long" if ema7 >= ema20 and ret5 >= -1.0 else "short" if ema7 < ema20 and ret5 <= 1.0 else None
+            if not direction:
+                return None
+            # A-share T+1 long-only constraint
+            if sym.endswith((".SH", ".SZ", ".BJ")) and direction == "short":
+                return None
+            return {
+                "symbol": sym,
+                "direction": direction,
+                "price": last,
+                "ret5": round(ret5, 2),
+                "vratio": round(vratio, 2),
+                "score": round(min(94.0, max(58.0, score + 38.0)), 1),
+            }
+        except Exception:
+            return None
+
+    scanned = [x for x in await asyncio.gather(*(_probe(s) for s in scan_pool)) if x]
+    scanned.sort(key=lambda x: x["score"], reverse=True)
+    for item in scanned:
+        if len(created) >= req.max_signals:
+            break
+        px = item["price"]
+        sl = round(px * (0.94 if item["direction"] == "long" else 1.06), 4 if px < 10 else 2)
+        tp = round(px * (1.10 if item["direction"] == "long" else 0.90), 4 if px < 10 else 2)
+        _try_create(
+            {
+                "source_type": "market_scanner",
+                "symbol": item["symbol"],
+                "direction": item["direction"],
+                "confidence": round(min(0.88, item["score"] / 100.0), 2),
+                "score": item["score"],
+                "risk_level": "medium",
+                "thesis": (
+                    f"实时动量扫描命中：{item['symbol']} 现价 {px}，近5日 {item['ret5']:+.2f}%，"
+                    f"量比 {item['vratio']:.2f}x，EMA7/20 结构{'多头排列' if item['direction'] == 'long' else '空头承压'}。"
+                ),
+                "time_horizon": "1d",
+                "entry_price": px,
+                "stop_loss": sl,
+                "take_profit": tp,
+            },
+            entry_px=px,
+        )
+
+    db.commit()
+    return {
+        "created_count": len(created),
+        "paper_opened": paper_opened,
+        "signals": created,
+    }
+
+
 @router.post("", status_code=201, response_model=SignalSummary)
 async def create_signal(
     body: SignalCreate,

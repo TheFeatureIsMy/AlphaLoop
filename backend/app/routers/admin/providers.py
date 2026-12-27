@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.security.deps import get_current_tenant_id
+from app.models.user import User
+from app.security.deps import get_current_tenant_id, get_optional_user, require_platform_admin
 from app.models.provider_config import ProviderAuditLog, ProviderConfig
 from app.schemas.provider_config import (
     HealthCheckResultSchema, ProviderConfigPayload, ProviderConfigView,
@@ -623,8 +624,44 @@ class FutuOpenDDeployRequest(BaseModel):
     dry_run: bool = False
 
 
+_CACHED_EGRESS_IP: str | None = None
+
+
+@router.get("/egress-info")
+async def get_egress_info(
+    user: User | None = Depends(get_optional_user),
+):
+    """Return server outbound egress IP for CEX API IP-whitelist setup + platform admin flag."""
+    import os
+
+    global _CACHED_EGRESS_IP
+    ip = (os.getenv("PUBLIC_EGRESS_IP") or "").strip() or _CACHED_EGRESS_IP
+    if not ip:
+        try:
+            timeout = aiohttp.ClientTimeout(total=3.0)
+            connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+            async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                async with session.get("https://api.ipify.org?format=json") as r:
+                    if r.status == 200:
+                        d = await r.json(content_type=None)
+                        cand = str((d or {}).get("ip") or "").strip()
+                        if cand:
+                            _CACHED_EGRESS_IP = cand
+                            ip = cand
+        except Exception:
+            ip = ""
+    return {
+        "egress_ip": ip or None,
+        "is_platform_admin": bool(user is None or user.is_superuser) if not settings.auth_required else bool(user and user.is_superuser),
+        "recommended_equity_broker": "alpaca",
+    }
+
+
 @router.post("/futu/deploy-opend")
-async def deploy_futu_opend(body: FutuOpenDDeployRequest):
+async def deploy_futu_opend(
+    body: FutuOpenDDeployRequest,
+    _admin: User | None = Depends(require_platform_admin),
+):
     """Check or start the local FutuOpenD Docker gateway cleanly."""
     import asyncio
     import os
@@ -804,6 +841,7 @@ def create_provider(
     request: Request,
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
+    user: User | None = Depends(get_optional_user),
 ):
     try:
         category = ProviderCategory(payload.category)
@@ -811,6 +849,14 @@ def create_provider(
         raise HTTPException(status_code=400, detail={"code": "invalid_payload"})
     if not registry.has(category, payload.provider_name):
         raise HTTPException(status_code=400, detail={"code": "unknown_provider"})
+    if payload.provider_name == "futu" and settings.auth_required and (user is None or not user.is_superuser):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "futu_admin_only",
+                "message": "富途 OpenD 目前仅对平台管理员开放，普通用户请使用 Alpaca（美股纯 REST API，免部署守护进程）",
+            },
+        )
 
     svc = ProviderConfigService()
     try:

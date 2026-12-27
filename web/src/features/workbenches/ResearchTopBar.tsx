@@ -1,11 +1,11 @@
 import { Link } from "react-router-dom";
-import { Bot, Brain, Flame, Menu, Radio, RefreshCw, Settings2 } from "lucide-react";
+import { BookOpen, Bot, Brain, Flame, FlaskConical, Menu, Radio, RefreshCw, Settings2, Sparkles } from "lucide-react";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { MARKET_LIST, useMarketScope } from "@/lib/market";
 import { cn } from "@/lib/utils";
 
-export type ResearchTabId = "signals" | "ai" | "agents" | "sentiment";
+export type ResearchTabId = "signals" | "ai" | "factors" | "rag" | "agents" | "sentiment";
 
 export interface ResearchTopBarProps {
   activeTab: ResearchTabId;
@@ -14,6 +14,8 @@ export interface ResearchTopBarProps {
   openPositions: number;
   refreshingPaper: boolean;
   onRefreshPaper: () => void;
+  discoveringSignals?: boolean;
+  onAutoDiscoverSignals?: () => void;
   activeLlmLabel?: string | null;
   activeLlmHealthy?: boolean;
   activeLlmError?: string | null;
@@ -29,12 +31,11 @@ export function ResearchTopBar({
   openPositions,
   refreshingPaper,
   onRefreshPaper,
+  discoveringSignals = false,
+  onAutoDiscoverSignals,
   activeLlmLabel,
   activeLlmHealthy = false,
   activeLlmError,
-  mlTrained,
-  mlSampleCount = 0,
-  mlMinSamples = 20,
 }: ResearchTopBarProps) {
   const { market, setMarket } = useMarketScope();
 
@@ -111,9 +112,11 @@ export function ResearchTopBar({
               badge: totalPositions > 0 ? totalPositions : undefined,
               icon: Radio,
             },
-            { id: "ai", label: "AI 投研辩论", icon: Brain },
-            { id: "agents", label: "Agent 编排台", icon: Bot },
-            { id: "sentiment", label: "情绪与模型", icon: Flame },
+            { id: "ai", label: "AI 投研", icon: Brain },
+            { id: "factors", label: "因子实验室", icon: FlaskConical },
+            { id: "rag", label: "RAG 知识库", icon: BookOpen },
+            { id: "agents", label: "Agent 编排", icon: Bot },
+            { id: "sentiment", label: "市场情绪", icon: Flame },
           ]}
         />
       </div>
@@ -126,6 +129,17 @@ export function ResearchTopBar({
               <span className={cn("size-1.5 rounded-full", openPositions > 0 ? "bg-bull shadow-[0_0_8px_var(--bull)]" : "bg-text-3")} />
               在跑模拟 {openPositions} 笔
             </span>
+            {onAutoDiscoverSignals && (
+              <VoltButton
+                size="sm"
+                variant="primary"
+                loading={discoveringSignals}
+                onClick={onAutoDiscoverSignals}
+              >
+                <Sparkles className="size-3.5" />
+                <span>{discoveringSignals ? "扫描中…" : "一键扫描入池"}</span>
+              </VoltButton>
+            )}
             <VoltButton
               size="sm"
               variant="secondary"
@@ -170,10 +184,8 @@ export function ResearchTopBar({
 
         {activeTab === "sentiment" && (
           <span className="inline-flex items-center gap-1.5 rounded-[8px] border border-border bg-card px-3 py-1 font-mono text-[11px] text-text-2">
-            <span className={cn("size-1.5 rounded-full", mlTrained ? "bg-bull" : "bg-accent")} />
-            <span>
-              {mlTrained ? "ML 模型在线" : `样本 ${mlSampleCount}/${mlMinSamples}`}
-            </span>
+            <span className="size-1.5 rounded-full bg-bull" />
+            <span>7×24 实时情绪流</span>
           </span>
         )}
       </div>

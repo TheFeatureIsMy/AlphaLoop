@@ -141,7 +141,7 @@ const CEX_PROVIDERS: ProviderSchema[] = [
   },
   {
     category: "cex", name: "alpaca", label: "Alpaca 美股",
-    badge: { text: "美股免费模拟", tone: "free" },
+    badge: { text: "推荐 · 美股模拟/实盘", tone: "free" },
     configFields: [
       { key: "base_url", label: "自定义 Base URL（可选）", type: "url", placeholder: "留空自动按模拟/实盘切换" },
     ],
@@ -152,7 +152,7 @@ const CEX_PROVIDERS: ProviderSchema[] = [
   },
   {
     category: "cex", name: "futu", label: "富途牛牛 (Futu OpenAPI)",
-    badge: { text: "港/美股", tone: "optional" },
+    badge: { text: "仅管理员 · 港/美股", tone: "optional" },
     configFields: [
       { key: "opend_host", label: "OpenD Host", type: "text", defaultValue: "127.0.0.1", placeholder: "127.0.0.1" },
       { key: "opend_port", label: "OpenD Port", type: "number", defaultValue: "11111", placeholder: "11111" },

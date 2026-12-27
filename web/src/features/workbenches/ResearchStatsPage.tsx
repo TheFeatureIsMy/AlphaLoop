@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from "react";
-import { Award, Cpu } from "lucide-react";
+import { Award } from "lucide-react";
 import CountUp from "@/components/CountUp";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
@@ -8,13 +8,13 @@ import { WorkbenchEmbedProvider } from "@/components/shell/WorkbenchSection";
 import { formatExitReasonCn, formatPrice } from "@/lib/format";
 import {
   useAdminProviders,
+  useAutoDiscoverSignals,
   useClosePaperSignal,
-  useManipulationTrainingStats,
   usePaperSignalPositions,
   useRefreshPaperPositions,
   useSignalSourceStats,
-  useTrainManipulationModel,
 } from "@/lib/hooks";
+import { useMarketScope } from "@/lib/market";
 import { useToast } from "@/lib/toast";
 import { useZenMode } from "@/lib/zen";
 import { cn } from "@/lib/utils";
@@ -27,6 +27,12 @@ const SignalCenterPage = lazy(() =>
 const AIResearchRoomPage = lazy(() =>
   import("@/features/ai-studio").then((m) => ({ default: m.AIResearchRoomPage }))
 );
+const FactorLabPanel = lazy(() =>
+  import("@/features/ai-studio/FactorRagSubViews").then((m) => ({ default: m.FactorLabPanel }))
+);
+const RagWorkspacePanel = lazy(() =>
+  import("@/features/ai-studio/FactorRagSubViews").then((m) => ({ default: m.RagWorkspacePanel }))
+);
 const AgentPlatformPage = lazy(() =>
   import("@/features/agent-platform").then((m) => ({ default: m.AgentPlatformPage }))
 );
@@ -34,7 +40,7 @@ const MarketSentimentPage = lazy(() =>
   import("@/features/sentiment").then((m) => ({ default: m.MarketSentimentPage }))
 );
 
-const TABS: readonly ResearchTabId[] = ["signals", "ai", "agents", "sentiment"] as const;
+const TABS: readonly ResearchTabId[] = ["signals", "ai", "factors", "rag", "agents", "sentiment"] as const;
 
 const SOURCE_LABELS: Record<string, string> = {
   manipulation_radar: "反操纵雷达",
@@ -76,17 +82,13 @@ export default function ResearchStatsPage() {
   const { zenMode } = useZenMode();
   const [tab, setTab] = useUrlTab<ResearchTabId>("signals", TABS);
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
+  const { market } = useMarketScope();
   const { data: stats } = useSignalSourceStats();
   const { data: paperResp } = usePaperSignalPositions(undefined, false);
-  const { data: mlStats } = useManipulationTrainingStats();
   const { data: providers } = useAdminProviders();
   const closePaper = useClosePaperSignal();
   const refreshPaper = useRefreshPaperPositions();
-  const trainMl = useTrainManipulationModel();
-
-  const sampleCount = Number(mlStats?.total_samples ?? 0);
-  const minSamples = Number(mlStats?.ml_model_status?.min_samples ?? 20);
-  const mlProgressPct = Math.min(100, Math.round((sampleCount / Math.max(1, minSamples)) * 100));
+  const autoDiscover = useAutoDiscoverSignals();
 
   const openPositionsCount = useMemo(
     () => (paperResp?.positions ?? []).filter((p) => p.status === "open").length,
@@ -113,6 +115,23 @@ export default function ResearchStatsPage() {
     });
   };
 
+  const handleAutoDiscover = () => {
+    autoDiscover.mutate(
+      { market, open_paper: true, max_signals: 5 },
+      {
+        onSuccess: (r) =>
+          notify(
+            r.created_count > 0 ? "信号已入池并开启模拟盯盘" : "暂无新增异动信号",
+            r.created_count > 0
+              ? `新入池 ${r.created_count} 条信号 · 已自动建模拟仓 ${r.paper_opened} 笔`
+              : "近期异动信号已在跟踪列表中，可点击「盯盘刷新」更新盈亏",
+            r.created_count > 0 ? "bull" : "amber"
+          ),
+        onError: (e) => notify("扫描入池失败", e instanceof Error ? e.message : "请重试", "bear"),
+      }
+    );
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <ResearchTopBar
@@ -122,12 +141,11 @@ export default function ResearchStatsPage() {
         openPositions={openPositionsCount}
         refreshingPaper={refreshPaper.isPending}
         onRefreshPaper={handleRefreshPaper}
+        discoveringSignals={autoDiscover.isPending}
+        onAutoDiscoverSignals={handleAutoDiscover}
         activeLlmLabel={llmSummary.label}
         activeLlmHealthy={llmSummary.healthy}
         activeLlmError={llmSummary.error}
-        mlTrained={Boolean(mlStats?.ml_model_status?.is_trained)}
-        mlSampleCount={sampleCount}
-        mlMinSamples={minSamples}
       />
 
       <WorkbenchEmbedProvider>
@@ -291,6 +309,18 @@ export default function ResearchStatsPage() {
             </div>
           )}
 
+          {tab === "factors" && (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 lg:px-6">
+              <FactorLabPanel onAnalyzeSymbol={() => setTab("ai")} />
+            </div>
+          )}
+
+          {tab === "rag" && (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 lg:px-6">
+              <RagWorkspacePanel />
+            </div>
+          )}
+
           {tab === "agents" && (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <AgentPlatformPage />
@@ -300,53 +330,6 @@ export default function ResearchStatsPage() {
           {tab === "sentiment" && (
             <div className="space-y-4 pb-6">
               <MarketSentimentPage />
-              <div className="w-full px-4 lg:px-6">
-                <VoltCard className="flex flex-wrap items-center justify-between gap-4 p-5">
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
-                      <Cpu className="size-4 text-accent-text" />
-                      <span>操纵阶段预测 ML 模型 (LightGBM / GBDT)</span>
-                    </div>
-                    <div className="font-mono text-[12px] text-text-2">
-                      当前持久化样本：
-                      <span className="tnum font-semibold text-accent-text">{sampleCount}</span> / {minSamples} ·
-                      推理状态：{" "}
-                      <span className={mlStats?.ml_model_status?.is_trained ? "font-semibold text-bull" : "text-text"}>
-                        {mlStats?.ml_model_status?.is_trained
-                          ? `${mlStats.ml_model_status.model_type} 已训练上线`
-                          : "规则引擎兜底"}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full max-w-md overflow-hidden rounded-full bg-surface-2">
-                      <div
-                        className="h-full rounded-full bg-accent transition-[width] duration-500"
-                        style={{ width: `${mlProgressPct}%` }}
-                      />
-                    </div>
-                  </div>
-                  <VoltButton
-                    size="sm"
-                    variant="primary"
-                    loading={trainMl.isPending}
-                    onClick={() =>
-                      trainMl.mutate(undefined, {
-                        onSuccess: (r) =>
-                          notify(
-                            r.trained ? "ML 模型训练完成" : "样本未达训练门槛",
-                            r.trained
-                              ? `${r.model_type} (${r.sample_count} 样本) 已启用`
-                              : `当前 ${r.sample_count}/${r.min_samples} 条有效样本，继续使用规则推理兜底`,
-                            r.trained ? "bull" : "amber"
-                          ),
-                        onError: (e) => notify("训练失败", e instanceof Error ? e.message : "请求异常", "bear"),
-                      })
-                    }
-                  >
-                    <Cpu className="size-3.5" />
-                    <span>{trainMl.isPending ? "训练中…" : "训练阶段预测模型"}</span>
-                  </VoltButton>
-                </VoltCard>
-              </div>
             </div>
           )}
         </Suspense>

@@ -53,6 +53,7 @@ import {
   type FieldDef,
   type ProviderSchema,
 } from "@/lib/provider-schemas";
+import { api } from "@/lib/api";
 import type { AdminProvider, LLMModelOption, ProviderRoutingItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -183,6 +184,17 @@ export default function ConnectionsPage() {
   const [cardNotice, setCardNotice] = useState<Record<string, string>>({});
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [bannerMsg, setBannerMsg] = useState("");
+  const [egressInfo, setEgressInfo] = useState<{ egress_ip: string | null; is_platform_admin: boolean }>({
+    egress_ip: null,
+    is_platform_admin: true,
+  });
+
+  useEffect(() => {
+    api
+      .get<{ egress_ip: string | null; is_platform_admin: boolean }>("/api/admin/providers/egress-info")
+      .then((res) => setEgressInfo(res))
+      .catch(() => {});
+  }, []);
 
   const detectLocal = useDetectLocalRuntimes();
   const createProvider = useCreateProvider();
@@ -224,6 +236,10 @@ export default function ConnectionsPage() {
     return catalogSchemas.filter((schema) => {
       if (!spec.categories.includes(schema.category)) return false;
       const existing = rowsFor(schema, rows)[0];
+      // Futu OpenD is reserved for platform administrators; regular tenants use Alpaca for equities
+      if (schema.category === "cex" && schema.name === "futu" && !egressInfo.is_platform_admin && !existing) {
+        return false;
+      }
       const configured = isConfiguredRow(schema, existing);
       if (statusFilter === "configured" && !configured) return false;
       if (statusFilter === "unconfigured" && configured) return false;
@@ -571,6 +587,7 @@ export default function ConnectionsPage() {
           key={`${editingSchema.category}/${editingSchema.name}`}
           schema={editingSchema}
           providers={rows}
+          egressIp={egressInfo.egress_ip}
           onClose={() => setEditingSchema(null)}
           onNotice={(key, msg) => setCardNotice((prev) => ({ ...prev, [key]: msg }))}
         />
@@ -861,11 +878,13 @@ function ConnectionCard({
 function ProviderConfigDrawer({
   schema,
   providers,
+  egressIp,
   onClose,
   onNotice,
 }: {
   schema: ProviderSchema;
   providers: AdminProvider[];
+  egressIp?: string | null;
   onClose: () => void;
   onNotice: (key: string, msg: string) => void;
 }) {
@@ -1331,6 +1350,29 @@ function ProviderConfigDrawer({
                 { id: "live" as const, label: futu ? "实盘 (REAL)" : "主站实盘" },
               ]}
             />
+          </div>
+        )}
+
+        {schema.category === "cex" && !alpaca && !futu && (
+          <div className="space-y-2 rounded-xl border border-accent/30 bg-accent-soft/25 p-3.5 text-[11.5px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono font-semibold text-accent-text">
+                交易所 API 安全接入指南（仅开读取/现货/合约，严禁勾选提币）
+              </span>
+              {egressIp && (
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(egressIp)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-card px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-text hover:bg-accent-soft"
+                  title="点击复制服务器固定出口 IP，粘贴到交易所 IP 白名单"
+                >
+                  出口 IP：{egressIp} · 复制
+                </button>
+              )}
+            </div>
+            <p className="text-text-2">
+              建议在交易所 API 管理页开启「限制仅信任 IP 访问」并填入上方出口 IP，即可安全直连模拟或实盘。
+            </p>
           </div>
         )}
 

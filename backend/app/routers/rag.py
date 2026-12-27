@@ -465,3 +465,220 @@ def get_knowledge(
         if documents
         else [],
     }
+
+
+def _extract_doc_symbols(text: str) -> list[str]:
+    import re
+
+    found: list[str] = []
+    patterns = (
+        r"\b\d{6}\.(?:SH|SZ|BJ)\b",
+        r"\b\d{5}\.HK\b",
+        r"\b[A-Z]{2,10}/(?:USDT|USD|BTC|ETH)\b",
+    )
+    for pat in patterns:
+        for m in re.findall(pat, text or ""):
+            if m not in found:
+                found.append(m)
+    return found[:12]
+
+
+@router.get("/knowledge/{doc_id}")
+def get_knowledge_document_detail(
+    doc_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Return full document preview, ordered chunks with keywords, extracted symbols, and related docs."""
+    tenant_id = _parse_tenant_id(tenant_raw)
+    doc_q = db.query(KnowledgeDocument).filter(KnowledgeDocument.id == doc_id)
+    doc_q = (
+        doc_q.filter(KnowledgeDocument.tenant_id.is_(None))
+        if tenant_id is None
+        else doc_q.filter(KnowledgeDocument.tenant_id == tenant_id)
+    )
+    doc = doc_q.first()
+    if doc is None:
+        raise HTTPException(404, "Knowledge document not found")
+
+    chunks = (
+        db.query(KnowledgeChunk)
+        .filter(KnowledgeChunk.document_id == doc.id)
+        .order_by(KnowledgeChunk.chunk_index.asc())
+        .all()
+    )
+    full_text = "\n\n".join((c.content or "").strip() for c in chunks if (c.content or "").strip())
+    symbols = _extract_doc_symbols(f"{doc.filename}\n{full_text}")
+    kw_counts: dict[str, int] = {}
+    for c in chunks:
+        for kw in (c.keywords or []):
+            k = str(kw).strip()
+            if len(k) >= 2:
+                kw_counts[k] = kw_counts.get(k, 0) + 1
+    top_keywords = [k for k, _ in sorted(kw_counts.items(), key=lambda x: x[1], reverse=True)[:12]]
+
+    # Find related documents sharing symbols or keywords
+    all_docs_q = db.query(KnowledgeDocument).filter(KnowledgeDocument.id != doc.id)
+    all_docs_q = (
+        all_docs_q.filter(KnowledgeDocument.tenant_id.is_(None))
+        if tenant_id is None
+        else all_docs_q.filter(KnowledgeDocument.tenant_id == tenant_id)
+    )
+    other_docs = all_docs_q.order_by(KnowledgeDocument.created_at.desc()).limit(40).all()
+    related: list[dict[str, Any]] = []
+    if other_docs:
+        other_ids = [d.id for d in other_docs]
+        other_chunks = (
+            db.query(KnowledgeChunk)
+            .filter(KnowledgeChunk.document_id.in_(other_ids))
+            .all()
+        )
+        by_doc: dict[int, list[KnowledgeChunk]] = {}
+        for ch in other_chunks:
+            by_doc.setdefault(ch.document_id, []).append(ch)
+        my_kw_set = set(top_keywords)
+        my_sym_set = set(symbols)
+        for od in other_docs:
+            ochs = by_doc.get(od.id, [])
+            o_text = " ".join((c.content or "")[:300] for c in ochs[:4])
+            o_syms = set(_extract_doc_symbols(f"{od.filename}\n{o_text}"))
+            o_kws = {str(k).strip() for c in ochs for k in (c.keywords or []) if len(str(k).strip()) >= 2}
+            shared_syms = sorted(my_sym_set & o_syms)
+            shared_kws = sorted(my_kw_set & o_kws)[:5]
+            score = len(shared_syms) * 3 + len(shared_kws)
+            if score > 0:
+                related.append({
+                    "id": od.id,
+                    "filename": od.filename,
+                    "shared_symbols": shared_syms,
+                    "shared_keywords": shared_kws,
+                    "score": score,
+                })
+        related.sort(key=lambda x: x["score"], reverse=True)
+
+    return {
+        "id": doc.id,
+        "filename": doc.filename,
+        "content_type": doc.content_type,
+        "chunk_count": len(chunks),
+        "created_at": doc.created_at,
+        "full_text": full_text,
+        "symbols": symbols,
+        "top_keywords": top_keywords,
+        "related_documents": related[:6],
+        "chunks": [
+            {
+                "id": c.id,
+                "chunk_index": c.chunk_index,
+                "content": c.content,
+                "keywords": list(c.keywords or [])[:10],
+            }
+            for c in chunks
+        ],
+    }
+
+
+@router.get("/graph")
+def get_knowledge_graph(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Build a visual Knowledge Relationship Graph connecting documents, symbols, and shared themes."""
+    tenant_id = _parse_tenant_id(tenant_raw)
+    doc_q = db.query(KnowledgeDocument)
+    doc_q = (
+        doc_q.filter(KnowledgeDocument.tenant_id.is_(None))
+        if tenant_id is None
+        else doc_q.filter(KnowledgeDocument.tenant_id == tenant_id)
+    )
+    docs = doc_q.order_by(KnowledgeDocument.created_at.desc()).limit(30).all()
+    if not docs:
+        return {"nodes": [], "edges": [], "stats": {"documents": 0, "symbols": 0, "concepts": 0}}
+
+    doc_ids = [d.id for d in docs]
+    all_chunks = (
+        db.query(KnowledgeChunk)
+        .filter(KnowledgeChunk.document_id.in_(doc_ids))
+        .all()
+    )
+    chunks_by_doc: dict[int, list[KnowledgeChunk]] = {}
+    for ch in all_chunks:
+        chunks_by_doc.setdefault(ch.document_id, []).append(ch)
+
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    sym_to_docs: dict[str, list[int]] = {}
+    kw_to_docs: dict[str, set[int]] = {}
+
+    for d in docs:
+        chs = chunks_by_doc.get(d.id, [])
+        full_txt = f"{d.filename}\n" + "\n".join((c.content or "")[:400] for c in chs[:6])
+        syms = _extract_doc_symbols(full_txt)
+        for s in syms:
+            sym_to_docs.setdefault(s, []).append(d.id)
+        doc_kws: list[str] = []
+        for c in chs:
+            for kw in (c.keywords or [])[:8]:
+                k = str(kw).strip()
+                if len(k) >= 2 and not k.isdigit():
+                    kw_to_docs.setdefault(k, set()).add(d.id)
+                    if k not in doc_kws:
+                        doc_kws.append(k)
+        nodes.append({
+            "id": f"doc:{d.id}",
+            "type": "document",
+            "doc_id": d.id,
+            "label": d.filename,
+            "meta": f"{d.chunk_count} 段",
+            "symbols": syms[:5],
+            "keywords": doc_kws[:5],
+        })
+
+    # Add symbol hub nodes
+    for sym, dids in list(sym_to_docs.items())[:14]:
+        nodes.append({
+            "id": f"sym:{sym}",
+            "type": "symbol",
+            "label": sym,
+            "meta": f"{len(dids)} 篇关联",
+        })
+        for did in dids:
+            edges.append({
+                "id": f"doc:{did}->sym:{sym}",
+                "source": f"doc:{did}",
+                "target": f"sym:{sym}",
+                "relation": "覆盖标的",
+            })
+
+    # Add shared concept nodes (keywords appearing in >= 2 docs, or top 6 keywords if only 1 doc)
+    min_doc_freq = 2 if len(docs) >= 2 else 1
+    top_concepts = [
+        (k, sorted(dids))
+        for k, dids in kw_to_docs.items()
+        if len(dids) >= min_doc_freq and k not in sym_to_docs
+    ]
+    top_concepts.sort(key=lambda x: len(x[1]), reverse=True)
+    for kw, dids in top_concepts[:10]:
+        nodes.append({
+            "id": f"kw:{kw}",
+            "type": "concept",
+            "label": kw,
+            "meta": f"{len(dids)} 篇提及",
+        })
+        for did in dids:
+            edges.append({
+                "id": f"doc:{did}->kw:{kw}",
+                "source": f"doc:{did}",
+                "target": f"kw:{kw}",
+                "relation": "核心主题",
+            })
+
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "stats": {
+            "documents": len(docs),
+            "symbols": len(sym_to_docs),
+            "concepts": min(len(top_concepts), 10),
+        },
+    }

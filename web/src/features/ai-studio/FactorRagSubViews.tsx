@@ -1,13 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  ReactFlow,
+  type Edge,
+  type Node,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import {
   ArrowUpRight,
   BookOpen,
   ChevronDown,
   ChevronRight,
   Cpu,
+  Eye,
   FilePlus2,
   FlaskConical,
+  Network,
   RefreshCw,
   Search,
   Sparkles,
@@ -22,7 +33,9 @@ import {
   useDeleteRagDocument,
   useFactorList,
   useQlibStatus,
+  useRagDocumentDetail,
   useRagGenerate,
+  useRagGraph,
   useRagKnowledge,
   useRagSearch,
   useRunFactorResearch,
@@ -601,6 +614,90 @@ export function RagWorkspacePanel() {
   const [prompt, setPrompt] = useState("");
   const [hits, setHits] = useState<Array<Record<string, unknown>>>([]);
   const [generated, setGenerated] = useState<Record<string, unknown> | null>(null);
+  const [ragView, setRagView] = useState<"docs" | "graph" | "synth">("docs");
+  const [selectedDocId, setSelectedDocId] = useState<number | string | null>(null);
+  const [previewMode, setPreviewMode] = useState<"full" | "chunks">("full");
+
+  const { data: docDetail, isLoading: detailLoading } = useRagDocumentDetail(selectedDocId);
+  const { data: graphData, isLoading: graphLoading } = useRagGraph();
+
+  useEffect(() => {
+    if (selectedDocId === null && (docs?.length ?? 0) > 0) {
+      setSelectedDocId(docs![0].id);
+    } else if (selectedDocId !== null && docs && !docs.some((d) => String(d.id) === String(selectedDocId))) {
+      setSelectedDocId(docs[0]?.id ?? null);
+    }
+  }, [docs, selectedDocId]);
+
+  const flowGraph = useMemo(() => {
+    const rawNodes = graphData?.nodes ?? [];
+    const rawEdges = graphData?.edges ?? [];
+    const docNodes = rawNodes.filter((n) => n.type === "document");
+    const symNodes = rawNodes.filter((n) => n.type === "symbol");
+    const kwNodes = rawNodes.filter((n) => n.type === "concept");
+
+    const rfNodes: Node[] = [];
+    docNodes.forEach((n, idx) => {
+      rfNodes.push({
+        id: n.id,
+        position: { x: 24, y: idx * 86 + 20 },
+        data: { label: `📄 ${n.label.slice(0, 26)}${n.label.length > 26 ? "…" : ""} (${n.meta ?? ""})` },
+        style: {
+          background: "var(--card)",
+          color: "var(--text)",
+          border: "1px solid var(--accent)",
+          borderRadius: 10,
+          fontSize: 12,
+          padding: "8px 12px",
+          width: 240,
+          cursor: "pointer",
+        },
+      });
+    });
+    symNodes.forEach((n, idx) => {
+      rfNodes.push({
+        id: n.id,
+        position: { x: 350, y: idx * 78 + 24 },
+        data: { label: `🎯 ${n.label} · ${n.meta ?? ""}` },
+        style: {
+          background: "rgba(0,168,107,0.12)",
+          color: "var(--bull)",
+          border: "1px solid rgba(0,168,107,0.45)",
+          borderRadius: 999,
+          fontSize: 11.5,
+          fontWeight: 600,
+          padding: "6px 14px",
+        },
+      });
+    });
+    kwNodes.forEach((n, idx) => {
+      rfNodes.push({
+        id: n.id,
+        position: { x: 620, y: idx * 74 + 24 },
+        data: { label: `# ${n.label} · ${n.meta ?? ""}` },
+        style: {
+          background: "rgba(167,139,250,0.12)",
+          color: "var(--text)",
+          border: "1px solid rgba(167,139,250,0.4)",
+          borderRadius: 10,
+          fontSize: 11.5,
+          padding: "6px 12px",
+        },
+      });
+    });
+
+    const rfEdges: Edge[] = rawEdges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      animated: e.relation === "覆盖标的",
+      style: {
+        stroke: e.relation === "覆盖标的" ? "rgba(0,168,107,0.6)" : "rgba(167,139,250,0.45)",
+        strokeWidth: 1.5,
+      },
+    }));
+    return { nodes: rfNodes, edges: rfEdges };
+  }, [graphData]);
 
   // Inline note composer
   const [showNoteForm, setShowNoteForm] = useState(false);
@@ -621,225 +718,102 @@ export function RagWorkspacePanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/35 px-4 py-2.5 text-[12px]">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/25 bg-accent-soft/30 px-4 py-2.5 text-[12px]">
         <div className="flex flex-wrap items-center gap-2 text-text">
           <span className="rounded-full bg-accent px-2 py-0.5 font-mono text-[10.5px] font-bold text-black">
-            RAG v2 · BM25
+            RAG v2 · BM25 + 知识图谱
           </span>
           <span>
-            支持 <strong>PDF / Markdown / 私有交易笔记</strong> 段落切分与中英双语 BM25 混合检索，已实时挂载至多智体投研推演台（<code className="font-mono text-accent-text">search_rag_knowledge</code>）。
+            支持文档全文与切片预览、文档↔标的↔主题关联图谱，实时挂载至多智体投研（<code className="font-mono text-accent-text">search_rag_knowledge</code>）。
           </span>
+        </div>
+
+        <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-[12px]">
+          {[
+            { id: "docs" as const, label: "文档与全文预览", icon: Eye },
+            { id: "graph" as const, label: "知识关联图谱", icon: Network },
+            { id: "synth" as const, label: "RAG 策略合成", icon: Sparkles },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setRagView(item.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition",
+                  ragView === item.id ? "bg-card text-text shadow-sm" : "text-text-2 hover:text-text"
+                )}
+              >
+                <Icon className="size-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <VoltCard className="space-y-4 p-5">
+      {ragView === "graph" && (
+        <VoltCard className="space-y-3 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
-              <BookOpen className="size-4 text-accent-text" />
-              投研知识库文档 ({(docs ?? []).length})
+            <div>
+              <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
+                <Network className="size-4 text-accent-text" />
+                知识库实体与文档关联图谱（点击左侧文档节点可直达全文预览）
+              </div>
+              <p className="mt-1 text-[12px] text-text-3">
+                自动提取文档中涉及的股票/币种标的与跨文档共享主题，直观展示研报、财报笔记与复盘沉淀之间的脉络。
+              </p>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".txt,.md,.pdf,.csv,.json"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  uploadDoc.mutate(file, {
-                    onSuccess: (res) =>
-                      notify(
-                        "研报已入库",
-                        `${file.name} 已切分 ${String(res.chunks_created ?? "")} 段并建好 BM25 索引`,
-                        "bull"
-                      ),
-                    onError: (err) => notify("上传失败", err instanceof Error ? err.message : "请重试", "bear"),
-                  });
-                  e.target.value = "";
-                }}
-              />
-              <VoltButton
-                size="sm"
-                variant="secondary"
-                disabled={syncReflections.isPending}
-                onClick={() =>
-                  syncReflections.mutate(15, {
-                    onSuccess: (res) => {
-                      if ((res.synced ?? 0) > 0) {
-                        notify("投研复盘已沉淀", `已将最近 ${res.synced} 份投研结论与风控警示写入知识库`, "bull");
-                      } else {
-                        notify("暂无历史投研报告", res.message || "先运行一次 AI 多智体推演即可同步", "amber");
-                      }
-                    },
-                    onError: (err) => notify("同步失败", err instanceof Error ? err.message : "请重试", "bear"),
-                  })
-                }
-              >
-                <RefreshCw className={cn("size-3.5", syncReflections.isPending && "animate-spin")} />
-                同步投研复盘
-              </VoltButton>
-              <VoltButton
-                size="sm"
-                variant="secondary"
-                onClick={() => setShowNoteForm((v) => !v)}
-              >
-                <FilePlus2 className="size-3.5" />
-                新建笔记
-              </VoltButton>
-              <VoltButton
-                size="sm"
-                variant="primary"
-                disabled={uploadDoc.isPending}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="size-3.5" />
-                {uploadDoc.isPending ? "解析索引中…" : "上传 PDF/MD"}
-              </VoltButton>
-            </div>
-          </div>
-
-          {showNoteForm && (
-            <div className="space-y-3 rounded-xl border border-accent/35 bg-surface p-3.5">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-[11px] font-semibold uppercase text-accent-text">
-                  新建私有交易纪律 / 研判笔记
+            {graphData?.stats && (
+              <div className="flex items-center gap-2 font-mono text-[11.5px]">
+                <span className="rounded-md border border-accent/35 bg-accent-soft/30 px-2 py-0.5 text-accent-text">
+                  文档 {graphData.stats.documents}
                 </span>
-                <select
-                  value={noteCategory}
-                  onChange={(e) => setNoteCategory(e.target.value)}
-                  className="rounded-lg border border-border bg-card px-2 py-1 text-[11.5px] text-text"
-                >
-                  {NOTE_CATEGORIES.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+                <span className="rounded-md border border-bull/35 bg-bull-soft/20 px-2 py-0.5 text-bull">
+                  关联标的 {graphData.stats.symbols}
+                </span>
+                <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-text-2">
+                  共享主题 {graphData.stats.concepts}
+                </span>
               </div>
-              <input
-                value={noteTitle}
-                onChange={(e) => setNoteTitle(e.target.value)}
-                placeholder="笔记标题，例如：极端行情减仓与止损铁律"
-                className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-[12.5px] text-text focus:border-accent"
-              />
-              <textarea
-                rows={4}
-                value={noteContent}
-                onChange={(e) => setNoteContent(e.target.value)}
-                placeholder="输入你的交易规则、宏观备忘或踩坑复盘（支持 Markdown 标题分段），保存后多智体辩论会自动引用…"
-                className="w-full rounded-lg border border-border bg-card p-2.5 text-[12.5px] text-text focus:border-accent"
-              />
-              <div className="flex justify-end gap-2">
-                <VoltButton size="sm" variant="secondary" onClick={() => setShowNoteForm(false)}>
-                  取消
-                </VoltButton>
-                <VoltButton
-                  size="sm"
-                  variant="primary"
-                  disabled={!noteTitle.trim() || noteContent.trim().length < 5 || createNote.isPending}
-                  onClick={() =>
-                    createNote.mutate(
-                      { title: noteTitle.trim(), content: noteContent.trim(), category: noteCategory },
-                      {
-                        onSuccess: () => {
-                          notify("笔记已入库", "已切分索引并可供多智体辩论实时检索", "bull");
-                          setNoteTitle("");
-                          setNoteContent("");
-                          setShowNoteForm(false);
-                        },
-                        onError: (e) => notify("保存失败", e instanceof Error ? e.message : "请重试", "bear"),
-                      }
-                    )
-                  }
-                >
-                  {createNote.isPending ? "入库中…" : "保存并建立索引"}
-                </VoltButton>
-              </div>
-            </div>
-          )}
-
-          <div className="flex gap-2">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") runSearch();
-              }}
-              placeholder="BM25 中英混合检索研究笔记、财报摘要、交易纪律…"
-              className="flex-1 rounded-xl border border-border bg-surface px-3.5 py-2 text-[12.5px] text-text focus:border-accent"
-            />
-            <VoltButton size="sm" disabled={!query.trim() || search.isPending} onClick={runSearch}>
-              <Search className="size-3.5" /> 检索
-            </VoltButton>
+            )}
           </div>
-
-          {hits.length > 0 && (
-            <div className="space-y-2 rounded-xl border border-accent/25 bg-accent-soft/40 p-3">
-              <div className="font-mono text-[11px] font-semibold text-accent-text">BM25 检索命中 ({hits.length})</div>
-              {hits.map((h, i) => (
-                <div key={i} className="rounded-lg border border-border bg-card p-2.5 text-xs text-text-2">
-                  <div className="flex justify-between font-mono text-[11px] text-text-3">
-                    <span className="truncate font-semibold text-text">{String(h.filename ?? "doc")}</span>
-                    <span className="shrink-0 text-bull">BM25 {String(h.relevance ?? "—")}</span>
-                  </div>
-                  <p className="mt-1 line-clamp-3 whitespace-pre-line">{String(h.content ?? "")}</p>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {isLoading ? (
-            <div className="flex justify-center py-8">
-              <div className="flex items-center gap-2 rounded-full border border-border bg-surface px-4 py-2 text-[12px] text-text-2">
-                <span className="size-2 animate-pulse rounded-full bg-accent" />
-                <span>加载知识库…</span>
-              </div>
-            </div>
-          ) : (docs ?? []).length === 0 ? (
+          {graphLoading ? (
+            <div className="py-16 text-center text-xs text-text-3">正在构建知识关联图谱…</div>
+          ) : flowGraph.nodes.length === 0 ? (
             <EmptyState
               compact
-              icon={<BookOpen />}
-              title="知识库为空"
-              description="上传 PDF / Markdown 研报、新建私有交易纪律，或一键同步历史投研复盘。"
+              icon={<Network />}
+              title="暂无可关联的知识节点"
+              description="上传研报、新建笔记或点击「同步投研复盘」后，系统会自动构建文档、标的与主题关联图谱。"
             />
           ) : (
-            <div className="divide-y divide-border rounded-xl border border-border bg-surface">
-              {docs!.map((d) => (
-                <div key={String(d.id)} className="flex items-start justify-between gap-3 px-4 py-3 text-xs">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-medium text-text">{d.filename}</span>
-                      <span className="shrink-0 rounded-full border border-border bg-card px-2 py-0.5 font-mono text-[10px] text-text-3">
-                        {d.chunks ?? d.chunks_count ?? d.concepts ?? 0} 段
-                      </span>
-                    </div>
-                    {d.preview && (
-                      <p className="mt-1 line-clamp-1 text-[11px] text-text-3">{d.preview}</p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    title="删除文档"
-                    disabled={deleteDoc.isPending}
-                    onClick={() =>
-                      deleteDoc.mutate(d.id, {
-                        onSuccess: () => notify("已删除", `${d.filename} 已移出知识库`, "bull"),
-                        onError: (e) => notify("删除失败", e instanceof Error ? e.message : "请重试", "bear"),
-                      })
+            <div className="h-[520px] w-full overflow-hidden rounded-xl border border-border bg-bg">
+              <ReactFlow
+                nodes={flowGraph.nodes}
+                edges={flowGraph.edges}
+                fitView
+                onNodeClick={(_, node) => {
+                  if (node.id.startsWith("doc:")) {
+                    const idNum = Number(node.id.slice(4));
+                    if (Number.isFinite(idNum)) {
+                      setSelectedDocId(idNum);
+                      setRagView("docs");
                     }
-                    className="shrink-0 rounded-lg p-1 text-text-3 transition hover:bg-bear-soft hover:text-bear"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </div>
-              ))}
+                  }
+                }}
+              >
+                <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="rgba(148,163,184,0.22)" />
+                <Controls showInteractive={false} />
+              </ReactFlow>
             </div>
           )}
         </VoltCard>
+      )}
 
-        <VoltCard className="space-y-4 p-5">
+      {ragView === "synth" && (
+        <VoltCard className="mx-auto max-w-[820px] space-y-4 p-5">
           <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
             <Sparkles className="size-4 text-accent-text" />
             RAG 上下文策略合成与安全审计
@@ -888,13 +862,355 @@ export function RagWorkspacePanel() {
                 </span>
               </div>
               {generated.explanation != null && <p className="text-text-2">{String(generated.explanation)}</p>}
-              <pre className="max-h-[200px] overflow-auto rounded-lg border border-border bg-card p-2.5 font-mono text-[11px] text-text">
+              <pre className="max-h-[260px] overflow-auto rounded-lg border border-border bg-card p-2.5 font-mono text-[11px] text-text">
                 {String(generated.code ?? "")}
               </pre>
             </div>
           )}
         </VoltCard>
-      </div>
+      )}
+
+      {ragView === "docs" && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <VoltCard className="space-y-4 p-5 lg:col-span-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
+                <BookOpen className="size-4 text-accent-text" />
+                投研知识库文档 ({(docs ?? []).length})
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt,.md,.pdf,.csv,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    uploadDoc.mutate(file, {
+                      onSuccess: (res) =>
+                        notify(
+                          "研报已入库",
+                          `${file.name} 已切分 ${String(res.chunks_created ?? "")} 段并建好 BM25 索引`,
+                          "bull"
+                        ),
+                      onError: (err) => notify("上传失败", err instanceof Error ? err.message : "请重试", "bear"),
+                    });
+                    e.target.value = "";
+                  }}
+                />
+                <VoltButton
+                  size="sm"
+                  variant="secondary"
+                  disabled={syncReflections.isPending}
+                  onClick={() =>
+                    syncReflections.mutate(15, {
+                      onSuccess: (res) => {
+                        if ((res.synced ?? 0) > 0) {
+                          notify("投研复盘已沉淀", `已将最近 ${res.synced} 份投研结论与风控警示写入知识库`, "bull");
+                        } else {
+                          notify("暂无历史投研报告", res.message || "先运行一次 AI 多智体推演即可同步", "amber");
+                        }
+                      },
+                      onError: (err) => notify("同步失败", err instanceof Error ? err.message : "请重试", "bear"),
+                    })
+                  }
+                >
+                  <RefreshCw className={cn("size-3.5", syncReflections.isPending && "animate-spin")} />
+                  同步复盘
+                </VoltButton>
+                <VoltButton size="sm" variant="secondary" onClick={() => setShowNoteForm((v) => !v)}>
+                  <FilePlus2 className="size-3.5" />
+                  新建笔记
+                </VoltButton>
+                <VoltButton
+                  size="sm"
+                  variant="primary"
+                  disabled={uploadDoc.isPending}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload className="size-3.5" />
+                  {uploadDoc.isPending ? "索引中…" : "上传"}
+                </VoltButton>
+              </div>
+            </div>
+
+            {showNoteForm && (
+              <div className="space-y-3 rounded-xl border border-accent/35 bg-surface p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[11px] font-semibold uppercase text-accent-text">
+                    新建私有交易纪律 / 研判笔记
+                  </span>
+                  <select
+                    value={noteCategory}
+                    onChange={(e) => setNoteCategory(e.target.value)}
+                    className="rounded-lg border border-border bg-card px-2 py-1 text-[11.5px] text-text"
+                  >
+                    {NOTE_CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  value={noteTitle}
+                  onChange={(e) => setNoteTitle(e.target.value)}
+                  placeholder="笔记标题，例如：极端行情减仓与止损铁律"
+                  className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-[12.5px] text-text focus:border-accent"
+                />
+                <textarea
+                  rows={4}
+                  value={noteContent}
+                  onChange={(e) => setNoteContent(e.target.value)}
+                  placeholder="输入你的交易规则、宏观备忘或踩坑复盘（支持 Markdown 标题分段）…"
+                  className="w-full rounded-lg border border-border bg-card p-2.5 text-[12.5px] text-text focus:border-accent"
+                />
+                <div className="flex justify-end gap-2">
+                  <VoltButton size="sm" variant="secondary" onClick={() => setShowNoteForm(false)}>
+                    取消
+                  </VoltButton>
+                  <VoltButton
+                    size="sm"
+                    variant="primary"
+                    disabled={!noteTitle.trim() || noteContent.trim().length < 5 || createNote.isPending}
+                    onClick={() =>
+                      createNote.mutate(
+                        { title: noteTitle.trim(), content: noteContent.trim(), category: noteCategory },
+                        {
+                          onSuccess: () => {
+                            notify("笔记已入库", "已切分索引并可供多智体辩论实时检索", "bull");
+                            setNoteTitle("");
+                            setNoteContent("");
+                            setShowNoteForm(false);
+                          },
+                          onError: (e) => notify("保存失败", e instanceof Error ? e.message : "请重试", "bear"),
+                        }
+                      )
+                    }
+                  >
+                    {createNote.isPending ? "入库中…" : "保存并建立索引"}
+                  </VoltButton>
+                </div>
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") runSearch();
+                }}
+                placeholder="BM25 中英混合检索研究笔记、财报摘要…"
+                className="flex-1 rounded-xl border border-border bg-surface px-3.5 py-2 text-[12.5px] text-text focus:border-accent"
+              />
+              <VoltButton size="sm" disabled={!query.trim() || search.isPending} onClick={runSearch}>
+                <Search className="size-3.5" /> 检索
+              </VoltButton>
+            </div>
+
+            {hits.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-accent/25 bg-accent-soft/40 p-3">
+                <div className="font-mono text-[11px] font-semibold text-accent-text">BM25 检索命中 ({hits.length})</div>
+                {hits.map((h, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => {
+                      if (h.doc_id) setSelectedDocId(Number(h.doc_id));
+                    }}
+                    className="block w-full rounded-lg border border-border bg-card p-2.5 text-left text-xs text-text-2 transition hover:border-accent/45"
+                  >
+                    <div className="flex justify-between font-mono text-[11px] text-text-3">
+                      <span className="truncate font-semibold text-text">{String(h.filename ?? "doc")}</span>
+                      <span className="shrink-0 text-bull">BM25 {String(h.relevance ?? "—")}</span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 whitespace-pre-line">{String(h.content ?? "")}</p>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {isLoading ? (
+              <div className="py-8 text-center text-xs text-text-3">加载知识库…</div>
+            ) : (docs ?? []).length === 0 ? (
+              <EmptyState
+                compact
+                icon={<BookOpen />}
+                title="知识库为空"
+                description="上传 PDF / Markdown 研报、新建私有交易纪律，或一键同步历史投研复盘。"
+              />
+            ) : (
+              <div className="max-h-[480px] divide-y divide-border overflow-y-auto rounded-xl border border-border bg-surface">
+                {docs!.map((d) => {
+                  const selected = String(selectedDocId) === String(d.id);
+                  return (
+                    <div
+                      key={String(d.id)}
+                      onClick={() => setSelectedDocId(d.id)}
+                      className={cn(
+                        "flex cursor-pointer items-start justify-between gap-3 px-4 py-3 text-xs transition",
+                        selected ? "bg-accent-soft/35" : "hover:bg-card/60"
+                      )}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className={cn("truncate font-medium", selected ? "text-accent-text" : "text-text")}>
+                            {d.filename}
+                          </span>
+                          <span className="shrink-0 rounded-full border border-border bg-card px-2 py-0.5 font-mono text-[10px] text-text-3">
+                            {d.chunks ?? d.chunks_count ?? d.concepts ?? 0} 段
+                          </span>
+                        </div>
+                        {d.preview && <p className="mt-1 line-clamp-1 text-[11px] text-text-3">{d.preview}</p>}
+                      </div>
+                      <button
+                        type="button"
+                        title="删除文档"
+                        disabled={deleteDoc.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteDoc.mutate(d.id, {
+                            onSuccess: () => notify("已删除", `${d.filename} 已移出知识库`, "bull"),
+                            onError: (err) => notify("删除失败", err instanceof Error ? err.message : "请重试", "bear"),
+                          });
+                        }}
+                        className="shrink-0 rounded-lg p-1 text-text-3 transition hover:bg-bear-soft hover:text-bear"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </VoltCard>
+
+          {/* Right 7 Cols: Live Full Document Preview, Chunk Inspector & Related Documents */}
+          <VoltCard className="flex flex-col space-y-4 p-5 lg:col-span-7">
+            {!selectedDocId ? (
+              <div className="flex flex-1 flex-col items-center justify-center py-20 text-center text-[13px] text-text-3">
+                <Eye className="mb-2 size-6 opacity-60" />
+                <span>点击左侧任意文档，在此预览全文、切片关键词与关联文档</span>
+              </div>
+            ) : detailLoading ? (
+              <div className="py-20 text-center text-xs text-text-3">正在加载文档全文与关联关系…</div>
+            ) : docDetail ? (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+                  <div className="min-w-0">
+                    <h3 className="truncate font-display text-[16px] font-bold text-text">{docDetail.filename}</h3>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-text-3">
+                      <span>{docDetail.chunk_count} 个语义切片</span>
+                      {docDetail.symbols.map((sym) => (
+                        <span
+                          key={sym}
+                          className="rounded border border-bull/35 bg-bull-soft/20 px-1.5 py-0.5 text-[10.5px] font-semibold text-bull"
+                        >
+                          {sym}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[11.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode("full")}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 transition",
+                        previewMode === "full" ? "bg-card font-semibold text-text" : "text-text-3 hover:text-text"
+                      )}
+                    >
+                      全文阅读
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode("chunks")}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 transition",
+                        previewMode === "chunks" ? "bg-card font-semibold text-text" : "text-text-3 hover:text-text"
+                      )}
+                    >
+                      切片与关键词 ({docDetail.chunks.length})
+                    </button>
+                  </div>
+                </div>
+
+                {docDetail.top_keywords.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-text-3">核心主题词：</span>
+                    {docDetail.top_keywords.slice(0, 10).map((kw) => (
+                      <span
+                        key={kw}
+                        className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-[10.5px] text-text-2"
+                      >
+                        #{kw}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {previewMode === "full" ? (
+                  <div className="max-h-[380px] overflow-y-auto rounded-xl border border-border bg-surface/50 p-4 text-[13px] leading-[1.8] whitespace-pre-wrap text-text-2">
+                    {docDetail.full_text || "（文档内容为空）"}
+                  </div>
+                ) : (
+                  <div className="max-h-[380px] space-y-2.5 overflow-y-auto pr-1">
+                    {docDetail.chunks.map((ch) => (
+                      <div key={ch.id} className="rounded-xl border border-border bg-surface/50 p-3 text-xs">
+                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 font-mono text-[10.5px] text-text-3">
+                          <span className="font-semibold text-accent-text">切片 #{ch.chunk_index + 1}</span>
+                          <div className="flex flex-wrap gap-1">
+                            {ch.keywords.slice(0, 5).map((kw) => (
+                              <span key={kw} className="rounded bg-card px-1.5 py-0.5 text-[10px] text-text-2">
+                                {kw}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <p className="whitespace-pre-wrap leading-[1.65] text-text-2">{ch.content}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {docDetail.related_documents.length > 0 && (
+                  <div className="space-y-2 border-t border-border pt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11.5px] font-semibold text-text-2">
+                        关联文档（按共享标的与主题自动关联）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setRagView("graph")}
+                        className="font-mono text-[11px] text-accent-text hover:underline"
+                      >
+                        在图谱中查看 →
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {docDetail.related_documents.map((rel) => (
+                        <button
+                          key={rel.id}
+                          type="button"
+                          onClick={() => setSelectedDocId(rel.id)}
+                          className="rounded-lg border border-border bg-surface/70 px-2.5 py-1.5 text-left text-[11.5px] transition hover:border-accent/45"
+                        >
+                          <div className="font-medium text-text">{rel.filename}</div>
+                          <div className="mt-0.5 font-mono text-[10px] text-text-3">
+                            {[...rel.shared_symbols, ...rel.shared_keywords].slice(0, 3).join(" · ")}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </VoltCard>
+        </div>
+      )}
     </div>
   );
 }
