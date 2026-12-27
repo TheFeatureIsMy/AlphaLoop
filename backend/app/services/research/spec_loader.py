@@ -21,6 +21,31 @@ BUILTIN_STAGE_MAP: dict[str, str] = {
     "cio_judge": "judge",
 }
 
+BUILTIN_TRACK_MAP: dict[str, str] = {
+    "financial_analyst": "fundamental_deep",
+    "field_researcher": "fundamental_deep",
+    "valuation_moat": "fundamental_deep",
+    "quant": "tactical_momentum",
+    "catalyst_tracer": "tactical_momentum",
+    "radar_risk": "tactical_momentum",
+    "bull_researcher": "debate",
+    "bear_devil_advocate": "debate",
+    "cio_judge": "verdict",
+    "news_macro": "legacy",
+}
+
+ACTIVE_V5_BUILTIN_NAMES: tuple[str, ...] = (
+    "financial_analyst",
+    "field_researcher",
+    "valuation_moat",
+    "quant",
+    "catalyst_tracer",
+    "radar_risk",
+    "bull_researcher",
+    "bear_devil_advocate",
+    "cio_judge",
+)
+
 TOOL_METADATA_CN: dict[str, dict[str, str]] = {
     "get_price_and_technicals": {
         "label": "K 线与确定性指标",
@@ -113,6 +138,10 @@ class SkillSpec:
     description: str
     markets: list[str]
     instructions: str
+    tracks: list[str] = field(default_factory=lambda: ["all"])
+    enabled: bool = True
+    is_builtin: bool = True
+    db_id: int | None = None
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -197,14 +226,20 @@ def load_effective_agent_specs(db: Any | None = None) -> dict[str, AgentSpec]:
             legacy_seeded_prefixes = (
                 "You are the Chief Investment Officer (CIO) & Risk Judge of AlphaLoop Investment Committee.",
                 "You are AlphaLoop's Senior Quantitative & Market Structure Analyst.",
+                "You are the Quantitative & Market Structure Analyst on the AlphaLoop",
                 "You are AlphaLoop's News, Macro & Catalyst Intelligence Analyst.",
+                "You are the News, Macro & Sentiment Analyst on the AlphaLoop",
                 "You are AlphaLoop's Risk, Manipulation Radar & Signal Audit Officer.",
+                "You are the Risk & Anti-Manipulation Officer on the AlphaLoop",
+                "You are the Bull Researcher on the AlphaLoop Investment Committee.\nBuild the strongest, most disciplined bullish/entry thesis",
+                "You are the Bear Researcher & Devil's Advocate on the AlphaLoop Investment Committee (applying TradingAgents",
             )
             is_stale_builtin = (
                 not db_prompt
                 or any(db_prompt.startswith(p) for p in legacy_seeded_prefixes)
                 or (name == "cio_judge" and ("verdict_headline" not in db_prompt or "earnings_forecast" not in db_prompt))
                 or (name == "radar_risk" and "stabilization_status" not in db_prompt)
+                or (name in ("bull_researcher", "bear_devil_advocate") and "Track A" not in db_prompt)
             )
             instructions = base.instructions if is_stale_builtin else db_prompt
             steps = max(1, min(int(row.max_turns or base.steps), 12))
@@ -251,11 +286,55 @@ def load_skill_specs() -> dict[str, SkillSpec]:
     for md in sorted(skills_dir.glob("*/SKILL.md")):
         meta, body = _parse_frontmatter(md.read_text(encoding="utf-8"))
         name = meta.get("name") or md.parent.name
+        default_tracks = (
+            ["fundamental_deep"]
+            if name == "earnings-channel-check"
+            else ["tactical_momentum"]
+            if name == "short-term-catalyst-radar"
+            else ["all"]
+        )
         specs[name] = SkillSpec(
             name=name,
             description=meta.get("description") or "",
             markets=_parse_list(meta.get("markets")) or ["all"],
             instructions=body,
+            tracks=_parse_list(meta.get("tracks")) or default_tracks,
+            enabled=True,
+            is_builtin=True,
+            db_id=None,
+        )
+    return specs
+
+
+def load_effective_skill_specs(db: Any | None = None, tenant_id: int | None = None) -> dict[str, SkillSpec]:
+    """Overlay tenant-configured DB ResearchSkill rows onto built-in SKILL.md definitions."""
+    specs = load_skill_specs()
+    if db is None:
+        return specs
+    try:
+        from app.models.research_extensions import ResearchSkill
+
+        q = db.query(ResearchSkill)
+        if tenant_id is not None:
+            q = q.filter((ResearchSkill.tenant_id == tenant_id) | (ResearchSkill.tenant_id.is_(None)))
+        rows = q.order_by(ResearchSkill.id.asc()).all()
+    except Exception:
+        return specs
+
+    for row in rows:
+        name = (row.name or "").strip()
+        if not name:
+            continue
+        is_builtin = name in specs
+        specs[name] = SkillSpec(
+            name=name,
+            description=(row.description or "").strip() or (specs[name].description if is_builtin else ""),
+            markets=list(row.markets) if isinstance(row.markets, list) and row.markets else ["all"],
+            instructions=(row.instructions or "").strip() or (specs[name].instructions if is_builtin else ""),
+            tracks=list(row.tracks) if isinstance(row.tracks, list) and row.tracks else ["all"],
+            enabled=bool(row.enabled),
+            is_builtin=is_builtin,
+            db_id=row.id,
         )
     return specs
 
@@ -264,27 +343,36 @@ def select_skills_for_market(
     market: str,
     asset_subtype: str | None = None,
     research_track: str | None = None,
+    db: Any | None = None,
+    tenant_id: int | None = None,
 ) -> list[SkillSpec]:
-    """Return applicable Research Skills for the target market, asset subtype, and V5 research track."""
-    all_skills = load_skill_specs()
+    """Return applicable enabled Research Skills (built-in + tenant DB overrides/customs)."""
+    all_skills = load_effective_skill_specs(db=db, tenant_id=tenant_id)
     mkt = (market or "crypto").strip().lower()
     sub = (asset_subtype or "").strip().lower()
     track = (research_track or "").strip().lower()
     selected: list[SkillSpec] = []
-    for name in ("full-analysis", "thesis-review"):
-        if name in all_skills:
-            selected.append(all_skills[name])
-    if track == "fundamental_deep" and "earnings-channel-check" in all_skills:
-        selected.append(all_skills["earnings-channel-check"])
-    elif track == "tactical_momentum" and "short-term-catalyst-radar" in all_skills:
-        selected.append(all_skills["short-term-catalyst-radar"])
-    if sub == "crypto_dex" and "crypto-dex-token" in all_skills:
-        selected.append(all_skills["crypto-dex-token"])
+
+    def _track_matches(sk: SkillSpec) -> bool:
+        tr = [str(t).lower() for t in (sk.tracks or ["all"])]
+        return "all" in tr or (bool(track) and track in tr)
+
+    def _market_matches(sk: SkillSpec) -> bool:
+        ms = [str(m).lower() for m in (sk.markets or ["all"])]
+        if "all" in ms:
+            return True
+        if sub and sub in ms:
+            return True
+        return mkt in ms
+
+    for name in ("full-analysis", "thesis-review", "earnings-channel-check", "short-term-catalyst-radar", "crypto-dex-token"):
+        sk = all_skills.get(name)
+        if sk and sk.enabled and _track_matches(sk) and _market_matches(sk):
+            selected.append(sk)
+
     for skill in all_skills.values():
-        if skill in selected:
+        if skill in selected or not skill.enabled:
             continue
-        if skill.name in ("earnings-channel-check", "short-term-catalyst-radar"):
-            continue
-        if mkt in skill.markets:
+        if _track_matches(skill) and _market_matches(skill):
             selected.append(skill)
     return selected

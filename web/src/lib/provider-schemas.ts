@@ -245,6 +245,36 @@ const NEWS_PROVIDERS: ProviderSchema[] = [
       { key: "api_key", label: "API Key", type: "password", required: true, placeholder: "Finnhub Free 60/min Token" },
     ],
   },
+  {
+    category: "news", name: "bocha_search", label: "博查 Bocha AI 全网搜索（中文强推）",
+    badge: { text: "AI 深度全网调研", tone: "optional" },
+    configFields: [
+      { key: "timeout_s", label: "超时秒数", type: "number", defaultValue: "8", placeholder: "8" },
+    ],
+    credentialFields: [
+      { key: "api_key", label: "Bocha API Key", type: "password", required: true, placeholder: "sk-..." },
+    ],
+  },
+  {
+    category: "news", name: "tavily_search", label: "Tavily AI 全网搜索（全球中英）",
+    badge: { text: "AI 深度全网调研", tone: "optional" },
+    configFields: [
+      { key: "timeout_s", label: "超时秒数", type: "number", defaultValue: "8", placeholder: "8" },
+    ],
+    credentialFields: [
+      { key: "api_key", label: "Tavily API Key", type: "password", required: true, placeholder: "tvly-..." },
+    ],
+  },
+  {
+    category: "news", name: "brave_search", label: "Brave Web Search API",
+    badge: { text: "全球开放索引", tone: "optional" },
+    configFields: [
+      { key: "timeout_s", label: "超时秒数", type: "number", defaultValue: "8", placeholder: "8" },
+    ],
+    credentialFields: [
+      { key: "api_key", label: "Brave Subscription Token", type: "password", required: true, placeholder: "BSA..." },
+    ],
+  },
 ];
 
 const SOCIAL_PROVIDERS: ProviderSchema[] = [
@@ -653,6 +683,21 @@ export const CONNECTION_META: Record<string, ConnectionMeta> = {
     purpose: "美股公司财报、公告与英文财经快讯源（免费档 60 次/分钟），做美股投研时按需接入。",
     href: "https://finnhub.io/dashboard",
     hrefLabel: "去 Finnhub 免费拿 Key",
+  },
+  "news/bocha_search": {
+    purpose: "博查中文 AI 搜索引擎：专为中文公司官网、招投标、建厂扩产、渠道新闻与产业链调研优化，启用后「草根产业调研」与「涨跌溯源」自动升级。",
+    href: "https://open.bochaai.com/",
+    hrefLabel: "去博查开放平台拿 Key",
+  },
+  "news/tavily_search": {
+    purpose: "Tavily AI 专为多智能体打造的全球实时全网搜索（每月 1000 次免费额度），支持美股/港股/Crypto 全网官网与深度报道检索。",
+    href: "https://app.tavily.com/",
+    hrefLabel: "去 Tavily 免费拿 Key",
+  },
+  "news/brave_search": {
+    purpose: "Brave 独立全球网页索引 API，适合补充海外项目官网、公告、链上与英文研报线索。",
+    href: "https://brave.com/search/api/",
+    hrefLabel: "去 Brave Search API",
   },
 
   // Onchain

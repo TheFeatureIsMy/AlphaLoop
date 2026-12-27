@@ -28,14 +28,14 @@ def test_catalog_sync_presets_and_toggle(client):
     cat = client.get("/api/agents/catalog")
     assert cat.status_code == 200
     body = cat.json()
-    assert body["engine"] == "tradingagents_v3_native"
-    assert len(body["tools"]) == 10
-    assert len(body["skills"]) >= 5
-    assert len(body["presets"]) == 6
+    assert body["engine"] == "tradingagents_v5_dual_track"
+    assert len(body["tools"]) >= 15
+    assert len(body["skills"]) >= 7
+    assert len(body["presets"]) == 9
 
     sync = client.post("/api/agents/sync-presets", json={})
     assert sync.status_code == 200
-    assert len(sync.json()["created"]) == 6
+    assert len(sync.json()["created"]) == 9
 
     agents = client.get("/api/agents").json()["agents"]
     quant = next(a for a in agents if a["name"] == "quant")

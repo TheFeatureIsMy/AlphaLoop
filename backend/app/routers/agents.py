@@ -21,16 +21,19 @@ from app.models.agent_signal import AgentProfile
 from app.security.deps import get_current_tenant_id
 from app.services.command_bus import CommandBusService
 from app.services.research.spec_loader import (
+    ACTIVE_V5_BUILTIN_NAMES,
     BUILTIN_STAGE_MAP,
+    BUILTIN_TRACK_MAP,
     TOOL_METADATA_CN,
     load_agent_specs,
+    load_effective_skill_specs,
     load_skill_specs,
 )
 from app.services.research.tool_registry import TOOL_DEFINITIONS
 
 router = APIRouter(prefix="/api/agents", tags=["agent-platform"])
 
-RUNTIME_TYPES = ("native", "tradingagents", "qoder", "claude-code")
+RUNTIME_TYPES = ("native", "tradingagents")
 PERMISSION_MODES = ("readonly", "approval", "auto")
 TRIGGER_TYPES = ("manual", "schedule", "event")
 OUTPUT_TARGETS = ("inbox", "signals", "growth")
@@ -103,20 +106,32 @@ class AgentUpsertRequest(BaseModel):
 
 class SyncPresetsRequest(BaseModel):
     reset_name: str | None = None
+    upgrade_stale: bool = True
+
+
+class SkillUpsertRequest(BaseModel):
+    name: str
+    description: str = ""
+    markets: list[str] = Field(default_factory=lambda: ["all"])
+    tracks: list[str] = Field(default_factory=lambda: ["all"])
+    instructions: str
+    enabled: bool = True
 
 
 def _profile_dict(p: AgentProfile, builtin_names: set[str] | None = None) -> dict:
-    builtins = builtin_names if builtin_names is not None else set(BUILTIN_STAGE_MAP.keys())
+    builtins = builtin_names if builtin_names is not None else set(ACTIVE_V5_BUILTIN_NAMES)
     stage = BUILTIN_STAGE_MAP.get(p.name, p.kind if p.kind in ("specialist", "bull", "bear", "judge", "hunter") else "specialist")
+    track = BUILTIN_TRACK_MAP.get(p.name, "custom")
     return {
         "id": p.id,
         "name": p.name,
         "kind": p.kind,
         "stage": stage,
+        "track": track,
         "is_builtin": p.name in builtins,
         "status": p.status,
         "description": p.description,
-        "runtime_type": "native" if p.runtime_type in ("native", "tradingagents") else p.runtime_type,
+        "runtime_type": "native",
         "model": p.model,
         "cwd": p.cwd,
         "watch_symbols": _parse_watch_symbols(p.cwd),
@@ -132,10 +147,14 @@ def _profile_dict(p: AgentProfile, builtin_names: set[str] | None = None) -> dic
 
 
 @router.get("/catalog")
-def get_agent_framework_catalog():
-    """Return live MCP tools, Research Skills, and builtin TradingAgents v3 role presets."""
+def get_agent_framework_catalog(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Return live built-in + external MCP tools, effective Research Skills, and V5 Dual-Track presets."""
+    tid = _tenant_int(tenant_raw)
     specs = load_agent_specs()
-    skills = load_skill_specs()
+    skills = load_effective_skill_specs(db=db, tenant_id=tid)
 
     tools = []
     for tool_name, schema in TOOL_DEFINITIONS.items():
@@ -144,14 +163,40 @@ def get_agent_framework_catalog():
             "name": tool_name,
             "label": meta.get("label") or tool_name,
             "description": meta.get("desc") or schema.get("description") or "",
+            "source": "builtin",
         })
+
+    # Append discovered tools from enabled external MCP servers
+    try:
+        from app.models.research_extensions import ExternalMcpServer
+
+        q = db.query(ExternalMcpServer).filter(ExternalMcpServer.enabled.is_(True))
+        if tid is not None:
+            q = q.filter((ExternalMcpServer.tenant_id == tid) | (ExternalMcpServer.tenant_id.is_(None)))
+        for srv in q.order_by(ExternalMcpServer.id.asc()).all():
+            for dt in (srv.discovered_tools or []):
+                tname = str(dt.get("name") or "").strip()
+                if not tname:
+                    continue
+                tools.append({
+                    "name": f"mcp:{srv.name}:{tname}",
+                    "label": f"[MCP · {srv.label}] {tname}",
+                    "description": str(dt.get("description") or f"外部 MCP 服务器 {srv.label} 提供的工具"),
+                    "source": f"mcp:{srv.name}",
+                })
+    except Exception:
+        pass
 
     skill_items = [
         {
+            "id": sk.db_id,
             "name": sk.name,
             "description": sk.description,
             "markets": sk.markets,
+            "tracks": sk.tracks,
             "instructions": sk.instructions,
+            "enabled": sk.enabled,
+            "is_builtin": sk.is_builtin,
         }
         for sk in skills.values()
     ]
@@ -161,16 +206,18 @@ def get_agent_framework_catalog():
             "name": sp.name,
             "label": sp.label,
             "stage": sp.stage,
+            "track": BUILTIN_TRACK_MAP.get(sp.name, "custom"),
             "description": sp.description,
             "tier": sp.tier,
             "tools": sp.tools,
             "steps": sp.steps,
             "instructions": sp.instructions,
         }
-        for sp in specs.values()
+        for name, sp in specs.items()
+        if name in ACTIVE_V5_BUILTIN_NAMES
     ]
     return {
-        "engine": "tradingagents_v3_native",
+        "engine": "tradingagents_v5_dual_track",
         "tools": tools,
         "skills": skill_items,
         "presets": presets,
@@ -182,13 +229,23 @@ def sync_builtin_presets(
     body: SyncPresetsRequest | None = None,
     db: Session = Depends(get_db),
 ):
-    """Seed missing builtin TradingAgents v3 role profiles (or reset one builtin role to .md default)."""
+    """Seed missing V5 Dual-Track presets, archive legacy orphan `news_macro`, and optionally upgrade stale builtin rows."""
     specs = load_agent_specs()
     req = body or SyncPresetsRequest()
     created: list[str] = []
     reset_done: list[str] = []
+    archived: list[str] = []
 
-    for name, sp in specs.items():
+    # Archive legacy orphan news_macro replaced by Track A field_researcher & Track B catalyst_tracer
+    legacy_nm = db.scalar(select(AgentProfile).where(AgentProfile.name == "news_macro"))
+    if legacy_nm is not None and legacy_nm.status != "archived":
+        legacy_nm.status = "archived"
+        archived.append("news_macro")
+
+    for name in ACTIVE_V5_BUILTIN_NAMES:
+        sp = specs.get(name)
+        if sp is None:
+            continue
         existing = db.scalar(select(AgentProfile).where(AgentProfile.name == name))
         if existing is None:
             profile = AgentProfile(
@@ -208,19 +265,135 @@ def sync_builtin_presets(
             )
             db.add(profile)
             created.append(name)
-        elif req.reset_name and req.reset_name == name:
-            existing.kind = sp.stage
-            existing.status = "active"
-            existing.description = f"{sp.label} · {sp.description}".strip(" ·")
-            existing.runtime_type = "native"
-            existing.model = sp.tier
-            existing.allowed_tools = list(sp.tools)
-            existing.max_turns = sp.steps
-            existing.system_prompt = sp.instructions
-            reset_done.append(name)
+        else:
+            should_reset = bool(req.reset_name and req.reset_name == name)
+            should_upgrade = bool(req.upgrade_stale and not req.reset_name)
+            if should_reset or should_upgrade:
+                # Only upgrade if explicitly resetting OR existing row is stale legacy boilerplate
+                db_p = (existing.system_prompt or "").strip()
+                is_stale = (
+                    not db_p
+                    or (name == "cio_judge" and "earnings_forecast" not in db_p)
+                    or (name == "radar_risk" and "stabilization_status" not in db_p)
+                    or (name in ("bull_researcher", "bear_devil_advocate") and "Track A" not in db_p)
+                    or db_p.startswith("You are the Quantitative & Market Structure Analyst")
+                    or db_p.startswith("You are AlphaLoop's Senior Quantitative")
+                )
+                if should_reset or is_stale:
+                    existing.kind = sp.stage
+                    if should_reset:
+                        existing.status = "active"
+                    existing.description = f"{sp.label} · {sp.description}".strip(" ·")
+                    existing.runtime_type = "native"
+                    existing.model = sp.tier
+                    existing.allowed_tools = list(sp.tools)
+                    existing.max_turns = sp.steps
+                    existing.system_prompt = sp.instructions
+                    reset_done.append(name)
 
     db.commit()
-    return {"created": created, "reset": reset_done, "total_presets": len(specs)}
+    return {
+        "created": created,
+        "reset": reset_done,
+        "archived": archived,
+        "total_presets": len(ACTIVE_V5_BUILTIN_NAMES),
+    }
+
+
+@router.get("/skills")
+def list_research_skills(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """List all effective Research Skills (built-in SKILL.md overlaid with tenant DB rows)."""
+    tid = _tenant_int(tenant_raw)
+    skills = load_effective_skill_specs(db=db, tenant_id=tid)
+    return {
+        "skills": [
+            {
+                "id": sk.db_id,
+                "name": sk.name,
+                "description": sk.description,
+                "markets": sk.markets,
+                "tracks": sk.tracks,
+                "instructions": sk.instructions,
+                "enabled": sk.enabled,
+                "is_builtin": sk.is_builtin,
+            }
+            for sk in skills.values()
+        ]
+    }
+
+
+@router.post("/skills")
+def upsert_research_skill(
+    body: SkillUpsertRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Create a new custom Research Skill or override a built-in skill for the current tenant."""
+    from app.models.research_extensions import ResearchSkill
+
+    tid = _tenant_int(tenant_raw)
+    clean_name = body.name.strip().lower().replace(" ", "-")
+    if not clean_name or len(clean_name) > 96:
+        raise HTTPException(422, "技能名称不能为空且不超过 96 字符")
+    if not body.instructions.strip():
+        raise HTTPException(422, "技能规则正文不能为空")
+
+    q = db.query(ResearchSkill).filter(ResearchSkill.name == clean_name)
+    q = q.filter(ResearchSkill.tenant_id == tid) if tid is not None else q.filter(ResearchSkill.tenant_id.is_(None))
+    row = q.first()
+    if row is None:
+        row = ResearchSkill(
+            tenant_id=tid,
+            name=clean_name,
+            description=body.description.strip(),
+            markets=body.markets or ["all"],
+            tracks=body.tracks or ["all"],
+            instructions=body.instructions.strip(),
+            enabled=bool(body.enabled),
+        )
+        db.add(row)
+    else:
+        row.description = body.description.strip()
+        row.markets = body.markets or ["all"]
+        row.tracks = body.tracks or ["all"]
+        row.instructions = body.instructions.strip()
+        row.enabled = bool(body.enabled)
+    db.commit()
+    db.refresh(row)
+    builtins = load_skill_specs()
+    return {
+        "id": row.id,
+        "name": row.name,
+        "description": row.description,
+        "markets": row.markets,
+        "tracks": row.tracks,
+        "instructions": row.instructions,
+        "enabled": row.enabled,
+        "is_builtin": row.name in builtins,
+    }
+
+
+@router.delete("/skills/{skill_name}")
+def delete_or_reset_research_skill(
+    skill_name: str,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Delete a custom skill or reset a built-in skill override back to its SKILL.md default."""
+    from app.models.research_extensions import ResearchSkill
+
+    tid = _tenant_int(tenant_raw)
+    q = db.query(ResearchSkill).filter(ResearchSkill.name == skill_name.strip())
+    q = q.filter(ResearchSkill.tenant_id == tid) if tid is not None else q.filter(ResearchSkill.tenant_id.is_(None))
+    row = q.first()
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    is_builtin = skill_name.strip() in load_skill_specs()
+    return {"deleted": True, "reset_to_builtin": is_builtin, "name": skill_name.strip()}
 
 
 @router.get("")

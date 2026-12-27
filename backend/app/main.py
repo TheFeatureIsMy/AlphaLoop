@@ -78,6 +78,7 @@ async def lifespan(app: FastAPI):
     import app.models.ai  # noqa: F401
     import app.models.research  # noqa: F401
     import app.models.research_v2  # noqa: F401
+    import app.models.research_extensions  # noqa: F401
     import app.models.dryrun  # noqa: F401
     import app.models.provider_config  # noqa: F401
     import app.domain.strategy_group  # noqa: F401

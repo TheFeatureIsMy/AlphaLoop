@@ -690,6 +690,7 @@ export interface AgentProfile {
   name: string;
   kind: string;
   stage?: string;                // specialist | bull | bear | judge | hunter
+  track?: string;                // fundamental_deep | tactical_momentum | debate | verdict | custom
   is_builtin?: boolean;
   status: string;                // active | paused | archived
   description: string | null;
@@ -737,14 +738,49 @@ export interface AgentTask {
   completed_at: string | null;
 }
 
+export interface ResearchSkillItem {
+  id?: number | null;
+  name: string;
+  description: string;
+  markets: string[];
+  tracks?: string[];
+  instructions: string;
+  enabled?: boolean;
+  is_builtin?: boolean;
+}
+
+export interface ExternalMcpToolMeta {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface ExternalMcpServerItem {
+  id: number;
+  name: string;
+  label: string;
+  base_url: string;
+  transport: string;
+  has_credentials: boolean;
+  custom_headers: Record<string, string>;
+  discovered_tools: ExternalMcpToolMeta[];
+  enabled: boolean;
+  auto_attach_tracks: string[];
+  status: string;
+  last_error?: string | null;
+  last_checked_at?: string | null;
+  created_at?: string | null;
+}
+
 export interface AgentFrameworkCatalog {
   engine: string;
-  tools: Array<{ name: string; label: string; description: string }>;
-  skills: Array<{ name: string; description: string; markets: string[]; instructions: string }>;
+  tools: Array<{ name: string; label: string; description: string; source?: string }>;
+  skills: ResearchSkillItem[];
   presets: Array<{
     name: string;
     label: string;
     stage: string;
+    track?: string;
     description: string;
     tier: string;
     tools: string[];

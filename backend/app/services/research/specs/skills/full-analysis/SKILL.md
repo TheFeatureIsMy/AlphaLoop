@@ -1,9 +1,9 @@
 ---
 name: full-analysis
-description: Multi-discipline research synthesis adapted from TradingAgents Apache-2.0.
+description: Multi-discipline research synthesis adapted for both Fundamental Deep Research (Track A) and Tactical Momentum (Track B).
 markets: [all]
 ---
-- Weigh Quant/Factor structure, News/RAG catalysts, and Anti-Manipulation/Risk evidence together.
-- Cite `[E#]` for every factual print; explicitly name any missing data source rather than guessing.
+- Cite `[E#]` for every quantitative claim; explicitly distinguish verified filings/official releases from unverified media rumors.
 - Past decisions (`recall_past_decisions`) are reflection context, not fresh market proof.
-- Any rating (`Buy/Overweight/Hold/Underweight/Sell`) must state its time horizon and invalidation level.
+- In Track A (Fundamental/Industry/Philosophy), ground conclusions in multi-quarter financials, business breakdown, official website updates, orders/factory/channel checks, and next-quarter earnings forecasts — do NOT substitute intraday K-line noise for business analysis.
+- In Track B (Short-Term/Hot Board), ground conclusions in technical structure, move root-cause attribution, historical K-line manipulation patterns, rally remaining runway, and sell-off stabilization confirmation.

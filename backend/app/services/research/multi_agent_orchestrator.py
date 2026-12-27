@@ -108,34 +108,39 @@ async def _plan_investigative_queries(
 
     if track == "fundamental_deep":
         fallback = [
-            f"{target_label} 订单 客户 销售渠道 出货量",
-            f"{target_label} 建厂 扩产 产能利用率 投产进度",
-            f"{target_label} 财报 业绩预测 毛利率 现金流",
-            f"{target_label} 产业链 上下游价格 竞争格局 市场份额",
+            f"{target_label} 订单 客户",
+            f"{target_label} 建厂 产能",
+            f"{target_label} 2026 业绩",
+            f"{target_label} 毛利率 竞争",
         ]
         planner_sys = (
-            "你是顶级买方产业与基本面研究员。请根据目标公司/行业，自主规划 4 条精准的开放网络调研检索词，"
-            "分别覆盖：1) 订单/核心客户/销售渠道；2) 建厂扩产/产能进度；3) 产业链上下游成本与竞争格局；4) 下一季度财报业绩前瞻/新产品催化。"
-            "仅返回 JSON 字符串数组，例如 [\"词1\", \"词2\", \"词3\", \"词4\"]，不要解释。"
+            "你是顶级买方产业与基本面研究员。请根据目标公司/行业，自主规划 4 条**极简、高命中率**的搜索引擎检索词，"
+            "分别覆盖：1) 订单/核心客户；2) 建厂/扩产产能；3) 上下游成本与竞争；4) 下季业绩/新产品。\n"
+            "【硬性要求】每条检索词只能包含 2 到 3 个核心词（用空格分隔，总长度不超过 16 字，严禁堆砌 5 个以上关键词，严禁加引号！）。"
+            "例如 [\"宁德时代 订单 客户\", \"宁德时代 建厂 产能\", \"宁德时代 毛利率 碳酸锂\", \"宁德时代 2026 业绩\"]。"
+            "仅返回 JSON 字符串数组，不要解释。"
         )
     else:
-        move_dir = "暴涨 涨停 异动 原因" if (isinstance(chg, (int, float)) and chg >= 3) else "暴跌 大跌 承压 利空 原因" if (isinstance(chg, (int, float)) and chg <= -3) else "异动 催化 消息面 原因"
+        move_kw = "暴涨 原因" if (isinstance(chg, (int, float)) and chg >= 3) else "大跌 原因" if (isinstance(chg, (int, float)) and chg <= -3) else "异动 催化"
         if market == "crypto":
             base = symbol.split("/")[0]
             fallback = [
-                f'"{target_label}" OR "{base}" (listing OR airdrop OR pump OR dump OR unlock OR partnership)',
-                f"{target_label} {base} {move_dir}",
-                f'"{base}" crypto whale OR funding OR Binance OR roadmap',
+                f"{target_label} {base} news",
+                f"{base} Binance listing",
+                f"{base} token unlock",
             ]
         else:
             fallback = [
-                f"{target_label} {move_dir}",
-                f"{target_label} 资金流向 龙虎榜 机构 研报 催化",
-                f"{target_label} 最新公告 订单 政策 利好 利空",
+                f"{target_label} {move_kw}",
+                f"{target_label} 资金 异动",
+                f"{target_label} 最新公告 订单",
             ]
         planner_sys = (
-            "你是资深短期异动与事件驱动交易侦探。请根据目标资产和最新涨跌，自主规划 3 条精准的开放网络溯源检索词，"
-            "用于查明推动它大幅上涨或下跌的真实根因、催化真伪、解锁/减持/主力资金或行业事件。仅返回 JSON 字符串数组，不要解释。"
+            "你是资深短期异动与事件驱动交易侦探。请根据目标资产和最新涨跌，自主规划 3 条**极简、高命中率**的搜索引擎检索词，"
+            "查明推动它大幅上涨或下跌的真实根因（上币/解锁/公告/资金/行业催化）。\n"
+            "【硬性要求】每条检索词只能包含 2 到 3 个核心词（用空格分隔，英文币种优先用英文短词，严禁堆砌 5 个以上词或引号！）。"
+            "例如 [\"Magma Finance Sui\", \"MAGMA Binance\", \"MAGMA token unlock\"]。"
+            "仅返回 JSON 字符串数组，不要解释。"
         )
 
     planner_user = (
@@ -618,7 +623,13 @@ async def run_multi_agent_research(
     track_label = _TRACK_LABELS.get(track, track)
 
     specs = load_effective_agent_specs(db)
-    skills = select_skills_for_market(market, asset_subtype=asset_subtype, research_track=track)
+    skills = select_skills_for_market(
+        market,
+        asset_subtype=asset_subtype,
+        research_track=track,
+        db=db,
+        tenant_id=tenant_id,
+    )
     skills_block = "\n\n".join(f"### Skill: {s.name}\n{s.instructions}" for s in skills)
     market_profile_label = _MARKET_PROFILE_LABELS.get(
         (asset_subtype or market or "crypto").lower(),
@@ -721,6 +732,34 @@ async def run_multi_agent_research(
                 unique_tool_owner[t] = sp.name
                 routed_tools_flat.append(t)
 
+    # Auto-attach enabled External MCP server tools configured for the active track
+    try:
+        from app.models.research_extensions import ExternalMcpServer
+
+        mq = db.query(ExternalMcpServer).filter(
+            ExternalMcpServer.enabled.is_(True),
+            ExternalMcpServer.status == "active",
+        )
+        if tenant_id is not None:
+            mq = mq.filter((ExternalMcpServer.tenant_id == tenant_id) | (ExternalMcpServer.tenant_id.is_(None)))
+        ext_owner = "field_researcher" if track == "fundamental_deep" else "catalyst_tracer"
+        if ext_owner not in routed_plan and active_specialists:
+            ext_owner = active_specialists[0].name
+        for srv in mq.order_by(ExternalMcpServer.id.asc()).all():
+            attach = [str(x).lower() for x in (srv.auto_attach_tracks or [])]
+            if "all" in attach or track in attach:
+                for dt in (srv.discovered_tools or [])[:2]:
+                    tname = str(dt.get("name") or "").strip()
+                    if not tname:
+                        continue
+                    full_mcp = f"mcp:{srv.name}:{tname}"
+                    if full_mcp not in unique_tool_owner:
+                        unique_tool_owner[full_mcp] = ext_owner
+                        routed_tools_flat.append(full_mcp)
+                        routed_plan.setdefault(ext_owner, []).append(full_mcp)
+    except Exception:
+        pass
+
     planner_tokens = 0
     if "web_investigate_search" in unique_tool_owner:
         _emit_stage(
@@ -755,6 +794,14 @@ async def run_multi_agent_research(
                 targs["asset_meta"] = asset_meta
         elif tname == "web_investigate_search" and planned_queries:
             targs["queries"] = list(planned_queries)
+            targs["recency"] = "90d" if track == "fundamental_deep" else "30d"
+        elif tname.startswith("mcp:"):
+            targs = {
+                "symbol": symbol,
+                "market": market,
+                "query": f"{display_name or symbol} {clean_q}".strip()[:120],
+                "user_prompt": clean_q,
+            }
         res = await tool_reg.execute(tname, targs, agent=owner_agent)
         # Preserve rich multi-quarter financial / official site / web findings context
         data_cap = 1800 if tname in ("get_financial_statements", "web_investigate_search", "fetch_company_official_site", "get_brokerage_consensus") else 1100
@@ -782,7 +829,57 @@ async def run_multi_agent_research(
             if isinstance(item, tuple):
                 tool_blocks_by_name[item[0]] = item[1]
 
-    # Shared compact cross-agent baseline so every specialist (e.g. radar_risk) sees [E1] price/vol/funding!
+    # ── Stage 1.5: Autonomous Evidence-Gap Self-Check & 1-Round Follow-Up Investigation ──
+    followup_tokens = 0
+    if ledger.entries and not is_board:
+        gap_baseline = "\n".join(ledger.to_citation_strings())
+        gap_sys = (
+            "你是买方投研总监，正在审阅第一轮刚采集到的实盘证据账本。请判断是否存在最关键的 1 个未解疑点或证据缺口"
+            "（例如：单季毛利率明显下滑的原因、暴涨/暴跌超过20%但新闻尚未解释根因、核心建厂/订单未获核实）。"
+            "若有，输出 1-2 条极简短词（每条2-3词，用空格分隔，不要引号）用于立刻补充二次全网追查；若证据已充分则输出空数组 []。"
+            "仅返回 JSON 字符串数组，例如 [\"宁德时代 毛利率 原因\"]。"
+        )
+        try:
+            gap_resp = await llm_service.chat(
+                [
+                    {"role": "system", "content": gap_sys},
+                    {"role": "user", "content": f"标的：{display_name or symbol} | 轨道：{track}\n第一轮证据：\n{gap_baseline[:2200]}"},
+                ],
+                temperature=0.15,
+                max_tokens=160,
+                provider_name=llm_provider,
+                role="fast",
+                model_override=llm_model,
+            )
+            followup_tokens = gap_resp.tokens_used
+            raw_g = (gap_resp.content or "").strip()
+            s_i, e_i = raw_g.find("["), raw_g.rfind("]")
+            if s_i != -1 and e_i > s_i:
+                fu_qs = [str(x).strip() for x in json.loads(raw_g[s_i : e_i + 1]) if isinstance(x, str) and len(str(x).strip()) >= 3][:2]
+                if fu_qs:
+                    planned_queries.extend(q for q in fu_qs if q not in planned_queries)
+                    _emit_stage(
+                        "gathering_tools",
+                        f"发现首轮证据疑点，正在自主发起第二轮追查检索（{' / '.join(fu_qs)}）…",
+                    )
+                    fu_owner = "field_researcher" if track == "fundamental_deep" else "catalyst_tracer"
+                    fu_res = await tool_reg.execute(
+                        "web_investigate_search",
+                        {"symbol": symbol, "market": market, "queries": fu_qs, "recency": "60d" if track == "fundamental_deep" else "30d"},
+                        agent=fu_owner,
+                    )
+                    fu_block = (
+                        f"[{fu_res.get('evidence_id')}] web_investigate_search(二轮追查): {fu_res.get('summary')}\n"
+                        f"{json.dumps(fu_res.get('data'), ensure_ascii=False)[:1800]}"
+                    )
+                    tool_blocks_by_name["web_investigate_followup"] = fu_block
+                    for sp in active_specialists:
+                        if sp.name in (fu_owner, "financial_analyst", "quant"):
+                            routed_plan.setdefault(sp.name, []).append("web_investigate_followup")
+        except Exception as exc:
+            logger.debug("Stage 1.5 follow-up check skipped: %s", exc)
+
+    # Shared compact cross-agent baseline so every specialist sees [E1..E#] including follow-up!
     shared_baseline_summary = "\n".join(ledger.to_citation_strings())
     specialist_evidence_map: dict[str, list[str]] = {}
     for sp in active_specialists:
@@ -822,7 +919,7 @@ async def run_multi_agent_research(
         return_exceptions=True,
     )
 
-    total_tokens = planner_tokens
+    total_tokens = planner_tokens + followup_tokens
     specialist_briefs: dict[str, dict[str, str]] = {}
     for sp, res in zip(active_specialists, specialist_results):
         if isinstance(res, Exception):

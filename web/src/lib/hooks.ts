@@ -37,6 +37,8 @@ import type {
   AIResearchRun,
   AgentFrameworkCatalog,
   AgentProfile,
+  ExternalMcpServerItem,
+  ResearchSkillItem,
   AgentTask,
   StrategyRunView,
   AdminProvider,
@@ -1414,11 +1416,97 @@ export function useSyncAgentPresets() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (resetName?: string) =>
-      api.post<{ created: string[]; reset: string[]; total_presets: number }>(
+      api.post<{ created: string[]; reset: string[]; archived?: string[]; total_presets: number }>(
         "/api/agents/sync-presets",
-        resetName ? { reset_name: resetName } : {}
+        resetName ? { reset_name: resetName } : { upgrade_stale: true }
       ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["agents"] }),
+  });
+}
+
+export function useUpsertResearchSkill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      name: string;
+      description: string;
+      markets: string[];
+      tracks: string[];
+      instructions: string;
+      enabled: boolean;
+    }) => api.post<ResearchSkillItem>("/api/agents/skills", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["agents"] }),
+  });
+}
+
+export function useDeleteResearchSkill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) =>
+      api.del<{ deleted: boolean; reset_to_builtin: boolean }>(`/api/agents/skills/${encodeURIComponent(name)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["agents"] }),
+  });
+}
+
+export function useExternalMcpServers() {
+  return useQuery({
+    placeholderData: keepPreviousData,
+    queryKey: ["mcp", "servers"],
+    queryFn: () => api.get<{ servers: ExternalMcpServerItem[] }>("/api/mcp/servers"),
+    select: (d) => d.servers ?? [],
+    staleTime: 30_000,
+  });
+}
+
+export function useCreateExternalMcpServer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Record<string, unknown>) => api.post<ExternalMcpServerItem>("/api/mcp/servers", body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["mcp", "servers"] });
+      qc.invalidateQueries({ queryKey: ["agents", "catalog"] });
+    },
+  });
+}
+
+export function useUpdateExternalMcpServer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }: { id: number } & Record<string, unknown>) =>
+      api.put<ExternalMcpServerItem>(`/api/mcp/servers/${id}`, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["mcp", "servers"] });
+      qc.invalidateQueries({ queryKey: ["agents", "catalog"] });
+    },
+  });
+}
+
+export function useDeleteExternalMcpServer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => api.del(`/api/mcp/servers/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["mcp", "servers"] });
+      qc.invalidateQueries({ queryKey: ["agents", "catalog"] });
+    },
+  });
+}
+
+export function useTestExternalMcpServer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) =>
+      api.post<{
+        ok: boolean;
+        latency_ms?: number;
+        tools_count: number;
+        error?: string | null;
+        server: ExternalMcpServerItem;
+      }>(`/api/mcp/servers/${id}/test`, {}),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["mcp", "servers"] });
+      qc.invalidateQueries({ queryKey: ["agents", "catalog"] });
+    },
   });
 }
 

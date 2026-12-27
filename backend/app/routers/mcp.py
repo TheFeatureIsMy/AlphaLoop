@@ -128,3 +128,201 @@ def rotate_token(body: McpTokenRotateRequest, db: Session = Depends(get_db)):
     result = svc.rotate_token(reason=body.reason)
     db.commit()
     return result
+
+
+# ══════════════════════════════════════════════════════════════════════
+# External MCP Client Server Registry (mounted into Research Agents)
+# ══════════════════════════════════════════════════════════════════════
+
+
+class ExternalMcpServerUpsert(BaseModel):
+    name: str
+    label: str
+    base_url: str
+    api_key: str | None = None
+    auth_header: str | None = None
+    custom_headers: dict[str, str] = {}
+    enabled: bool = True
+    auto_attach_tracks: list[str] = []
+
+
+def _serialize_ext_mcp(srv: Any) -> dict[str, Any]:
+    return {
+        "id": srv.id,
+        "name": srv.name,
+        "label": srv.label,
+        "base_url": srv.base_url,
+        "transport": srv.transport,
+        "has_credentials": bool(srv.credentials_encrypted),
+        "custom_headers": srv.custom_headers or {},
+        "discovered_tools": srv.discovered_tools or [],
+        "enabled": bool(srv.enabled),
+        "auto_attach_tracks": srv.auto_attach_tracks or [],
+        "status": srv.status,
+        "last_error": srv.last_error,
+        "last_checked_at": srv.last_checked_at.isoformat() if srv.last_checked_at else None,
+        "created_at": srv.created_at.isoformat() if srv.created_at else None,
+    }
+
+
+@router.get("/servers")
+def list_external_mcp_servers(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    from app.models.research_extensions import ExternalMcpServer
+
+    tid = parse_tenant_int(tenant_raw)
+    q = db.query(ExternalMcpServer)
+    if tid is not None:
+        q = q.filter((ExternalMcpServer.tenant_id == tid) | (ExternalMcpServer.tenant_id.is_(None)))
+    rows = q.order_by(ExternalMcpServer.id.asc()).all()
+    return {"servers": [_serialize_ext_mcp(r) for r in rows]}
+
+
+@router.post("/servers")
+def create_external_mcp_server(
+    body: ExternalMcpServerUpsert,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    from fastapi import HTTPException
+    from app.models.research_extensions import ExternalMcpServer
+    from app.services.mcp_client import validate_external_mcp_url
+    from app.services.providers.crypto import ProviderSecretCodec
+
+    tid = parse_tenant_int(tenant_raw)
+    clean_name = body.name.strip().lower().replace(" ", "-")
+    if not clean_name or len(clean_name) > 64:
+        raise HTTPException(422, "MCP 标识名称不能为空且不超过 64 字符")
+    try:
+        clean_url = validate_external_mcp_url(body.base_url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+    q = db.query(ExternalMcpServer).filter(ExternalMcpServer.name == clean_name)
+    q = q.filter(ExternalMcpServer.tenant_id == tid) if tid is not None else q.filter(ExternalMcpServer.tenant_id.is_(None))
+    if q.first() is not None:
+        raise HTTPException(409, f"已存在同名 MCP 服务器 '{clean_name}'")
+
+    creds: dict[str, str] = {}
+    if body.api_key and body.api_key.strip():
+        creds["api_key"] = body.api_key.strip()
+    if body.auth_header and body.auth_header.strip():
+        creds["auth_header"] = body.auth_header.strip()
+    enc = ProviderSecretCodec().encrypt_dict(creds, tenant_id=tid) if creds else None
+
+    srv = ExternalMcpServer(
+        tenant_id=tid,
+        name=clean_name,
+        label=body.label.strip() or clean_name,
+        base_url=clean_url,
+        transport="http_jsonrpc",
+        credentials_encrypted=enc,
+        custom_headers=body.custom_headers or {},
+        enabled=bool(body.enabled),
+        auto_attach_tracks=body.auto_attach_tracks or [],
+        status="untested",
+    )
+    db.add(srv)
+    db.commit()
+    db.refresh(srv)
+    return _serialize_ext_mcp(srv)
+
+
+@router.put("/servers/{server_id}")
+def update_external_mcp_server(
+    server_id: int,
+    body: ExternalMcpServerUpsert,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    from fastapi import HTTPException
+    from app.models.research_extensions import ExternalMcpServer
+    from app.services.mcp_client import validate_external_mcp_url
+    from app.services.providers.crypto import ProviderSecretCodec
+
+    tid = parse_tenant_int(tenant_raw)
+    srv = db.get(ExternalMcpServer, server_id)
+    if srv is None or (tid is not None and srv.tenant_id not in (tid, None)):
+        raise HTTPException(404, "外部 MCP 服务器不存在")
+    try:
+        srv.base_url = validate_external_mcp_url(body.base_url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+    srv.label = body.label.strip() or srv.name
+    srv.custom_headers = body.custom_headers or {}
+    srv.enabled = bool(body.enabled)
+    srv.auto_attach_tracks = body.auto_attach_tracks or []
+    if (body.api_key and body.api_key.strip()) or (body.auth_header and body.auth_header.strip()):
+        creds: dict[str, str] = {}
+        if body.api_key and body.api_key.strip():
+            creds["api_key"] = body.api_key.strip()
+        if body.auth_header and body.auth_header.strip():
+            creds["auth_header"] = body.auth_header.strip()
+        srv.credentials_encrypted = ProviderSecretCodec().encrypt_dict(creds, tenant_id=tid)
+    db.commit()
+    db.refresh(srv)
+    return _serialize_ext_mcp(srv)
+
+
+@router.delete("/servers/{server_id}")
+def delete_external_mcp_server(
+    server_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    from fastapi import HTTPException
+    from app.models.research_extensions import ExternalMcpServer
+
+    tid = parse_tenant_int(tenant_raw)
+    srv = db.get(ExternalMcpServer, server_id)
+    if srv is None or (tid is not None and srv.tenant_id not in (tid, None)):
+        raise HTTPException(404, "外部 MCP 服务器不存在")
+    db.delete(srv)
+    db.commit()
+    return {"deleted": True, "id": server_id}
+
+
+@router.post("/servers/{server_id}/test")
+async def test_external_mcp_server(
+    server_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Connect to external MCP server, run initialize + tools/list, and cache discovered tools."""
+    from datetime import datetime, timezone
+    from fastapi import HTTPException
+    from app.models.research_extensions import ExternalMcpServer
+    from app.services.mcp_client import ExternalMcpClient
+    from app.services.providers.crypto import ProviderSecretCodec
+
+    tid = parse_tenant_int(tenant_raw)
+    srv = db.get(ExternalMcpServer, server_id)
+    if srv is None or (tid is not None and srv.tenant_id not in (tid, None)):
+        raise HTTPException(404, "外部 MCP 服务器不存在")
+
+    creds = ProviderSecretCodec().decrypt_dict(srv.credentials_encrypted, tenant_id=srv.tenant_id) if srv.credentials_encrypted else None
+    result = await ExternalMcpClient(timeout_s=10.0).discover_tools(
+        srv.base_url,
+        credentials=creds,
+        custom_headers=srv.custom_headers or {},
+    )
+    srv.last_checked_at = datetime.now(timezone.utc)
+    if result.get("ok"):
+        srv.status = "active"
+        srv.last_error = None
+        srv.discovered_tools = result.get("tools") or []
+    else:
+        srv.status = "error"
+        srv.last_error = str(result.get("error") or "连接失败")[:240]
+    db.commit()
+    db.refresh(srv)
+    return {
+        "ok": bool(result.get("ok")),
+        "latency_ms": result.get("latency_ms"),
+        "tools_count": len(srv.discovered_tools or []),
+        "error": srv.last_error,
+        "server": _serialize_ext_mcp(srv),
+    }

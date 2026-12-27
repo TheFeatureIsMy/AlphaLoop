@@ -7,7 +7,9 @@ import {
   Check,
   Clock,
   Play,
+  Plug,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Sparkles,
@@ -23,18 +25,30 @@ import {
   useAgentTasks,
   useCancelAgentTask,
   useCreateAgent,
+  useCreateExternalMcpServer,
   useDeleteAgent,
+  useDeleteExternalMcpServer,
+  useDeleteResearchSkill,
+  useExternalMcpServers,
   useRunAgent,
   useSyncAgentPresets,
+  useTestExternalMcpServer,
   useToggleAgent,
   useUpdateAgent,
+  useUpdateExternalMcpServer,
+  useUpsertResearchSkill,
 } from "@/lib/hooks";
 import { useMarketScope } from "@/lib/market";
 import { useToast } from "@/lib/toast";
-import type { AgentFrameworkCatalog, AgentProfile } from "@/lib/types";
+import type {
+  AgentFrameworkCatalog,
+  AgentProfile,
+  ExternalMcpServerItem,
+  ResearchSkillItem,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type StudioTab = "pipeline" | "skills" | "runs";
+type StudioTab = "pipeline" | "skills" | "mcp" | "runs";
 
 const STAGE_LABEL: Record<string, string> = {
   specialist: "专精调研",
@@ -62,6 +76,7 @@ export default function AgentPlatformPage() {
   const { data: runtimes } = useAgentRuntimes();
   const { data: catalog } = useAgentCatalog();
   const { data: tasks } = useAgentTasks();
+  const { data: mcpServers } = useExternalMcpServers();
 
   const syncPresets = useSyncAgentPresets();
   const toggleAgent = useToggleAgent();
@@ -73,7 +88,8 @@ export default function AgentPlatformPage() {
   const [selectedId, setSelectedId] = useState<number | "new" | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [confirmCancelTaskId, setConfirmCancelTaskId] = useState<string | null>(null);
-  const [selectedSkillName, setSelectedSkillName] = useState<string | null>(null);
+  const [selectedSkillName, setSelectedSkillName] = useState<string | "new" | null>(null);
+  const [selectedMcpId, setSelectedMcpId] = useState<number | "new" | null>(null);
   const [testSymbol, setTestSymbol] = useState("");
 
   const activeAgents = useMemo(
@@ -102,25 +118,37 @@ export default function AgentPlatformPage() {
     }
   }, [catalog, selectedSkillName]);
 
+  useEffect(() => {
+    if (selectedMcpId === null && (mcpServers?.length ?? 0) > 0) {
+      setSelectedMcpId(mcpServers![0].id);
+    } else if (typeof selectedMcpId === "number" && !(mcpServers ?? []).some((m) => m.id === selectedMcpId)) {
+      setSelectedMcpId(mcpServers?.[0]?.id ?? null);
+    }
+  }, [mcpServers, selectedMcpId]);
+
   const selectedAgent = useMemo(
     () => (typeof selectedId === "number" ? activeAgents.find((a) => a.id === selectedId) ?? null : null),
     [activeAgents, selectedId]
   );
 
   const groupedRoster = useMemo(() => {
-    const s1 = activeAgents.filter((a) => (a.stage ?? a.kind) === "specialist" || a.kind === "research");
-    const s2 = activeAgents.filter((a) => {
+    const trackA = activeAgents.filter((a) =>
+      a.track === "fundamental_deep" || ["financial_analyst", "field_researcher", "valuation_moat"].includes(a.name)
+    );
+    const trackB = activeAgents.filter((a) =>
+      a.track === "tactical_momentum" || ["quant", "catalyst_tracer", "radar_risk"].includes(a.name)
+    );
+    const debate = activeAgents.filter((a) => {
       const s = a.stage ?? a.kind;
       return s === "bull" || s === "bear";
     });
-    const s3 = activeAgents.filter((a) => {
-      const s = a.stage ?? a.kind;
-      return s === "judge" || s === "hunter" || s === "signal" || s === "ops";
-    });
+    const usedIds = new Set([...trackA, ...trackB, ...debate].map((x) => x.id));
+    const verdictAndCustom = activeAgents.filter((a) => !usedIds.has(a.id));
     return [
-      { id: "s1", title: "Stage 1 · 专精调研席", items: s1 },
-      { id: "s2", title: "Stage 2 · 多空对抗席", items: s2 },
-      { id: "s3", title: "Stage 3 · CIO 终裁与巡检", items: s3 },
+      { id: "trackA", title: "Track A · 深度基本面与财报预测", items: trackA },
+      { id: "trackB", title: "Track B · 短线异动与 K 线识庄", items: trackB },
+      { id: "debate", title: "Stage 2 · 多空对抗席", items: debate },
+      { id: "s3", title: "Stage 3 · CIO 终裁与自定义席", items: verdictAndCustom },
     ];
   }, [activeAgents]);
 
@@ -129,10 +157,14 @@ export default function AgentPlatformPage() {
       onSuccess: (res) => {
         if (resetName) {
           notify("已恢复默认配置", `${resetName} 已还原为标准模板`, "bull");
-        } else if (res.created.length > 0) {
-          notify("已初始化标准编队", `新增 ${res.created.length} 个 TradingAgents 角色`, "bull");
+        } else if (res.created.length > 0 || res.reset.length > 0) {
+          notify(
+            "V5 双轨编队已同步",
+            `新增 ${res.created.length} 席 · 升级旧版 ${res.reset.length} 席`,
+            "bull"
+          );
         } else {
-          notify("编队已是最新", "全部标准角色已在库中", "bull");
+          notify("编队已是最新", "全部 9 席 V5 双轨角色已在库中", "bull");
         }
       },
       onError: (e) => notify("操作失败", e instanceof Error ? e.message : "请重试", "bear"),
@@ -140,8 +172,17 @@ export default function AgentPlatformPage() {
   };
 
   const selectedSkill = useMemo(
-    () => catalog?.skills?.find((s) => s.name === selectedSkillName) ?? catalog?.skills?.[0] ?? null,
+    () =>
+      selectedSkillName === "new"
+        ? null
+        : catalog?.skills?.find((s) => s.name === selectedSkillName) ?? catalog?.skills?.[0] ?? null,
     [catalog, selectedSkillName]
+  );
+
+  const selectedMcp = useMemo(
+    () =>
+      typeof selectedMcpId === "number" ? (mcpServers ?? []).find((s) => s.id === selectedMcpId) ?? null : null,
+    [mcpServers, selectedMcpId]
   );
 
   return (
@@ -164,8 +205,9 @@ export default function AgentPlatformPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-[12px]">
             {[
-              { id: "pipeline" as const, label: "角色编排" },
-              { id: "skills" as const, label: `市场纪律 (${catalog?.skills?.length ?? 0})` },
+              { id: "pipeline" as const, label: "双轨角色编排" },
+              { id: "skills" as const, label: `技能与纪律 (${catalog?.skills?.length ?? 0})` },
+              { id: "mcp" as const, label: `外部 MCP (${(mcpServers ?? []).length})` },
               { id: "runs" as const, label: `巡检记录 (${(tasks ?? []).length})` },
             ].map((item) => (
               <button
@@ -182,27 +224,32 @@ export default function AgentPlatformPage() {
             ))}
           </div>
 
-          {builtinSeededCount < totalPresets && (
-            <VoltButton
-              size="sm"
-              variant="secondary"
-              disabled={syncPresets.isPending}
-              onClick={() => handleSyncPresets()}
-            >
-              <Sparkles className="size-3.5" />
-              初始化标准编队
-            </VoltButton>
-          )}
+          <VoltButton
+            size="sm"
+            variant="secondary"
+            disabled={syncPresets.isPending}
+            onClick={() => handleSyncPresets()}
+          >
+            <Sparkles className="size-3.5" />
+            {builtinSeededCount < totalPresets ? `同步 ${totalPresets} 席 V5 编队` : "升级/同步 V5 编队"}
+          </VoltButton>
 
           <VoltButton
             size="sm"
             variant="primary"
             onClick={() => {
-              setTab("pipeline");
-              setSelectedId("new");
+              if (tab === "skills") {
+                setSelectedSkillName("new");
+              } else if (tab === "mcp") {
+                setSelectedMcpId("new");
+              } else {
+                setTab("pipeline");
+                setSelectedId("new");
+              }
             }}
           >
-            <Plus className="size-3.5" /> 新建角色
+            <Plus className="size-3.5" />{" "}
+            {tab === "skills" ? "新建技能" : tab === "mcp" ? "挂载 MCP" : "新建角色"}
           </VoltButton>
         </div>
       </header>
@@ -363,13 +410,18 @@ export default function AgentPlatformPage() {
         </div>
       )}
 
-      {/* TAB 2: Market Skills (Clean Split Viewer) */}
+      {/* TAB 2: Editable Research Skills Studio */}
       {tab === "skills" && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           <aside className="max-h-[36vh] w-full shrink-0 overflow-y-auto border-b border-border bg-bg/40 px-3 py-4 lg:max-h-none lg:w-[296px] lg:border-r lg:border-b-0">
+            <div className="mb-3 px-2">
+              <VoltButton size="sm" variant="secondary" className="w-full" onClick={() => setSelectedSkillName("new")}>
+                <Plus className="size-3.5" /> 新建自定义技能 / 纪律
+              </VoltButton>
+            </div>
             <div className="space-y-1">
               {(catalog?.skills ?? []).map((sk) => {
-                const active = selectedSkill?.name === sk.name;
+                const active = selectedSkillName !== "new" && selectedSkill?.name === sk.name;
                 return (
                   <button
                     key={sk.name}
@@ -380,9 +432,17 @@ export default function AgentPlatformPage() {
                       active ? "bg-surface text-text" : "text-text-2 hover:bg-surface/50 hover:text-text"
                     )}
                   >
-                    <div className="flex items-center gap-2 text-[13px] font-medium">
-                      <BookOpen className="size-3.5 text-accent-text" />
-                      <span>{sk.name}</span>
+                    <div className="flex w-full items-center justify-between gap-2 text-[13px] font-medium">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <BookOpen className="size-3.5 shrink-0 text-accent-text" />
+                        <span className="truncate">{sk.name}</span>
+                      </span>
+                      <span
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          sk.enabled === false ? "bg-text-3" : "bg-bull"
+                        )}
+                      />
                     </div>
                     <div className="line-clamp-1 text-[11.5px] text-text-3">{sk.description}</div>
                   </button>
@@ -392,29 +452,76 @@ export default function AgentPlatformPage() {
           </aside>
 
           <section className="min-w-0 flex-1 overflow-y-auto px-6 py-6 sm:px-10">
-            {selectedSkill ? (
-              <div className="mx-auto max-w-[760px] space-y-5">
-                <div className="space-y-2 border-b border-border pb-4">
-                  <h2 className="font-display text-[20px] font-bold text-text">{selectedSkill.name}</h2>
-                  <p className="text-[13.5px] text-text-2">{selectedSkill.description}</p>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {selectedSkill.markets.map((m) => (
-                      <span
-                        key={m}
-                        className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-text-2"
-                      >
-                        {MARKET_BADGE[m] ?? m}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                <pre className="whitespace-pre-wrap font-mono text-[12.5px] leading-[1.8] text-text-2">
-                  {selectedSkill.instructions}
-                </pre>
+            <InlineSkillEditor
+              key={selectedSkillName === "new" ? "new-skill" : selectedSkill?.name ?? "empty"}
+              initial={selectedSkillName === "new" ? null : selectedSkill}
+              onSaved={(name) => setSelectedSkillName(name)}
+              onDeleted={() => setSelectedSkillName(catalog?.skills?.[0]?.name ?? null)}
+            />
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: External MCP Client Servers Manager */}
+      {tab === "mcp" && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+          <aside className="max-h-[36vh] w-full shrink-0 overflow-y-auto border-b border-border bg-bg/40 px-3 py-4 lg:max-h-none lg:w-[296px] lg:border-r lg:border-b-0">
+            <div className="mb-3 px-2">
+              <VoltButton size="sm" variant="primary" className="w-full" onClick={() => setSelectedMcpId("new")}>
+                <Plus className="size-3.5" /> 挂载外部 MCP 服务器
+              </VoltButton>
+            </div>
+            {(mcpServers ?? []).length === 0 ? (
+              <div className="px-3 py-6 text-center text-[12px] leading-relaxed text-text-3">
+                尚未挂载外部 MCP（如 Tavily MCP、Firecrawl MCP、券商/数据 MCP）。挂载并测试连通后，其工具会自动出现在角色工具白名单中，也可设为按轨道自动挂载。
               </div>
             ) : (
-              <div className="py-16 text-center text-[13px] text-text-3">暂无市场纪律 Skill</div>
+              <div className="space-y-1">
+                {(mcpServers ?? []).map((srv) => {
+                  const active = selectedMcpId === srv.id;
+                  return (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      onClick={() => setSelectedMcpId(srv.id)}
+                      className={cn(
+                        "flex w-full flex-col items-start gap-1 rounded-lg px-3 py-2.5 text-left transition",
+                        active ? "bg-surface text-text" : "text-text-2 hover:bg-surface/50 hover:text-text"
+                      )}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2 text-[13px] font-medium">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Plug className="size-3.5 shrink-0 text-accent-text" />
+                          <span className="truncate">{srv.label}</span>
+                        </span>
+                        <span
+                          className={cn(
+                            "size-1.5 shrink-0 rounded-full",
+                            srv.status === "active"
+                              ? "bg-bull"
+                              : srv.status === "error"
+                              ? "bg-bear"
+                              : "bg-text-3"
+                          )}
+                        />
+                      </div>
+                      <div className="font-mono text-[11px] text-text-3">
+                        {srv.discovered_tools.length} 个工具 · {srv.enabled ? "已启用" : "已停用"}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             )}
+          </aside>
+
+          <section className="min-w-0 flex-1 overflow-y-auto px-6 py-6 sm:px-10">
+            <InlineMcpEditor
+              key={selectedMcpId === "new" ? "new-mcp" : selectedMcp?.id ?? "empty-mcp"}
+              initial={selectedMcpId === "new" ? null : selectedMcp}
+              onCreated={(id) => setSelectedMcpId(id)}
+              onDeleted={() => setSelectedMcpId(null)}
+            />
           </section>
         </div>
       )}
@@ -882,6 +989,461 @@ function InlineAgentEditor({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+const ALL_MARKETS_OPTS = [
+  { id: "all", label: "全市场" },
+  { id: "a_share", label: "沪深 A 股" },
+  { id: "hk_stock", label: "港股" },
+  { id: "us_stock", label: "美股" },
+  { id: "crypto", label: "加密货币" },
+  { id: "crypto_dex", label: "链上 DEX" },
+];
+
+const ALL_TRACK_OPTS = [
+  { id: "all", label: "双轨通用" },
+  { id: "fundamental_deep", label: "Track A · 基本面与财报预测" },
+  { id: "tactical_momentum", label: "Track B · 短线异动与识庄" },
+];
+
+function InlineSkillEditor({
+  initial,
+  onSaved,
+  onDeleted,
+}: {
+  initial: ResearchSkillItem | null;
+  onSaved: (name: string) => void;
+  onDeleted: () => void;
+}) {
+  const { notify } = useToast();
+  const upsert = useUpsertResearchSkill();
+  const del = useDeleteResearchSkill();
+
+  const [name, setName] = useState(initial?.name ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [markets, setMarkets] = useState<string[]>(initial?.markets ?? ["all"]);
+  const [tracks, setTracks] = useState<string[]>(initial?.tracks ?? ["all"]);
+  const [instructions, setInstructions] = useState(initial?.instructions ?? "");
+  const [enabled, setEnabled] = useState(initial?.enabled !== false);
+
+  const toggleArr = (arr: string[], setArr: (v: string[]) => void, val: string) => {
+    if (val === "all") {
+      setArr(["all"]);
+      return;
+    }
+    const withoutAll = arr.filter((x) => x !== "all");
+    const next = withoutAll.includes(val) ? withoutAll.filter((x) => x !== val) : [...withoutAll, val];
+    setArr(next.length ? next : ["all"]);
+  };
+
+  const handleSave = () => {
+    if (!name.trim() || !instructions.trim()) {
+      notify("请补全信息", "技能名称与规则正文不能为空", "amber");
+      return;
+    }
+    upsert.mutate(
+      {
+        name: name.trim(),
+        description: description.trim(),
+        markets,
+        tracks,
+        instructions: instructions.trim(),
+        enabled,
+      },
+      {
+        onSuccess: (res) => {
+          notify("技能已保存", `${res.name} 已实时生效于下次投研`, "bull");
+          onSaved(res.name);
+        },
+        onError: (e) => notify("保存失败", e instanceof Error ? e.message : "请重试", "bear"),
+      }
+    );
+  };
+
+  return (
+    <div className="mx-auto max-w-[780px] space-y-5 pb-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+        <div>
+          <h2 className="font-display text-[20px] font-bold text-text">
+            {initial ? initial.name : "新建自定义投研技能 / 纪律"}
+          </h2>
+          <p className="text-[12.5px] text-text-3">
+            {initial?.is_builtin
+              ? "内置技能 · 修改后将保存为当前租户覆盖版本，可随时恢复内置默认"
+              : "自定义技能 · 按所选市场与轨道自动注入所有专精分析师与 CIO 的系统指令"}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setEnabled((v) => !v)}
+            className={cn(
+              "rounded-lg border px-3 py-1.5 text-[12px] font-medium transition",
+              enabled
+                ? "border-bull/35 bg-bull-soft/30 text-bull"
+                : "border-border bg-surface text-text-3"
+            )}
+          >
+            {enabled ? "已启用" : "已禁用"}
+          </button>
+          {initial && (initial.id != null || !initial.is_builtin) && (
+            <VoltButton
+              size="sm"
+              variant="secondary"
+              disabled={del.isPending}
+              onClick={() =>
+                del.mutate(initial.name, {
+                  onSuccess: (r) => {
+                    notify(
+                      r.reset_to_builtin ? "已恢复内置模板" : "已删除技能",
+                      initial.name,
+                      "bull"
+                    );
+                    onDeleted();
+                  },
+                })
+              }
+            >
+              {initial.is_builtin ? <RotateCcw className="size-3.5" /> : <Trash2 className="size-3.5" />}
+              {initial.is_builtin ? "恢复默认" : "删除"}
+            </VoltButton>
+          )}
+          <VoltButton size="sm" variant="primary" disabled={upsert.isPending} onClick={handleSave}>
+            <Save className="size-3.5" />
+            {upsert.isPending ? "保存中…" : "保存技能"}
+          </VoltButton>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <label className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">技能标识名（英文/短横线）</span>
+          <input
+            value={name}
+            disabled={Boolean(initial)}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="如 semi-cycle-check"
+            className={cn(inputCls, initial && "opacity-70")}
+          />
+        </label>
+        <label className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">简短说明</span>
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="一句话说明该技能的检查重点"
+            className={inputCls}
+          />
+        </label>
+      </div>
+
+      <div className="space-y-2">
+        <span className="text-[12px] font-medium text-text-2">适用投研轨道</span>
+        <div className="flex flex-wrap gap-2">
+          {ALL_TRACK_OPTS.map((opt) => {
+            const on = tracks.includes(opt.id);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => toggleArr(tracks, setTracks, opt.id)}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1 text-[12px] transition",
+                  on
+                    ? "border-accent/50 bg-accent-soft text-accent-text font-semibold"
+                    : "border-border bg-surface/50 text-text-2 hover:text-text"
+                )}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <span className="text-[12px] font-medium text-text-2">适用市场范围</span>
+        <div className="flex flex-wrap gap-2">
+          {ALL_MARKETS_OPTS.map((opt) => {
+            const on = markets.includes(opt.id);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => toggleArr(markets, setMarkets, opt.id)}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1 text-[12px] transition",
+                  on
+                    ? "border-accent/50 bg-accent-soft text-accent-text font-semibold"
+                    : "border-border bg-surface/50 text-text-2 hover:text-text"
+                )}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <label className="block space-y-1.5">
+        <span className="text-[12px] font-medium text-text-2">技能规则与检查清单（Markdown）</span>
+        <textarea
+          rows={12}
+          value={instructions}
+          onChange={(e) => setInstructions(e.target.value)}
+          placeholder="写明模型在分析时必须遵守的分析步骤、数据核验要求或风控红线…"
+          className={cn(inputCls, "font-mono text-[12.5px] leading-[1.7]")}
+        />
+      </label>
+    </div>
+  );
+}
+
+function InlineMcpEditor({
+  initial,
+  onCreated,
+  onDeleted,
+}: {
+  initial: ExternalMcpServerItem | null;
+  onCreated: (id: number) => void;
+  onDeleted: () => void;
+}) {
+  const { notify } = useToast();
+  const create = useCreateExternalMcpServer();
+  const update = useUpdateExternalMcpServer();
+  const del = useDeleteExternalMcpServer();
+  const test = useTestExternalMcpServer();
+
+  const [name, setName] = useState(initial?.name ?? "");
+  const [label, setLabel] = useState(initial?.label ?? "");
+  const [baseUrl, setBaseUrl] = useState(initial?.base_url ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [enabled, setEnabled] = useState(initial?.enabled !== false);
+  const [autoTracks, setAutoTracks] = useState<string[]>(initial?.auto_attach_tracks ?? []);
+
+  const toggleTrack = (val: string) => {
+    setAutoTracks((prev) => (prev.includes(val) ? prev.filter((x) => x !== val) : [...prev, val]));
+  };
+
+  const handleSave = () => {
+    if (!name.trim() || !baseUrl.trim()) {
+      notify("请补全信息", "标识名称与 MCP Endpoint URL 不能为空", "amber");
+      return;
+    }
+    const payload = {
+      name: name.trim(),
+      label: label.trim() || name.trim(),
+      base_url: baseUrl.trim(),
+      api_key: apiKey.trim() || null,
+      enabled,
+      auto_attach_tracks: autoTracks,
+    };
+    if (initial) {
+      update.mutate(
+        { id: initial.id, ...payload },
+        {
+          onSuccess: () => {
+            setApiKey("");
+            notify("MCP 配置已保存", "点击「测试连通并发现工具」即可刷新远端工具列表", "bull");
+          },
+          onError: (e) => notify("保存失败", e instanceof Error ? e.message : "请重试", "bear"),
+        }
+      );
+    } else {
+      create.mutate(payload, {
+        onSuccess: (srv) => {
+          setApiKey("");
+          notify("已挂载外部 MCP", "请点击「测试连通并发现工具」拉取工具清单", "bull");
+          onCreated(srv.id);
+        },
+        onError: (e) => notify("挂载失败", e instanceof Error ? e.message : "请重试", "bear"),
+      });
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-[780px] space-y-5 pb-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+        <div>
+          <h2 className="font-display text-[20px] font-bold text-text">
+            {initial ? initial.label : "挂载外部 MCP 服务器（JSON-RPC 2.0 / Streamable HTTP）"}
+          </h2>
+          <p className="text-[12.5px] text-text-3">
+            接入外部金融数据、全网爬虫或知识库 MCP；测试发现的工具可直接绑定给任意 Agent，或按轨道自动接入实盘证据账本 `[E#]`。
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {initial && (
+            <>
+              <VoltButton
+                size="sm"
+                variant="secondary"
+                disabled={test.isPending}
+                onClick={() =>
+                  test.mutate(initial.id, {
+                    onSuccess: (res) =>
+                      notify(
+                        res.ok ? "MCP 连通成功" : "MCP 连通失败",
+                        res.ok ? `发现 ${res.tools_count} 个工具 (${res.latency_ms ?? 0}ms)` : res.error || "请检查地址与密钥",
+                        res.ok ? "bull" : "bear"
+                      ),
+                    onError: (e) => notify("测试异常", e instanceof Error ? e.message : "请重试", "bear"),
+                  })
+                }
+              >
+                <RefreshCw className={cn("size-3.5", test.isPending && "animate-spin")} />
+                {test.isPending ? "探测中…" : "测试连通并发现工具"}
+              </VoltButton>
+              <VoltButton
+                size="sm"
+                variant="secondary"
+                disabled={del.isPending}
+                onClick={() =>
+                  del.mutate(initial.id, {
+                    onSuccess: () => {
+                      notify("已移除 MCP 服务器", initial.label, "bull");
+                      onDeleted();
+                    },
+                  })
+                }
+              >
+                <Trash2 className="size-3.5" /> 移除
+              </VoltButton>
+            </>
+          )}
+          <VoltButton
+            size="sm"
+            variant="primary"
+            disabled={create.isPending || update.isPending}
+            onClick={handleSave}
+          >
+            <Save className="size-3.5" /> 保存配置
+          </VoltButton>
+        </div>
+      </div>
+
+      {initial?.last_error && (
+        <div className="rounded-lg border border-bear/35 bg-bear-soft/15 px-3.5 py-2.5 font-mono text-[12px] text-bear">
+          最近报错：{initial.last_error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <label className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">服务器标识（英文短横线）</span>
+          <input
+            value={name}
+            disabled={Boolean(initial)}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="如 firecrawl-mcp"
+            className={cn(inputCls, initial && "opacity-70")}
+          />
+        </label>
+        <label className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">显示名称</span>
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="如 Firecrawl 全网爬虫 MCP"
+            className={inputCls}
+          />
+        </label>
+      </div>
+
+      <label className="block space-y-1.5">
+        <span className="text-[12px] font-medium text-text-2">MCP Endpoint URL（Streamable HTTP / JSON-RPC 2.0）</span>
+        <input
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          placeholder="https://mcp.example.com/mcp"
+          className={cn(inputCls, "font-mono")}
+        />
+      </label>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <label className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">
+            Bearer Token / API Key（租户加密存储{initial?.has_credentials ? " · 已配置，留空保持不变" : ""}）
+          </span>
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={initial?.has_credentials ? "••••••••（留空不修改）" : "可选：输入鉴权密钥"}
+            className={cn(inputCls, "font-mono")}
+          />
+        </label>
+        <div className="space-y-1.5">
+          <span className="text-[12px] font-medium text-text-2">状态</span>
+          <button
+            type="button"
+            onClick={() => setEnabled((v) => !v)}
+            className={cn(
+              "block w-full rounded-lg border px-3 py-2 text-left text-[13px] font-medium transition",
+              enabled
+                ? "border-bull/35 bg-bull-soft/20 text-bull"
+                : "border-border bg-surface/50 text-text-3"
+            )}
+          >
+            {enabled ? "已启用（允许投研 Agent 调用）" : "已停用"}
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <span className="text-[12px] font-medium text-text-2">
+          自动挂载轨道（不选则仅在角色工具白名单手动勾选时调用）
+        </span>
+        <div className="flex flex-wrap gap-2">
+          {ALL_TRACK_OPTS.map((opt) => {
+            const on = autoTracks.includes(opt.id);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => toggleTrack(opt.id)}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1 text-[12px] transition",
+                  on
+                    ? "border-accent/50 bg-accent-soft text-accent-text font-semibold"
+                    : "border-border bg-surface/50 text-text-2 hover:text-text"
+                )}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {initial && (
+        <div className="space-y-2 border-t border-border pt-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[12.5px] font-semibold text-text">
+              已发现的远端 MCP 工具（{initial.discovered_tools.length}）
+            </span>
+            <span className="font-mono text-[11px] text-text-3">状态：{initial.status}</span>
+          </div>
+          {initial.discovered_tools.length === 0 ? (
+            <p className="text-[12px] text-text-3">点击上方「测试连通并发现工具」拉取远端工具列表。</p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {initial.discovered_tools.map((t) => (
+                <div key={t.name} className="rounded-lg border border-border bg-surface/40 p-3">
+                  <div className="font-mono text-[12px] font-semibold text-accent-text">
+                    mcp:{initial.name}:{t.name}
+                  </div>
+                  <div className="mt-1 line-clamp-2 text-[11.5px] text-text-2">
+                    {t.description || "无描述"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

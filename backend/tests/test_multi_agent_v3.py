@@ -203,11 +203,11 @@ async def test_multi_agent_orchestrator_runs_tool_calling_and_bull_bear_debate(s
     )
 
     assert report.rating == "Overweight"
-    assert trace["engine"] == "tradingagents_v3_native"
+    assert trace["engine"] == "tradingagents_v5_dual_track"
     assert "a-share-t1" in trace["skills_applied"]
     assert len(trace["tool_calls"]) >= 3
     assert len(trace["debate_transcript"]) == 2
     assert trace["debate_transcript"][0]["speaker"] == "bull"
     assert trace["debate_transcript"][1]["speaker"] == "bear"
-    assert any(s["stage"] == "adversarial_debate" for s in stages)
+    assert any(s["stage"] in ("adversarial_debate", "debate_bull", "debate_bear") for s in stages)
     assert llm_resp is not None and llm_resp.tokens_used > 0

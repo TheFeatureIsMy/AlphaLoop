@@ -397,6 +397,22 @@ class ResearchToolRegistry:
         agent: str = "coordinator",
     ) -> dict[str, Any]:
         start = time.monotonic()
+        if tool_name.startswith("mcp:"):
+            data, summary = await self._execute_external_mcp(tool_name, arguments or {})
+            latency_ms = int((time.monotonic() - start) * 1000)
+            entry = self.ledger.record(
+                tool_name=tool_name,
+                agent=agent,
+                summary=summary,
+                data=data,
+                latency_ms=latency_ms,
+            )
+            return {
+                "evidence_id": entry.evidence_id,
+                "tool": tool_name,
+                "summary": summary,
+                "data": data,
+            }
         handler = getattr(self, f"_tool_{tool_name}", None)
         if handler is None:
             return {"error": f"Unknown tool '{tool_name}'"}
@@ -424,6 +440,72 @@ class ResearchToolRegistry:
             "summary": summary,
             "data": data,
         }
+
+    async def _execute_external_mcp(self, full_name: str, context_args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Invoke an external MCP server tool (`mcp:<server_name>:<tool_name>`) and map research context args."""
+        from app.models.research_extensions import ExternalMcpServer
+        from app.services.mcp_client import ExternalMcpClient
+        from app.services.providers.crypto import ProviderSecretCodec
+
+        parts = full_name.split(":", 2)
+        if len(parts) != 3:
+            return {"status": "error", "error": "invalid mcp tool format"}, f"{full_name} 格式无效"
+        _, server_name, remote_tool = parts
+
+        q = self._db.query(ExternalMcpServer).filter(
+            ExternalMcpServer.name == server_name,
+            ExternalMcpServer.enabled.is_(True),
+        )
+        if self._tenant_id is not None:
+            q = q.filter((ExternalMcpServer.tenant_id == self._tenant_id) | (ExternalMcpServer.tenant_id.is_(None)))
+        srv = q.first()
+        if srv is None:
+            return {"status": "error", "error": "server not found or disabled"}, f"外部 MCP {server_name} 未启用"
+
+        # Adapt arguments to the remote tool's JSON Schema properties
+        tool_meta = next((t for t in (srv.discovered_tools or []) if t.get("name") == remote_tool), {})
+        props = ((tool_meta.get("inputSchema") or {}).get("properties")) or {}
+        sym = str(context_args.get("symbol") or "").strip()
+        user_q = str(context_args.get("query") or context_args.get("user_prompt") or sym).strip()
+        mapped_args: dict[str, Any] = {}
+        if props:
+            for k in props.keys():
+                kl = k.lower()
+                if kl in ("query", "q", "search", "keyword", "keywords", "prompt", "topic"):
+                    mapped_args[k] = user_q or sym
+                elif kl in ("symbol", "ticker", "code", "stock", "asset"):
+                    mapped_args[k] = sym
+                elif kl in ("market", "exchange"):
+                    mapped_args[k] = str(context_args.get("market") or "all")
+                elif kl in ("limit", "max_results", "count", "top_k"):
+                    mapped_args[k] = 5
+        else:
+            mapped_args = {"query": user_q or sym}
+
+        creds = (
+            ProviderSecretCodec().decrypt_dict(srv.credentials_encrypted, tenant_id=srv.tenant_id)
+            if srv.credentials_encrypted
+            else None
+        )
+        res = await ExternalMcpClient(timeout_s=10.0).call_tool(
+            srv.base_url,
+            tool_name=remote_tool,
+            arguments=mapped_args,
+            credentials=creds,
+            custom_headers=srv.custom_headers or {},
+        )
+        if res.get("ok"):
+            txt = str(res.get("text") or "").strip()
+            preview = txt.splitlines()[0][:140] if txt else "已返回结构化数据"
+            return (
+                {"server": server_name, "tool": remote_tool, "arguments": mapped_args, "output": txt[:2000]},
+                f"外部 MCP[{srv.label}/{remote_tool}] 返回：{preview}",
+            )
+        err = str(res.get("error") or "调用失败")[:120]
+        return (
+            {"server": server_name, "tool": remote_tool, "status": "error", "error": err},
+            f"外部 MCP[{srv.label}/{remote_tool}] 调用异常：{err}",
+        )
 
     @staticmethod
     def _extract_ohlcv(rows: list[Any]) -> tuple[pd.Series, pd.Series, pd.Series, pd.Series]:
@@ -1222,7 +1304,46 @@ class ResearchToolRegistry:
             matched_sector = get_sector_meta(raw_q)
 
         q_low = raw_q.lower()
+        # Expand query with real company industry if user named a specific company (e.g. "分析宁德时代" -> "电池 新能源")
+        inferred_industry = ""
+        inferred_sym = ""
+        try:
+            from app.services.research.symbol_resolver import resolve_symbol_and_market
+
+            rsym, rmkt = await resolve_symbol_and_market(raw_q, explicit_market=None if market == "all" else market)
+            if rsym and not rsym.startswith(("SECTOR:", "BOARD:", "INDUSTRY:", "MACRO")):
+                inferred_sym = rsym
+                if is_equity_symbol(rsym):
+                    emeta = await self._fetch_equity_fundamentals(rsym)
+                    inferred_industry = str((emeta or {}).get("industry") or "").strip()
+                    if market == "all" and rmkt in ("a_share", "hk_stock", "us_stock"):
+                        market = rmkt
+        except Exception:
+            pass
+
+        enriched_q = f"{q_low} {inferred_industry.lower()}".strip()
+        # Extra high-signal Chinese industry alias map to prevent bad fallbacks
+        _EXTRA_INDUSTRY_MAP: list[tuple[tuple[str, ...], str, list[str]]] = [
+            (("电池", "宁德", "锂电", "储能", "新能源", "光伏", "风电", "比亚迪", "逆变器"), "新能源与动力储能电池", ["300750.SZ", "002594.SZ", "300014.SZ", "300274.SZ", "601012.SH", "002460.SZ"]),
+            (("半导体", "芯片", "光刻", "算力", "gpu", "中芯", "寒武纪", "英伟达"), "半导体与 AI 算力产业链", ["688981.SH", "002371.SZ", "688256.SH", "603986.SH", "300308.SZ", "NVDA"]),
+            (("汽车", "智驾", "自动驾驶", "机器人", "人形", "赛力斯", "小米"), "智能汽车与人形机器人", ["002594.SZ", "601127.SH", "002050.SZ", "688017.SH", "01810.HK", "TSLA"]),
+            (("消费", "白酒", "茅台", "家电", "美的", "伊利"), "大消费与品牌龙头", ["600519.SH", "000858.SZ", "000333.SZ", "600887.SH", "000651.SZ"]),
+            (("医药", "创新药", "医疗", "恒瑞", "迈瑞", "药明"), "创新药与高端医疗器械", ["600276.SH", "300760.SZ", "603259.SH", "688271.SH", "06160.HK"]),
+            (("互联网", "科技", "腾讯", "阿里", "美团", "游戏", "大模型"), "中国科技与互联网平台", ["00700.HK", "09988.HK", "03690.HK", "01810.HK", "09888.HK"]),
+        ]
+
+        custom_sector_name = ""
+        custom_tickers: list[str] = []
         if matched_sector is None:
+            for kws, sname, sticks in _EXTRA_INDUSTRY_MAP:
+                if any(k in enriched_q for k in kws):
+                    custom_sector_name = sname
+                    custom_tickers = list(sticks)
+                    if inferred_sym and inferred_sym not in custom_tickers:
+                        custom_tickers.insert(0, inferred_sym)
+                    break
+
+        if matched_sector is None and not custom_tickers:
             best_score = 0
             for sec in SECTOR_CATALOG:
                 if market not in ("all", "macro") and sec.get("market_id") != market:
@@ -1230,21 +1351,25 @@ class ResearchToolRegistry:
                 score = 0
                 for kw in [sec.get("name", ""), sec.get("short_name", ""), sec.get("description", ""), *(sec.get("keywords") or [])]:
                     k = str(kw).lower().strip()
-                    if k and len(k) >= 2 and (k in q_low or any(seg in k for seg in q_low.split() if len(seg) >= 2)):
+                    if k and len(k) >= 2 and (k in enriched_q or any(seg in k for seg in enriched_q.split() if len(seg) >= 2)):
                         score += 2
                 if score > best_score:
                     best_score = score
                     matched_sector = sec
 
-        # Fallback: first sector for that market
-        if matched_sector is None:
+        # Safe fallback: if query contains Chinese and no crypto keywords, prefer A-share sector instead of Crypto DePIN
+        if matched_sector is None and not custom_tickers:
+            has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in raw_q)
+            wants_crypto = any(k in q_low for k in ("crypto", "币", "链", "defi", "btc", "eth", "sol", "web3", "depin"))
             for sec in SECTOR_CATALOG:
+                if has_cjk and not wants_crypto and sec.get("market_id") == "crypto":
+                    continue
                 if market in ("all", "macro") or sec.get("market_id") == market:
                     matched_sector = sec
                     break
 
-        sector_name = str((matched_sector or {}).get("name") or raw_q or "热门产业")
-        tickers = list((matched_sector or {}).get("tickers") or [])[:limit]
+        sector_name = custom_sector_name or str((matched_sector or {}).get("name") or raw_q or "热门产业")
+        tickers = (custom_tickers or list((matched_sector or {}).get("tickers") or []))[:limit]
 
         async def _probe_one(sym: str) -> dict[str, Any] | None:
             try:
@@ -2318,7 +2443,17 @@ class ResearchToolRegistry:
         raw_queries = args.get("queries") or []
         if isinstance(raw_queries, str):
             raw_queries = [raw_queries]
-        queries = [str(q).strip() for q in raw_queries if str(q).strip()][:4]
+        recency = str(args.get("recency") or "90d").strip().lower()
+
+        def _compact_query(q: str, max_terms: int = 3) -> str:
+            """Keep search queries crisp (2-4 terms) so search engines don't return 0 hits on 10-word AND chains."""
+            cleaned = _re.sub(r'["\'""]', " ", q or "").strip()
+            parts = [p for p in cleaned.split() if p and p.upper() != "OR"]
+            if len(parts) <= max_terms:
+                return " ".join(parts)
+            return " ".join(parts[:max_terms])
+
+        queries = [_compact_query(str(q), max_terms=4) for q in raw_queries if str(q).strip()][:4]
         market = str(args.get("market") or "a_share").strip().lower()
         if not queries:
             return {"queries": [], "findings": []}, "未提供全网检索关键词"
@@ -2348,7 +2483,7 @@ class ResearchToolRegistry:
                         "searchScope": "default",
                         "sort": "default",
                         "pageIndex": 1,
-                        "pageSize": 4,
+                        "pageSize": 5,
                     }
                 },
             }
@@ -2363,14 +2498,14 @@ class ResearchToolRegistry:
                     d = _json.loads(raw)
                 articles = ((d or {}).get("result") or {}).get("cmsArticleWebOld") or []
                 out = []
-                for a in articles[:4]:
+                for a in articles[:5]:
                     title = _clean_html(str(a.get("title") or ""))
                     if not title or any(p in title.lower() for p in _NOISE):
                         continue
                     out.append({
                         "query": q,
                         "title": title[:140],
-                        "snippet": _clean_html(str(a.get("content") or ""))[:220],
+                        "snippet": _clean_html(str(a.get("content") or ""))[:260],
                         "published": str(a.get("date") or "")[:16],
                         "source": "东方财富财经库",
                         "url": str(a.get("url") or ""),
@@ -2379,12 +2514,13 @@ class ResearchToolRegistry:
             except Exception:
                 return []
 
-        async def _gnews_search(session: aiohttp.ClientSession, q: str) -> list[dict[str, str]]:
+        async def _gnews_search(session: aiohttp.ClientSession, q: str, with_when: bool = True) -> list[dict[str, str]]:
             has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in q)
+            q_eff = f"{q} when:{recency}" if (with_when and recency in ("7d", "30d", "60d", "90d", "1y")) else q
             params = (
-                {"q": q, "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"}
+                {"q": q_eff, "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"}
                 if has_cjk
-                else {"q": q, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+                else {"q": q_eff, "hl": "en-US", "gl": "US", "ceid": "US:en"}
             )
             url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(params)
             try:
@@ -2401,57 +2537,108 @@ class ResearchToolRegistry:
                     out.append({
                         "query": q,
                         "title": title[:140],
-                        "snippet": _clean_html(item.findtext("description") or "")[:180],
+                        "snippet": _clean_html(item.findtext("description") or "")[:200],
                         "published": (item.findtext("pubDate") or "")[:22],
                         "source": (item.findtext("source") or "Google News").strip(),
                         "url": (item.findtext("link") or "").strip(),
                     })
-                    if len(out) >= 3:
+                    if len(out) >= 4:
                         break
                 return out
             except Exception:
                 return []
 
+        async def _fetch_article_excerpt(session: aiohttp.ClientSession, article_url: str) -> str:
+            if not article_url or not article_url.startswith("http") or "news.google.com" in article_url:
+                return ""
+            try:
+                async with session.get(
+                    f"https://r.jina.ai/{article_url}",
+                    headers={"User-Agent": "AlphaLoopResearch/2.5", "X-Return-Format": "markdown"},
+                    timeout=aiohttp.ClientTimeout(total=5),
+                ) as r:
+                    if r.status != 200:
+                        return ""
+                    txt = await r.text()
+                cleaned = _re.sub(r"!\[[^\]]*\]\([^)]+\)", "", txt)
+                cleaned = _re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+                lines = [
+                    ln.strip()
+                    for ln in cleaned.splitlines()
+                    if len(ln.strip()) >= 18 and not ln.strip().startswith(("URL Source:", "Markdown Content:", "Title:", "http"))
+                ]
+                return " ".join(lines[:10])[:700]
+            except Exception:
+                return ""
+
         findings: list[dict[str, str]] = []
         seen_titles: set[str] = set()
-        used_engine = "东方财富全网财经库 + Google News 实时检索"
+        used_engine = "东方财富全网财经库 + Google News 时效检索"
 
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-            # Try tenant-configured commercial web search first (if configured)
             provider_tasks = [self._search_configured_web_provider(q) for q in queries]
             builtin_tasks = []
             for q in queries:
                 if market in ("a_share", "hk_stock", "all") or any("\u4e00" <= ch <= "\u9fff" for ch in q):
                     builtin_tasks.append(_em_cms_search(session, q))
-                builtin_tasks.append(_gnews_search(session, q))
+                builtin_tasks.append(_gnews_search(session, q, with_when=True))
 
             prov_results, builtin_results = await asyncio.gather(
                 asyncio.gather(*provider_tasks, return_exceptions=True),
                 asyncio.gather(*builtin_tasks, return_exceptions=True),
             )
 
-        prov_hits = 0
-        for q, res in zip(queries, prov_results):
-            if isinstance(res, list) and res:
-                prov_hits += len(res)
-                for item in res:
-                    t = item.get("title", "")
-                    key = t[:32].lower()
-                    if t and key not in seen_titles:
-                        seen_titles.add(key)
-                        item["query"] = q
-                        findings.append(item)
-        if prov_hits > 0:
-            used_engine = f"租户配置搜索源 + {used_engine}"
+            prov_hits = 0
+            for q, res in zip(queries, prov_results):
+                if isinstance(res, list) and res:
+                    prov_hits += len(res)
+                    for item in res:
+                        t = item.get("title", "")
+                        key = t[:32].lower()
+                        if t and key not in seen_titles:
+                            seen_titles.add(key)
+                            item["query"] = q
+                            findings.append(item)
+            if prov_hits > 0:
+                used_engine = f"租户配置搜索源 + {used_engine}"
 
-        for res in builtin_results:
-            if isinstance(res, list):
-                for item in res:
-                    t = item.get("title", "")
-                    key = t[:32].lower()
-                    if t and key not in seen_titles:
-                        seen_titles.add(key)
-                        findings.append(item)
+            for res in builtin_results:
+                if isinstance(res, list):
+                    for item in res:
+                        t = item.get("title", "")
+                        key = t[:32].lower()
+                        if t and key not in seen_titles:
+                            seen_titles.add(key)
+                            findings.append(item)
+
+            # Automatic 2-term simplified retry if initial queries got < 3 hits (prevents 0-hit failures!)
+            if len(findings) < 3:
+                retry_qs = list(dict.fromkeys(_compact_query(q, max_terms=2) for q in queries))[:3]
+                retry_tasks = []
+                for rq in retry_qs:
+                    if market in ("a_share", "hk_stock", "all") or any("\u4e00" <= ch <= "\u9fff" for ch in rq):
+                        retry_tasks.append(_em_cms_search(session, rq))
+                    retry_tasks.append(_gnews_search(session, rq, with_when=False))
+                retry_res = await asyncio.gather(*retry_tasks, return_exceptions=True)
+                for res in retry_res:
+                    if isinstance(res, list):
+                        for item in res:
+                            t = item.get("title", "")
+                            key = t[:32].lower()
+                            if t and key not in seen_titles:
+                                seen_titles.add(key)
+                                findings.append(item)
+
+            # Deep-read top 2 directly readable article URLs (EastMoney / Tavily / Bocha / Brave) for full body context!
+            readable = [f for f in findings if f.get("url") and "news.google.com" not in f["url"]][:2]
+            if readable:
+                bodies = await asyncio.gather(
+                    *(_fetch_article_excerpt(session, f["url"]) for f in readable),
+                    return_exceptions=True,
+                )
+                for f, body in zip(readable, bodies):
+                    if isinstance(body, str) and len(body) > len(f.get("snippet") or ""):
+                        f["snippet"] = body
 
         findings = findings[:14]
         top_titles = " | ".join(f["title"][:48] for f in findings[:3])
