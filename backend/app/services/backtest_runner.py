@@ -104,6 +104,7 @@ class FreqtradeBacktestRunner:
                 timeframe=timeframe,
                 timeout_sec=timeout_sec,
                 run_id=run_id,
+                initial_capital=float(initial_capital),
             )
         finally:
             self._cleanup(config_path)
@@ -201,6 +202,7 @@ class FreqtradeBacktestRunner:
         timeframe: str,
         timeout_sec: int,
         run_id: str = "",
+        initial_capital: float = 10000.0,
     ) -> BacktestResult:
         run_results = self._user_data / "backtest_results" / f"run_{run_id or 'adhoc'}"
         run_results.mkdir(parents=True, exist_ok=True)
@@ -258,7 +260,11 @@ class FreqtradeBacktestRunner:
                 error_message=f"freqtrade exited with code {proc.returncode}: {proc.stderr[-500:] if proc.stderr else ''}",
             )
 
-        parsed = self._parse_result(export_filename, results_dir=run_results)
+        parsed = self._parse_result(
+            export_filename,
+            results_dir=run_results,
+            initial_capital=initial_capital,
+        )
         # Only ad-hoc runs may fall back to the shared results directory. A
         # real run must never parse another run's export.
         if (
@@ -266,7 +272,10 @@ class FreqtradeBacktestRunner:
             and not parsed.success
             and "no result file" in parsed.error_message
         ):
-            fallback = self._parse_result(export_filename)
+            fallback = self._parse_result(
+                export_filename,
+                initial_capital=initial_capital,
+            )
             if fallback.success:
                 parsed = fallback
         parsed.stdout = proc.stdout
@@ -285,7 +294,12 @@ class FreqtradeBacktestRunner:
         except OSError:
             logger.warning("could not write backtest log %s", path)
 
-    def _parse_result(self, export_filename: str, results_dir: Path | None = None) -> BacktestResult:
+    def _parse_result(
+        self,
+        export_filename: str,
+        results_dir: Path | None = None,
+        initial_capital: float = 10000.0,
+    ) -> BacktestResult:
         directory = results_dir or (self._user_data / "backtest_results")
         prefixed = [path for path in directory.glob(f"{export_filename}*") if path.is_file()]
         pooled = prefixed or [
@@ -351,7 +365,7 @@ class FreqtradeBacktestRunner:
         normalized_trades = [
             self._normalize_trade(t) for t in trades_list
         ]
-        equity_curve = self._build_equity_curve(normalized_trades, initial_capital=10000.0)
+        equity_curve = self._build_equity_curve(normalized_trades, initial_capital=initial_capital)
 
         return BacktestResult(
             success=True,

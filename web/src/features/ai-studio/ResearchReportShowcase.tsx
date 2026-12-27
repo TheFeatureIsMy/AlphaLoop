@@ -1994,7 +1994,7 @@ export function ResearchReportShowcase({
             <>
               <VoltButton variant="secondary" onClick={() => setDraft(null)}>关闭</VoltButton>
               {confirmedStrategyId ? (
-                <VoltButton variant="primary" onClick={() => navigate(`/factory?strategy=${confirmedStrategyId}`)}>
+                <VoltButton variant="primary" onClick={() => navigate(`/factory?strategyId=${confirmedStrategyId}`)}>
                   前往策略工坊回测 <ArrowRight className="size-3.5" />
                 </VoltButton>
               ) : (

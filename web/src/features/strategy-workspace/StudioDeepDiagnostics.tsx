@@ -252,7 +252,9 @@ export function DeepTearsheetPanel({
                           </span>
                         </td>
                         <td className="tnum px-2 py-2 text-right text-text-2">{sb.trades}</td>
-                        <td className="tnum px-2 py-2 text-right text-text-2">{(sb.win_rate * 100).toFixed(0)}%</td>
+                        <td className="tnum px-2 py-2 text-right text-text-2">
+                          {(sb.win_rate > 1 ? sb.win_rate : sb.win_rate * 100).toFixed(0)}%
+                        </td>
                         <td className={cn("tnum px-2 py-2 text-right font-semibold", sb.avg_return_pct >= 0 ? "text-bull" : "text-bear")}>
                           {sb.avg_return_pct >= 0 ? "+" : ""}{sb.avg_return_pct.toFixed(2)}%
                         </td>

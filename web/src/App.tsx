@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
 import { AppSidebar } from "@/components/shell/AppSidebar";
@@ -274,6 +275,7 @@ function AppFrame() {
 }
 
 export default function App() {
+  const qc = useQueryClient();
   const preview = import.meta.env.DEV && window.location.pathname.startsWith("/previews");
   const [launched, setLaunched] = useState(
     () => preview || sessionStorage.getItem("alphaloop-launched") === "1"
@@ -281,10 +283,13 @@ export default function App() {
   const [authed, setAuthed] = useState(() => Boolean(getAuthToken()));
 
   useEffect(() => {
-    const onUnauthorized = () => setAuthed(false);
+    const onUnauthorized = () => {
+      qc.clear();
+      setAuthed(false);
+    };
     window.addEventListener("alphaloop:unauthorized", onUnauthorized);
     return () => window.removeEventListener("alphaloop:unauthorized", onUnauthorized);
-  }, []);
+  }, [qc]);
 
   const inviteToken = new URLSearchParams(window.location.search).get("invite_token");
   if (inviteToken) {

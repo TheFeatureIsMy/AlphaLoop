@@ -384,6 +384,47 @@ def publish_research_signal(run_id: int, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(score)
 
+    # Also bridge into Signal Center v2 (`signals` table) so clicking "发布为跟踪信号"
+    # immediately surfaces in Signal Center alongside live signals.
+    try:
+        from app.services.signal_service import SignalService
+
+        rating_str = str(run.rating or "").lower()
+        v2_dir = (
+            "long" if ("buy" in rating_str or "bull" in rating_str or "long" in rating_str)
+            else "short" if ("sell" in rating_str or "bear" in rating_str or "short" in rating_str)
+            else "neutral"
+        )
+        v2_svc = SignalService(db)
+        v2_sig = v2_svc.create_signal(
+            {
+                "source_type": "ai_research",
+                "source_id": str(run.id),
+                "source_name": f"AI投研 #{run.id}",
+                "symbol": run.symbol,
+                "market": run.asset_type,
+                "direction": v2_dir,
+                "confidence": round(min(0.95, max(0.35, float(score.overall_score or 65.0) / 100.0)), 2),
+                "score": round(float(score.overall_score or 65.0), 1),
+                "risk_level": "medium",
+                "timeframe": "1d",
+                "reasoning": (run.final_decision or "")[:1200],
+                "structured_output": {
+                    "run_id": run.id,
+                    "agent_signal_id": signal.id,
+                    "rating": run.rating,
+                    "provider": run.provider,
+                },
+            }
+        )
+        try:
+            v2_svc.transition(v2_sig.id, "active", reason="published_from_ai_research")
+        except Exception:
+            pass
+        db.commit()
+    except Exception:
+        db.rollback()
+
     response = AgentSignalResponse.model_validate(signal)
     response.overall_score = score.overall_score
     return response

@@ -606,9 +606,9 @@ def update_risk_rules(
     active_version.policy_hash = hash_string(json.dumps(pj, sort_keys=True))
     db.commit()
 
-    # Return updated rules
+    # Return updated rules (tenant-scoped)
     svc = RiskRulesService()
-    rules = svc.get_effective(db)
+    rules = svc.get_effective(db, tenant_id=tenant_id)
     return RiskRulesResponse(
         state="healthy",
         reason_codes=[],

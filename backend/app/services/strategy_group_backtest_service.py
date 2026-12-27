@@ -26,7 +26,7 @@ from app.schemas.strategy_group import (
     LegBacktestMetrics,
     ModeBacktestMetrics,
 )
-from app.services.dsl_interpreter import compute_all_indicators, evaluate_group
+from app.services.dsl_interpreter import compute_all_indicators, evaluate_filters, evaluate_group
 from app.services.portfolio_router_service import (
     MacroRegimeRouter,
     SOFT_WEIGHT_MATRIX,
@@ -95,12 +95,16 @@ def _signal_position_series(df: pd.DataFrame, dsl: dict[str, Any]) -> pd.Series:
     if df.empty or len(df) < 30:
         return pd.Series(0.0, index=df.index)
     try:
-        ind_df = compute_all_indicators(df.copy(), dsl)
-        entry_raw = evaluate_group(ind_df, dsl.get("entry") or {})
-        exit_raw = evaluate_group(ind_df, dsl.get("exit") or {})
+        cache = compute_all_indicators(df, dsl)
+        entry_group = dsl.get("entry") or dsl.get("entry_logic") or {}
+        exit_group = dsl.get("exit") or dsl.get("exit_logic") or {}
+        filters = dsl.get("filters") or []
+        entry_raw = evaluate_group(df, entry_group, cache) & evaluate_filters(df, filters, cache)
+        exit_raw = evaluate_group(df, exit_group, cache)
         entry_sig = entry_raw.fillna(False).astype(bool).to_numpy()
         exit_sig = exit_raw.fillna(False).astype(bool).to_numpy()
-    except Exception:
+    except Exception as exc:
+        logger.warning("DSL evaluation failed in StrategyGroupBacktestService, falling back to SMA20>SMA60: %s", exc)
         # Fallback simple causal trend filter (SMA20 > SMA60) when custom rule unsupported
         c = df["close"].astype(float)
         ma20 = c.rolling(20, min_periods=20).mean()

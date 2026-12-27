@@ -75,20 +75,50 @@ class PaperSignalService:
 
         trig = (payload.trigger_condition if payload else None) or {}
         struct = (payload.structured_output if payload else None) or {}
-        price = entry_price or self._fetch_live_price(sig.symbol) or float(
-            trig.get("entry_price") or struct.get("entry_price") or 100.0
+        raw_entry = entry_price or self._fetch_live_price(sig.symbol) or (
+            trig.get("entry_price") or struct.get("entry_price")
         )
+        price = float(raw_entry) if raw_entry is not None and float(raw_entry) > 0 else 0.0
+        if price <= 0:
+            raise ValueError(
+                f"Unable to fetch real-time quote for {sig.symbol}; please supply an explicit entry_price"
+            )
 
         side = "short" if str(sig.direction).lower() == "short" else "long"
-        sl_pct = _parse_pct(trig.get("stop_loss") or struct.get("stop_loss"), 0.03)
-        tp_pct = _parse_pct(trig.get("take_profit") or struct.get("take_profit"), 0.06)
 
-        if side == "short":
-            stop_loss = round(price * (1.0 + sl_pct), 6)
-            take_profit = round(price * (1.0 - tp_pct), 6)
-        else:
-            stop_loss = round(price * (1.0 - sl_pct), 6)
-            take_profit = round(price * (1.0 + tp_pct), 6)
+        def _resolve_level(raw_val: Any, default_pct: float, is_sl: bool) -> float:
+            # Support both explicit absolute prices (number or plain numeric string)
+            # and percentage strings like "3%" or "-5%".
+            if raw_val is not None:
+                if isinstance(raw_val, (int, float)) and float(raw_val) > 0:
+                    val = float(raw_val)
+                    valid = (
+                        (val < price if is_sl else val > price)
+                        if side == "long"
+                        else (val > price if is_sl else val < price)
+                    )
+                    if valid:
+                        return round(val, 6)
+                elif isinstance(raw_val, str) and "%" not in raw_val:
+                    try:
+                        val = float(raw_val.strip().lstrip("$¥"))
+                        if val > 0:
+                            valid = (
+                                (val < price if is_sl else val > price)
+                                if side == "long"
+                                else (val > price if is_sl else val < price)
+                            )
+                            if valid:
+                                return round(val, 6)
+                    except ValueError:
+                        pass
+            pct = _parse_pct(raw_val, default_pct)
+            if side == "short":
+                return round(price * (1.0 + pct if is_sl else 1.0 - pct), 6)
+            return round(price * (1.0 - pct if is_sl else 1.0 + pct), 6)
+
+        stop_loss = _resolve_level(trig.get("stop_loss") or struct.get("stop_loss"), 0.03, is_sl=True)
+        take_profit = _resolve_level(trig.get("take_profit") or struct.get("take_profit"), 0.06, is_sl=False)
 
         case_id = str(struct.get("case_id") or trig.get("case_id") or (sig.source_id or "")) or None
         pos = PaperSignalPosition(

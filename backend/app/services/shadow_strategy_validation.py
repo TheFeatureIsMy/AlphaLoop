@@ -134,17 +134,24 @@ class ShadowStrategyValidationService:
         patched_dsl.pop("dsl_hash", None)
         patched_dsl["dsl_hash"] = compute_dsl_hash(patched_dsl)
 
-        # Enqueue backtest command
+        # Enqueue backtest command with full StartBacktestHandler contract
         cmd_bus = CommandBusService(db_session)
         idempotency_key = f"shadow_backtest:{draft_id}"
+        today_str = datetime.now(timezone.utc).strftime("%Y%m%d")
+        raw_timerange = str(patched_dsl.get("backtest_timerange") or f"20240101-{today_str}")
+        if raw_timerange.endswith("-"):
+            raw_timerange = f"{raw_timerange}{today_str}"
 
         payload = {
             "shadow_strategy_draft_id": str(draft_id),
             "strategy_id": str(draft.target_strategy_id),
+            "strategy_version_id": str(draft.target_strategy_version_id),
             "source_version_id": str(draft.target_strategy_version_id),
+            "dsl": patched_dsl,
+            "dsl_hash": patched_dsl["dsl_hash"],
             "patched_dsl": patched_dsl,
-            "symbols": patched_dsl.get("symbols", []),
-            "timerange": patched_dsl.get("backtest_timerange", "20240101-"),
+            "symbols": patched_dsl.get("symbols") or ["BTC/USDT"],
+            "timerange": raw_timerange,
         }
 
         cmd, created = cmd_bus.enqueue(
@@ -165,12 +172,19 @@ class ShadowStrategyValidationService:
         ).first()
         baseline_cmd_id = None
         if existing_baseline is None:
+            base_hash = target_version.dsl_hash or compute_dsl_hash(target_dsl)
+            base_timerange = str(target_dsl.get("backtest_timerange") or f"20240101-{today_str}")
+            if base_timerange.endswith("-"):
+                base_timerange = f"{base_timerange}{today_str}"
             base_payload = {
                 "strategy_id": str(draft.target_strategy_id),
+                "strategy_version_id": str(draft.target_strategy_version_id),
                 "source_version_id": str(draft.target_strategy_version_id),
+                "dsl": target_dsl,
+                "dsl_hash": base_hash,
                 "patched_dsl": target_dsl,
-                "symbols": target_dsl.get("symbols", []),
-                "timerange": target_dsl.get("backtest_timerange", "20240101-"),
+                "symbols": target_dsl.get("symbols") or ["BTC/USDT"],
+                "timerange": base_timerange,
             }
             base_cmd, _ = cmd_bus.enqueue(
                 command_type=CommandType.START_BACKTEST.value,

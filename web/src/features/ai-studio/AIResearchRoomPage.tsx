@@ -200,11 +200,6 @@ export default function AIResearchRoomPage() {
     const discovered = (activeProv?.models ?? []).map((m) => m.id).filter(Boolean);
     const curated = [
       savedDefaultModel,
-      "claude-sonnet-4-6",
-      "claude-opus-4-8",
-      "gpt-6.2-astra",
-      "gpt-6-astra",
-      "gemini-3.5-flash",
       ...discovered,
     ].filter((m, idx, arr) => m && m !== "packyapi" && arr.indexOf(m) === idx);
     return curated.slice(0, 24);

@@ -120,7 +120,7 @@ const CEX_PROVIDERS: ProviderSchema[] = [
     category: "cex", name: "okx", label: "OKX",
     badge: { text: "推荐 · 现货/合约实盘与模拟", tone: "recommended" },
     configFields: [
-      { key: "mode", label: "交易环境 (live 实盘 / demo 模拟盘)", type: "text", defaultValue: "live", placeholder: "live 或 demo", hint: "实盘 Key 填 live；模拟盘 Key 需在 OKX 模拟交易页单独创建并填 demo（自动带 x-simulated-trading: 1）" },
+      { key: "mode", label: "交易环境 (demo 模拟盘 / live 实盘)", type: "text", defaultValue: "demo", placeholder: "demo 或 live", hint: "建议先填 demo（模拟盘 Key 需在 OKX 模拟交易页单独创建，自动带 x-simulated-trading: 1）；实盘 Key 确认风控后改为 live" },
       { key: "td_mode", label: "默认交易模式 (cash / cross / isolated)", type: "text", defaultValue: "cash", placeholder: "cash / cross / isolated", hint: "现货默认 cash；永续合约自动切换为 cross(全仓) 或 isolated(逐仓)" },
       { key: "base_url", label: "Base URL", type: "url", defaultValue: "https://www.okx.com", hint: "主站 https://www.okx.com 或 AWS 加速 https://aws.okx.com" },
     ],
@@ -632,9 +632,9 @@ export const CONNECTION_META: Record<string, ConnectionMeta> = {
     hrefLabel: "去模拟盘 API 管理",
   },
   "cex/okx": {
-    purpose: "OKX V5 统一账户（现货 + 永续合约），支持实盘(live)与模拟盘(demo)隔离、账户模式/双向持仓自动适配及步长对齐。创建 API 仅勾选「读取 + 交易」，绑定上方服务器出口 IP，严禁勾选提币。",
-    href: "https://www.okx.com/docs-v5/zh/",
-    hrefLabel: "查看 OKX V5 官方文档",
+    purpose: "OKX V5 统一账户（现货 + 永续合约），支持模拟盘(demo)与实盘(live)隔离、账户模式/双向持仓自动适配及步长对齐。创建 API 仅勾选「读取 + 交易」，绑定上方服务器出口 IP，严禁勾选提币。",
+    href: "https://www.okx.com/account/my-api",
+    hrefLabel: "去 OKX API 管理页创建 Key",
   },
   "cex/bybit": {
     purpose: "主流永续合约与现货交易所，仅开启只读/交易权限即可接入持仓与自动执行。",
@@ -694,8 +694,8 @@ export const CONNECTION_META: Record<string, ConnectionMeta> = {
   },
   "news/bocha_search": {
     purpose: "博查 Web Search API（/v1/web-search + summary 长摘要 + freshness 时效过滤）：中文公司官网、招投标、扩产与产业链调研主力，自动与 Tavily 英文金融检索双引擎并行融合。",
-    href: "https://docs.bocha.cn/api-reference/web-search",
-    hrefLabel: "查看博查 Web Search 文档",
+    href: "https://open.bochaai.com/",
+    hrefLabel: "去博查开放平台获取 Key",
   },
   "news/tavily_search": {
     purpose: "Tavily AI 专为多智能体打造的全球实时全网搜索（每月 1000 次免费额度），支持美股/港股/Crypto 全网官网与深度报道检索。",

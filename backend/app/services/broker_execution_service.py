@@ -177,6 +177,14 @@ class BrokerExecutionService:
             raise BrokerRiskBlockedError(
                 f"Risk firewall active ({state.reason_code or 'blocked'}); new broker entries refused"
             )
+        # Also enforce persistent tenant RiskRules kill_switch_active gate
+        from app.services.risk_rules_service import RiskRulesService
+
+        effective_rules = RiskRulesService().get_effective(db, tenant_id=tenant_id)
+        if effective_rules.kill_switch_active and not reduce_only:
+            raise BrokerRiskBlockedError(
+                "Kill switch active in tenant risk rules; new broker entries refused"
+            )
         row = self.resolve_broker(
             db,
             symbol,

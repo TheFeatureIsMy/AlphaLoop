@@ -535,11 +535,12 @@ export function StrategyStudioView({
         max_open_trades: slots,
         initial_capital: capital,
         stake_amount: stakeAmount,
-        allow_offline_benchmark: true,
+        allow_offline_benchmark: false,
         persist: true,
       });
       if (res.backtest_run_id != null) setSelectedRunId(res.backtest_run_id);
-      const srcNote = res.source_mode === "offline_benchmark" ? " · 离线基准回退" : "";
+      const srcMode = (res as { data_source_mode?: string; source_mode?: string }).data_source_mode ?? res.source_mode;
+      const srcNote = srcMode === "offline_benchmark" ? " · 离线基准回退" : "";
       setMessageTone("info");
       setMessage(
         `全市场组合回测已完成 (#${res.backtest_run_id ?? "—"} · ${res.universe_symbols.length} 只 · 收益 ${Number(res.metrics?.total_return ?? 0).toFixed(2)}%${srcNote})`,

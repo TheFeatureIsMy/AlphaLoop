@@ -933,7 +933,9 @@ export function RadarReplayStage({
               )}
             >
               {realCaseSteps.slice(-4).map((st, idx) => {
-                const isCur = idx === stepIdx;
+                const offset = Math.max(0, realCaseSteps.length - 4);
+                const realIdx = offset + idx;
+                const isCur = realIdx === stepIdx;
                 const toneClass =
                   st.tone === "bear" ? "text-bear" : st.tone === "bull" ? "text-bull" : "text-warn";
                 return (
@@ -943,7 +945,7 @@ export function RadarReplayStage({
                     aria-pressed={isCur}
                     onClick={() => {
                       setAutoReplay(false);
-                      setStepIdx(idx);
+                      setStepIdx(realIdx);
                     }}
                     className={cn(
                       "relative flex flex-col gap-0.5 px-3.5 py-2.5 text-left transition-colors",

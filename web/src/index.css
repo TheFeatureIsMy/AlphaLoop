@@ -51,11 +51,16 @@
   --on-ink-cta: #0a0a0c;
   --ink-cta-hover: #e4ff70;
 
-  /* Semantic Neon Financial Data Colors */
+  /* Semantic Neon Financial Data Colors (subject to CN 红涨绿跌 polarity) */
   --bull: #3df584;
   --bull-soft: rgba(61, 245, 132, 0.14);
   --bear: #ff4d6d;
   --bear-soft: rgba(255, 77, 109, 0.14);
+  /* Polarity-invariant Operational Health / Danger Colors */
+  --status-ok: #3df584;
+  --status-ok-soft: rgba(61, 245, 132, 0.14);
+  --status-danger: #ff4d6d;
+  --status-danger-soft: rgba(255, 77, 109, 0.14);
   --warn: #ffb84d;
   --info: #38bdf8;
   --violet: #8b7cff;
@@ -119,11 +124,16 @@
   --on-ink-cta: #0a0a0a;
   --ink-cta-hover: #33ffb1;
 
-  /* Semantic Phosphor Data Colors */
+  /* Semantic Phosphor Data Colors (subject to CN 红涨绿跌 polarity) */
   --bull: #00ff9d;
   --bull-soft: rgba(0, 255, 157, 0.1);
   --bear: #ff3b3b;
   --bear-soft: rgba(255, 59, 59, 0.1);
+  /* Polarity-invariant Operational Health / Danger Colors */
+  --status-ok: #00ff9d;
+  --status-ok-soft: rgba(0, 255, 157, 0.1);
+  --status-danger: #ff3b3b;
+  --status-danger-soft: rgba(255, 59, 59, 0.1);
   --warn: #ffb800;
   --info: #00c2ff;
   --violet: #a855f7;
@@ -193,6 +203,10 @@
   --color-bull-soft: var(--bull-soft);
   --color-bear: var(--bear);
   --color-bear-soft: var(--bear-soft);
+  --color-ok: var(--status-ok);
+  --color-ok-soft: var(--status-ok-soft);
+  --color-danger: var(--status-danger);
+  --color-danger-soft: var(--status-danger-soft);
   --color-warn: var(--warn);
   --color-info: var(--info);
   --color-violet: var(--violet);
@@ -721,12 +735,18 @@ main {
   z-index: 3;
   background: var(--card);
 }
+[data-palette="cyber"] .matrix-table .sticky-col {
+  background: var(--surface-elevated);
+}
 .matrix-table thead th.sticky-col {
   z-index: 5;
   background: var(--surface-elevated);
 }
 .matrix-table tr:hover .sticky-col {
   background: var(--surface-hover);
+}
+[data-palette="cyber"] .matrix-table tr:hover .sticky-col {
+  background: #171c1b;
 }
 [data-palette="cyber"] .matrix-table tbody tr:hover {
   background: rgba(0, 255, 157, 0.025);

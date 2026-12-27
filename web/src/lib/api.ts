@@ -193,6 +193,17 @@ export function formatApiErrorMessage(rawBody: string, status: number, fallback:
     if (typeof parsed.detail === "string" && parsed.detail.trim()) {
       return parsed.detail.trim();
     }
+    if (parsed.detail && typeof parsed.detail === "object" && !Array.isArray(parsed.detail)) {
+      const obj = parsed.detail as { message?: unknown; error?: unknown; errors?: unknown; code?: unknown };
+      if (typeof obj.message === "string" && obj.message.trim()) {
+        const extra = Array.isArray(obj.errors) && obj.errors.length > 0
+          ? `：${obj.errors.slice(0, 3).map(String).join("；")}`
+          : "";
+        return `${obj.message.trim()}${extra}`;
+      }
+      if (typeof obj.error === "string" && obj.error.trim()) return obj.error.trim();
+      if (typeof obj.code === "string" && obj.code.trim()) return obj.code.trim();
+    }
     if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
       const lines = parsed.detail.slice(0, 3).map((item) => {
         if (!item || typeof item !== "object") return String(item);

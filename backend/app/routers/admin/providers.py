@@ -785,12 +785,15 @@ def _sync_futu_external_mcp(
     from datetime import datetime, timezone
     from app.models.research_extensions import ExternalMcpServer
     from app.services.providers.categories.cex.futu import FUTU_MCP_URL
-    from app.services.providers.encryption import encrypt_dict
+    from app.services.providers.crypto import ProviderSecretCodec
 
     q = db.query(ExternalMcpServer).filter(ExternalMcpServer.name == "futu-official-mcp")
     q = q.filter(ExternalMcpServer.tenant_id.is_(None)) if tenant_id is None else q.filter(ExternalMcpServer.tenant_id == tenant_id)
     srv = q.first()
-    enc = encrypt_dict({"api_key": access_token}, tenant_id=tenant_id)
+    enc = ProviderSecretCodec().encrypt_dict(
+        {"api_key": access_token, "auth_header": "Authorization"},
+        tenant_id=tenant_id,
+    )
     now = datetime.now(timezone.utc)
     if srv is None:
         srv = ExternalMcpServer(
@@ -798,24 +801,26 @@ def _sync_futu_external_mcp(
             name="futu-official-mcp",
             label="富途官方 MCP（免 OpenD · OAuth 2.1）",
             base_url=FUTU_MCP_URL,
-            auth_header="Authorization",
-            auth_prefix="Bearer",
-            credentials_ct=enc,
+            transport="http_jsonrpc",
+            credentials_encrypted=enc,
+            custom_headers={},
             enabled=True,
-            auto_attach_tracks=["fundamental"],
+            auto_attach_tracks=["fundamental_deep", "tactical_momentum"],
             discovered_tools=tools_list or [],
-            last_status="ok" if tools_list else "configured",
+            status="active",
             last_error="",
             last_checked_at=now,
         )
         db.add(srv)
     else:
         srv.base_url = FUTU_MCP_URL
-        srv.credentials_ct = enc
+        srv.credentials_encrypted = enc
         srv.enabled = True
+        srv.status = "active"
+        if not srv.auto_attach_tracks or srv.auto_attach_tracks == ["fundamental"]:
+            srv.auto_attach_tracks = ["fundamental_deep", "tactical_momentum"]
         if tools_list is not None:
             srv.discovered_tools = tools_list
-            srv.last_status = "ok"
             srv.last_error = ""
             srv.last_checked_at = now
     db.flush()
@@ -871,7 +876,7 @@ async def futu_oauth_exchange(
         FUTU_MCP_URL,
         futu_oauth_exchange_code,
     )
-    from app.services.research.external_mcp_client import ExternalMcpClient
+    from app.services.mcp_client import ExternalMcpClient
 
     try:
         tok_data = await futu_oauth_exchange_code(
@@ -894,11 +899,12 @@ async def futu_oauth_exchange(
     # Auto-discover Futu official MCP tools (130+ market/trade tools, zero OpenD)
     discovered_tools: list[dict] = []
     try:
-        discovered_tools = await ExternalMcpClient().discover_tools(
+        mcp_res = await ExternalMcpClient(timeout_s=12.0).discover_tools(
             FUTU_MCP_URL,
-            api_key=access_token,
-            timeout_s=12.0,
+            credentials={"api_key": access_token},
         )
+        if isinstance(mcp_res, dict) and mcp_res.get("ok"):
+            discovered_tools = list(mcp_res.get("tools") or [])
     except Exception:
         discovered_tools = []
 
@@ -916,17 +922,30 @@ async def futu_oauth_exchange(
         "refresh_token": refresh_token,
         "client_id": body.client_id,
     }
-    row = svc.upsert(
-        db,
-        {
-            "category": "cex",
-            "provider_name": "futu",
-            "enabled": True,
-            "config": cfg,
-            "credentials": creds,
-        },
-        tenant_id=tenant_id,
-    )
+    existing = svc.get_by_identity(db, "cex", "futu", None, tenant_id=tenant_id)
+    if existing is not None:
+        row = svc.update(
+            db,
+            existing.id,
+            {
+                "enabled": True,
+                "config": {**(existing.config or {}), **cfg},
+                "credentials": creds,
+            },
+            tenant_id=tenant_id,
+        )
+    else:
+        row = svc.upsert(
+            db,
+            {
+                "category": "cex",
+                "provider_name": "futu",
+                "enabled": True,
+                "config": cfg,
+                "credentials": creds,
+            },
+            tenant_id=tenant_id,
+        )
     row.status = "active"
     mcp_sync = _sync_futu_external_mcp(
         db,

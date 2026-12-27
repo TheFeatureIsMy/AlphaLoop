@@ -163,13 +163,17 @@ async def auto_discover_signals(
             }
         )
 
-    # 2. Live multi-market technical momentum/breakout scan (Crypto + A-share blue chips)
+    # 2. Live multi-market technical momentum/breakout scan (Crypto + A-share + US + HK)
     mkt = (req.market or "all").strip().lower()
     scan_pool: list[str] = []
     if mkt in ("all", "crypto"):
         scan_pool.extend(["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "SUI/USDT"])
     if mkt in ("all", "a_share"):
         scan_pool.extend(["300750.SZ", "600519.SH", "002594.SZ", "601318.SH"])
+    if mkt in ("all", "us_stock"):
+        scan_pool.extend(["NVDA", "AAPL", "MSFT", "TSLA", "META"])
+    if mkt in ("all", "hk_stock"):
+        scan_pool.extend(["00700.HK", "09988.HK", "03690.HK", "01810.HK"])
 
     async def _probe(sym: str):
         try:

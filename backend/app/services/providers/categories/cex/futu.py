@@ -203,17 +203,25 @@ class FutuProvider:
 
         # 1. Official Futu Cloud OAuth 2.1 + MCP (zero OpenD required!)
         if oauth_tok and (cfg.auth_mode == "oauth_mcp" or not cfg.rest_base_url):
-            from app.services.research.external_mcp_client import ExternalMcpClient
+            from app.services.mcp_client import ExternalMcpClient
 
             mcp_endpoint = (cfg.mcp_url or FUTU_MCP_URL).strip()
             start = time.monotonic()
             try:
-                tools = await ExternalMcpClient().discover_tools(
+                mcp_res = await ExternalMcpClient(timeout_s=cfg.timeout_s).discover_tools(
                     mcp_endpoint,
-                    api_key=oauth_tok,
-                    timeout_s=cfg.timeout_s,
+                    credentials={"api_key": oauth_tok},
                 )
-                latency = int((time.monotonic() - start) * 1000)
+                latency = int(mcp_res.get("latency_ms") or ((time.monotonic() - start) * 1000))
+                if not mcp_res.get("ok"):
+                    msg = str(mcp_res.get("error") or "MCP handshake failed")[:200]
+                    is_auth = "401" in msg or "403" in msg or "unauthorized" in msg.lower()
+                    return HealthCheckResult(
+                        success=False,
+                        status=ProviderStatus.INACTIVE if is_auth else ProviderStatus.ERROR,
+                        latency_ms=latency,
+                        error=f"富途 OAuth/MCP 校验失败（若 Token 过期请点击「刷新授权」或重新一键登录）：{msg}",
+                    )
                 return HealthCheckResult(
                     success=True,
                     status=ProviderStatus.ACTIVE,

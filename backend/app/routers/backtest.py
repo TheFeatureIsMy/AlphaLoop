@@ -82,6 +82,7 @@ def start_backtest(
         "max_open_trades": req.max_open_trades,
         "exchange": req.exchange,
         "fee": req.fee,
+        "slippage_bps": req.slippage_bps,
         "strategy_id": req.strategy_id,
         "strategy_version_id": req.strategy_version_id,
         "include_mtf_guard": include_mtf_guard,

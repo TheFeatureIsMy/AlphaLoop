@@ -38,6 +38,7 @@ import { type MarketScopeId, useMarketScope } from "@/lib/market";
 import { useZenMode } from "@/lib/zen";
 import { THEME_PALETTE_META, useTheme } from "@/theme/ThemeProvider";
 import { api, getAuthToken } from "@/lib/api";
+import { apiUrl } from "@/shared/config";
 import { cn } from "@/lib/utils";
 import { AlertRulesSection } from "./AlertRulesSection";
 import { FlatSwitch } from "./FlatSwitch";
@@ -1165,7 +1166,7 @@ function AuditSection() {
 
   async function downloadArchive(name: string) {
     const token = getAuthToken();
-    const res = await fetch(`/api/admin/tenant-audit/archives/${encodeURIComponent(name)}`, {
+    const res = await fetch(apiUrl(`/api/admin/tenant-audit/archives/${encodeURIComponent(name)}`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {
@@ -1184,7 +1185,7 @@ function AuditSection() {
   async function exportCsv() {
     const query = actionFilter ? `&action=${encodeURIComponent(actionFilter)}` : "";
     const token = getAuthToken();
-    const res = await fetch(`/api/admin/tenant-audit/export?limit=50${query}`, {
+    const res = await fetch(apiUrl(`/api/admin/tenant-audit/export?limit=50${query}`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {

@@ -259,9 +259,14 @@ export default function ManipulationRadarPage() {
   const activeTargetSymbol =
     viewMode === "cases" ? (selectedCase?.symbol ?? liveTargetSymbol) : liveTargetSymbol;
 
-  // In live mode, only attach a case if that exact symbol currently has an active case
+  // In live mode, only attach a case if that exact symbol currently has an active (non-closed) case
   const linkedCaseForLive = useMemo(
-    () => scopedCases.find((c) => c.symbol === liveTargetSymbol),
+    () =>
+      scopedCases.find((c) => {
+        if (c.symbol !== liveTargetSymbol) return false;
+        const stage = normalizeStageKey(c.lifecycle_stage);
+        return stage !== "closed" && stage !== "resolved";
+      }),
     [scopedCases, liveTargetSymbol]
   );
 

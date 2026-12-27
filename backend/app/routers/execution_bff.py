@@ -85,19 +85,32 @@ async def _direct_broker_fallback_orders(
     accounts = overview.get("accounts") or []
     if not accounts:
         return None
-    positions = [
-        PositionResponse(
-            id=f"pos-{p.get('provider', 'cex')}-{i}",
-            symbol=str(p.get("symbol") or ""),
-            side=str(p.get("side") or "long"),
-            avg_entry_price=float(p.get("avg_entry_price") or 0),
-            current_price=float(p.get("current_price") or 0),
-            quantity=float(p.get("qty") or 0),
-            unrealized_pnl=float(p.get("unrealized_pnl") or 0),
-            unrealized_pnl_pct=0.0,
+    positions: list[PositionResponse] = []
+    for i, p in enumerate(overview.get("positions") or []):
+        entry = float(p.get("avg_entry_price") or 0)
+        curr = float(p.get("current_price") or 0)
+        qty = float(p.get("qty") or 0)
+        upnl = float(p.get("unrealized_pnl") or 0)
+        side = str(p.get("side") or "long")
+        upnl_pct = float(p.get("unrealized_pnl_pct") or 0)
+        if upnl_pct == 0.0 and entry > 0:
+            if curr > 0:
+                raw_pct = ((curr - entry) / entry) * 100.0
+                upnl_pct = -raw_pct if side == "short" else raw_pct
+            elif qty > 0 and upnl != 0.0:
+                upnl_pct = (upnl / (entry * abs(qty))) * 100.0
+        positions.append(
+            PositionResponse(
+                id=f"pos-{p.get('provider', 'cex')}-{i}",
+                symbol=str(p.get("symbol") or ""),
+                side=side,
+                avg_entry_price=entry,
+                current_price=curr,
+                quantity=qty,
+                unrealized_pnl=upnl,
+                unrealized_pnl_pct=round(upnl_pct, 2),
+            )
         )
-        for i, p in enumerate(overview.get("positions") or [])
-    ]
     orders = [
         OrderResponse(
             id=f"ord-{o.get('provider', 'cex')}-{o.get('order_id', i)}",
@@ -322,13 +335,19 @@ async def get_orders_positions(
 @router.get("/positions", response_model=OrdersPositionsResponse)
 async def get_positions(
     ft: FreqtradeClient = Depends(get_execution_client),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     try:
         from app.services.freqtrade_client import FreqtradeClient
 
         status_data = await ft.get_status()
 
         if not FreqtradeClient.is_success(status_data):
+            direct = await _direct_broker_fallback_orders(db, tenant_id)
+            if direct is not None:
+                return direct
             raise ValueError("Freqtrade status error")
 
         trades = status_data if isinstance(status_data, list) else status_data.get("trades", [])
@@ -373,6 +392,9 @@ async def get_positions(
             positions=positions,
         ).model_dump()
     except Exception as e:
+        direct = await _direct_broker_fallback_orders(db, tenant_id)
+        if direct is not None:
+            return direct
         logger.exception("[execution-positions] FreqtradeClient unavailable: %s", e)
         return OrdersPositionsResponse(
             state="data_source_unavailable",
@@ -391,76 +413,186 @@ async def get_positions(
 async def cancel_single_order(
     order_id: str,
     client: FreqtradeClient = Depends(get_execution_client),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     try:
-        from app.services.freqtrade_client import FreqtradeClient
+        parts = order_id.split("-", 2)
+        if len(parts) == 3 and parts[0] == "ord" and parts[1] and parts[1] != "ft" and not parts[1].isdigit() and parts[2]:
+            # Direct broker order ID format: ord-{provider}-{exchange_order_id}
+            provider_name, raw_order_id = parts[1], parts[2]
+            broker_svc = BrokerExecutionService()
+            symbol: str | None = None
+            try:
+                ov = await broker_svc.get_overview(db, tenant_id=tenant_id)
+                for o in ov.get("orders") or []:
+                    if str(o.get("provider")) == provider_name and str(o.get("order_id")) == raw_order_id:
+                        symbol = str(o.get("symbol") or "") or None
+                        break
+            except Exception:
+                pass
+            await broker_svc.cancel_order(
+                db,
+                tenant_id=tenant_id,
+                provider_name=provider_name,
+                order_id=raw_order_id,
+                symbol=symbol,
+            )
+            return CancelResponse(cancelled_order_id=order_id, status="cancelled", reason_codes=[])
 
-        await client.cancel_order(order_id)
+        ft_order_id = order_id[len("ord-ft-"):] if order_id.startswith("ord-ft-") else order_id
+        res = await client.cancel_order(ft_order_id)
+        if not FreqtradeClient.is_success(res):
+            raise RuntimeError(f"Freqtrade cancel_order failed: {res}")
         return CancelResponse(cancelled_order_id=order_id, status="cancelled", reason_codes=[])
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("[cancel-order] failed: %s", e)
-        return CancelResponse(cancelled_order_id=order_id, status="failed", reason_codes=[type(e).__name__])
+        raise HTTPException(status_code=502, detail={"code": "cancel_order_failed", "message": str(e)[:240]})
 
 
 @router.post("/positions/{position_id}/close", response_model=CloseResponse)
 async def close_single_position(
     position_id: str,
     client: FreqtradeClient = Depends(get_execution_client),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     try:
-        from app.services.freqtrade_client import FreqtradeClient
+        parts = position_id.split("-", 2)
+        if len(parts) == 3 and parts[0] == "pos" and parts[1] and parts[1] != "ft" and not parts[1].isdigit() and parts[2]:
+            # Direct broker position ID format: pos-{provider}-{index}
+            provider_name, idx_str = parts[1], parts[2]
+            broker_svc = BrokerExecutionService()
+            ov = await broker_svc.get_overview(db, tenant_id=tenant_id)
+            all_pos = ov.get("positions") or []
+            target = None
+            if idx_str.isdigit() and int(idx_str) < len(all_pos):
+                cand = all_pos[int(idx_str)]
+                if str(cand.get("provider")) == provider_name:
+                    target = cand
+            if target is None:
+                target = next(
+                    (p for p in all_pos if str(p.get("provider")) == provider_name and str(p.get("symbol")) == idx_str),
+                    None,
+                )
+            if target is None:
+                raise HTTPException(status_code=404, detail=f"Direct broker position '{position_id}' not found")
+            close_side = "sell" if str(target.get("side") or "long").lower() == "long" else "buy"
+            await broker_svc.place_order(
+                db,
+                tenant_id=tenant_id,
+                symbol=str(target.get("symbol")),
+                side=close_side,
+                qty=abs(float(target.get("qty") or 0)),
+                order_type="market",
+                provider_name=provider_name,
+                reduce_only=True,
+            )
+            return CloseResponse(closed_position_id=position_id, status="closed", reason_codes=[])
 
-        await client.forceexit(position_id)
+        ft_trade_id = position_id[len("pos-ft-"):] if position_id.startswith("pos-ft-") else position_id
+        res = await client.forceexit(ft_trade_id)
+        if not FreqtradeClient.is_success(res):
+            raise RuntimeError(f"Freqtrade forceexit failed: {res}")
         return CloseResponse(closed_position_id=position_id, status="closed", reason_codes=[])
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("[close-position] failed: %s", e)
-        return CloseResponse(closed_position_id=position_id, status="failed", reason_codes=[type(e).__name__])
+        raise HTTPException(status_code=502, detail={"code": "close_position_failed", "message": str(e)[:240]})
 
 
 @router.post("/orders/cancel-all", response_model=BatchActionResponse)
 async def cancel_all_orders(
     client: FreqtradeClient = Depends(get_execution_client),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     try:
-        from app.services.freqtrade_client import FreqtradeClient
-
         status_data = await client.get_status()
+        if FreqtradeClient.is_success(status_data):
+            trades = status_data if isinstance(status_data, list) else status_data.get("trades", [])
+            order_ids = []
+            for trade in trades:
+                for order in trade.get("orders", []):
+                    if order.get("status") in ("open", "pending"):
+                        order_ids.append(order["order_id"])
 
-        trades = status_data if isinstance(status_data, list) else status_data.get("trades", [])
-        order_ids = []
-        for trade in trades:
-            for order in trade.get("orders", []):
-                if order.get("status") in ("open", "pending"):
-                    order_ids.append(order["order_id"])
+            for oid in order_ids:
+                await client.cancel_order(oid)
 
-        for oid in order_ids:
-            await client.cancel_order(oid)
+            return BatchActionResponse(affected_count=len(order_ids), status="cancelled", reason_codes=[])
 
-        return BatchActionResponse(affected_count=len(order_ids), status="cancelled", reason_codes=[])
+        # Fall back to connected direct brokers (OKX / Alpaca / Futu)
+        broker_svc = BrokerExecutionService()
+        ov = await broker_svc.get_overview(db, tenant_id=tenant_id)
+        open_orders = [
+            o for o in (ov.get("orders") or [])
+            if str(o.get("status") or "").lower() in ("open", "live", "new", "submitted", "accepted", "partially_filled")
+        ]
+        cancelled = 0
+        for o in open_orders:
+            await broker_svc.cancel_order(
+                db,
+                tenant_id=tenant_id,
+                provider_name=str(o.get("provider")),
+                order_id=str(o.get("order_id")),
+                symbol=str(o.get("symbol") or "") or None,
+            )
+            cancelled += 1
+        return BatchActionResponse(affected_count=cancelled, status="cancelled", reason_codes=[])
     except Exception as e:
         logger.exception("[cancel-all] failed: %s", e)
-        return BatchActionResponse(affected_count=0, status="failed", reason_codes=[type(e).__name__])
+        raise HTTPException(status_code=502, detail={"code": "cancel_all_failed", "message": str(e)[:240]})
 
 
 @router.post("/positions/force-close-all", response_model=BatchActionResponse)
 async def force_close_all_positions(
     client: FreqtradeClient = Depends(get_execution_client),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     try:
-        from app.services.freqtrade_client import FreqtradeClient
-
         status_data = await client.get_status()
+        if FreqtradeClient.is_success(status_data):
+            trades = status_data if isinstance(status_data, list) else status_data.get("trades", [])
+            open_trade_ids = [t["trade_id"] for t in trades if t.get("is_open", True)]
 
-        trades = status_data if isinstance(status_data, list) else status_data.get("trades", [])
-        open_trade_ids = [t["trade_id"] for t in trades if t.get("is_open", True)]
+            for tid in open_trade_ids:
+                await client.forceexit(tid)
 
-        for tid in open_trade_ids:
-            await client.forceexit(tid)
+            return BatchActionResponse(affected_count=len(open_trade_ids), status="closed", reason_codes=[])
 
-        return BatchActionResponse(affected_count=len(open_trade_ids), status="closed", reason_codes=[])
+        # Fall back to connected direct brokers (OKX / Alpaca / Futu)
+        broker_svc = BrokerExecutionService()
+        ov = await broker_svc.get_overview(db, tenant_id=tenant_id)
+        closed = 0
+        for p in ov.get("positions") or []:
+            qty = abs(float(p.get("qty") or 0))
+            if qty <= 0:
+                continue
+            close_side = "sell" if str(p.get("side") or "long").lower() == "long" else "buy"
+            await broker_svc.place_order(
+                db,
+                tenant_id=tenant_id,
+                symbol=str(p.get("symbol")),
+                side=close_side,
+                qty=qty,
+                order_type="market",
+                provider_name=str(p.get("provider")),
+                reduce_only=True,
+            )
+            closed += 1
+        return BatchActionResponse(affected_count=closed, status="closed", reason_codes=[])
     except Exception as e:
         logger.exception("[force-close-all] failed: %s", e)
-        return BatchActionResponse(affected_count=0, status="failed", reason_codes=[type(e).__name__])
+        raise HTTPException(status_code=502, detail={"code": "force_close_all_failed", "message": str(e)[:240]})
 
 
 # ---------------------------------------------------------------------------

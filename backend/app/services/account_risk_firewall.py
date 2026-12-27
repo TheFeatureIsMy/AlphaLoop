@@ -198,7 +198,7 @@ class AccountRiskFirewall:
                 consecutive_losses=state["consecutive_losses"],
             )
 
-        if abs(state["daily_pnl"]) >= self._policy.max_daily_loss:
+        if state["daily_pnl"] <= -abs(self._policy.max_daily_loss):
             return AccountRiskState(
                 allowed=False, decision="reject_order",
                 reason_code="daily_loss_limit_reached",
@@ -207,7 +207,7 @@ class AccountRiskFirewall:
                 consecutive_losses=state["consecutive_losses"],
             )
 
-        if abs(state["weekly_pnl"]) >= self._policy.max_weekly_loss:
+        if state["weekly_pnl"] <= -abs(self._policy.max_weekly_loss):
             return AccountRiskState(
                 allowed=False, decision="reject_order",
                 reason_code="weekly_loss_limit_reached",

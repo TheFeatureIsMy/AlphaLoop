@@ -516,7 +516,7 @@ export function CanvasEditor({
       {showAI && (
         <AIPanel
           selectedNodes={selectedNodes}
-          getCurrentDsl={() => graphToDsl(nodes, edges) as unknown as Record<string, unknown>}
+          getCurrentDsl={() => (graphToDsl(nodes, edges).dsl ?? {}) as unknown as Record<string, unknown>}
           onGenerated={(dsl) => {
             const g = dslToGraph(dsl as never);
             setNodes(g.nodes);

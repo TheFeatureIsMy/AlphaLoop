@@ -416,7 +416,7 @@ export function AppSidebar({
             title="紧急熔断停止"
             aria-label="紧急熔断停止"
             className={cn(
-              "inline-flex shrink-0 items-center justify-center gap-1 rounded-[8px] border border-bear/45 bg-card font-display text-[11.5px] font-bold text-bear hover:bg-bear/12",
+              "inline-flex shrink-0 items-center justify-center gap-1 rounded-[8px] border border-danger/45 bg-card font-display text-[11.5px] font-bold text-danger hover:bg-danger/12",
               isCollapsed ? "size-8" : "h-8 px-2.5"
             )}
           >

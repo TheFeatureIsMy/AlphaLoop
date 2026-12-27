@@ -432,10 +432,11 @@ def run_universe_backtest(
         dsl["universe"] = {**dsl["universe"], "sector_id": req.sector_id}
 
     svc = UniverseBacktestService()
+    effective_tf = str(dsl.get("timeframe") or req.timeframe or "1h")
     candles_map, ds_mode = svc.resolve_universe_candles(
         db=db,
         dsl=dsl,
-        timeframe=req.timeframe,
+        timeframe=effective_tf,
         explicit_symbols=req.symbols or None,
         allow_offline_benchmark=req.allow_offline_benchmark,
     )
@@ -465,6 +466,7 @@ def run_universe_backtest(
         end_ts = outcome.equity_curve[-1]["timestamp"][:10] if outcome.equity_curve else now.strftime("%Y-%m-%d")
         strategy_uuid: uuid.UUID | None = None
         strategy_version_uuid: uuid.UUID | None = None
+        ver = None
         if req.strategy_version_id:
             try:
                 from app.domain.strategy import StrategyVersion
@@ -524,6 +526,12 @@ def run_universe_backtest(
             },
         )
         db.add(bt)
+        if ver is not None:
+            try:
+                from app.services.strategy_transition import apply_backtest_success_status
+                apply_backtest_success_status(ver)
+            except Exception:
+                pass
         db.commit()
         db.refresh(bt)
         backtest_id = bt.id

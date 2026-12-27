@@ -14,13 +14,17 @@ import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 const CHECK_REDIRECTS: Record<string, string> = {
-  strategy_unset: "/factory",
-  capital_unconfigured: "/trade?tab=readiness",
-  validation_failed: "/factory",
-  no_backtest: "/factory",
-  dryrun_insufficient: "/factory?view=runs",
-  freqtrade_unavailable: "/settings?tab=services",
-  exchange_unreachable: "/settings?tab=connections",
+  mode: "/trade?tab=readiness",
+  strategy: "/factory",
+  capital: "/trade?tab=readiness",
+  risk_config: "/trade?tab=risk",
+  exchange: "/settings?tab=connections",
+  data_source: "/settings?tab=connections",
+  validation: "/factory",
+  backtest: "/factory?tab=backtest",
+  dryrun: "/factory?view=runs",
+  notification: "/settings?tab=connections",
+  emergency_stop: "/trade?tab=breakers",
 };
 
 export function LiveIgnitionDrawer({
@@ -135,6 +139,26 @@ export function LiveIgnitionDrawer({
         </div>
 
         <div className="space-y-2">
+          {Array.isArray(readiness?.blocking_reasons) && readiness.blocking_reasons.length > 0 && (
+            <div className="rounded-xl border border-danger/30 bg-danger-soft/70 px-3.5 py-2.5 text-[12px] text-danger">
+              <div className="font-semibold">当前阻断原因 ({readiness.blocking_reasons.length})</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11.5px] text-text">
+                {readiness.blocking_reasons.slice(0, 5).map((r, i) => {
+                  const text =
+                    typeof r === "string"
+                      ? r
+                      : String(
+                          (r as Record<string, unknown>).message ??
+                            (r as Record<string, unknown>).reason ??
+                            (r as Record<string, unknown>).detail ??
+                            (r as Record<string, unknown>).key ??
+                            ""
+                        );
+                  return text ? <li key={i}>{text}</li> : null;
+                })}
+              </ul>
+            </div>
+          )}
           <div className="text-[12px] font-semibold text-text-2">
             11 项硬门禁实时状态 ({checks.length})
           </div>
@@ -146,14 +170,14 @@ export function LiveIgnitionDrawer({
                 key={c.key}
                 className={cn(
                   "flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px]",
-                  ok ? "border-border bg-card" : "border-bear/25 bg-bear-soft/60"
+                  ok ? "border-border bg-card" : "border-danger/25 bg-danger-soft/60"
                 )}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   {ok ? (
-                    <CheckCircle2 className="size-4 shrink-0 text-bull" />
+                    <CheckCircle2 className="size-4 shrink-0 text-ok" />
                   ) : (
-                    <ShieldAlert className="size-4 shrink-0 text-bear" />
+                    <ShieldAlert className="size-4 shrink-0 text-danger" />
                   )}
                   <div className="min-w-0">
                     <div className="truncate font-semibold text-text">{c.label || c.key}</div>

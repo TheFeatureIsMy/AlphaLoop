@@ -267,6 +267,14 @@ export default function MarketSentimentPage() {
       ? "谨慎偏空"
       : "极度恐慌";
 
+  const [lastAnalysis, setLastAnalysis] = useState<{
+    symbol: string;
+    label: string;
+    score: number;
+    confidence?: number;
+    text: string;
+  } | null>(null);
+
   const handleAnalyze = () => {
     const text =
       sampleText.trim() ||
@@ -274,9 +282,14 @@ export default function MarketSentimentPage() {
     analyze.mutate(
       { symbol: meta.defaultSymbol, text },
       {
-        onSuccess: () => {
+        onSuccess: (res) => {
+          const r = (res ?? {}) as Record<string, unknown>;
+          const lbl = String(r.label ?? r.sentiment ?? "neutral");
+          const score = Number(r.score ?? 0);
+          const conf = r.confidence != null ? Number(r.confidence) : undefined;
+          setLastAnalysis({ symbol: meta.defaultSymbol, label: lbl, score, confidence: conf, text });
           setSampleText("");
-          notify("情绪分析已完成", `已写入 ${meta.defaultSymbol} 最新情绪评估记录`, "bull");
+          notify("情绪分析已完成", `${meta.defaultSymbol} 评级 ${lbl} (${score >= 0 ? "+" : ""}${score.toFixed(2)})`, "bull");
         },
         onError: (e) => notify("分析受阻", e instanceof Error ? e.message : "请检查数据源或服务状态", "bear"),
       }
@@ -327,6 +340,39 @@ export default function MarketSentimentPage() {
       )}
 
       {/* 即时文本情绪打分输入栏 */}
+      {lastAnalysis && (
+        <FadeIn index={1}>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent/35 bg-accent-soft/45 px-4 py-3 text-[12.5px]">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-bold text-text">{lastAnalysis.symbol}</span>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold uppercase",
+                    lastAnalysis.score > 0.1
+                      ? "bg-bull-soft text-bull"
+                      : lastAnalysis.score < -0.1
+                      ? "bg-bear-soft text-bear"
+                      : "bg-surface text-text-2"
+                  )}
+                >
+                  {lastAnalysis.label} · {lastAnalysis.score >= 0 ? "+" : ""}
+                  {lastAnalysis.score.toFixed(2)}
+                  {lastAnalysis.confidence != null ? ` (${Math.round(lastAnalysis.confidence * 100)}%)` : ""}
+                </span>
+              </div>
+              <div className="mt-1 truncate text-[11.5px] text-text-2">{lastAnalysis.text}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastAnalysis(null)}
+              className="text-[11px] text-text-3 hover:text-text"
+            >
+              收起
+            </button>
+          </div>
+        </FadeIn>
+      )}
       <FadeIn index={1}>
         <VoltCard className="p-4">
           <div className="flex flex-wrap items-center gap-2.5">

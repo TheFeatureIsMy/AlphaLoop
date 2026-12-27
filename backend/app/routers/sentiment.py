@@ -30,6 +30,9 @@ _SOCIAL_SOURCES = {"social", "twitter", "x", "reddit", "telegram"}
 
 class SentimentRequest(BaseModel):
     text: str
+    symbol: Optional[str] = None
+    source: str = "manual_analysis"
+    persist: bool = True
 
 
 def _records_by_sources(db: Session, sources: set[str], source_type: str, limit: int) -> dict:
@@ -69,8 +72,29 @@ def _records_by_sources(db: Session, sources: set[str], source_type: str, limit:
 
 
 @router.post("/analyze")
-def analyze(body: SentimentRequest):
-    return analyze_sentiment(body.text)
+def analyze(body: SentimentRequest, db: Session = Depends(get_db)):
+    result = analyze_sentiment(body.text)
+    if body.persist and isinstance(result, dict):
+        try:
+            sym = (body.symbol or "MARKET").strip().upper() or "MARKET"
+            raw_score = result.get("score")
+            if raw_score is None:
+                label = str(result.get("label") or result.get("sentiment") or "neutral").lower()
+                conf = float(result.get("confidence") or 0.5)
+                raw_score = conf if "pos" in label or "bull" in label else (-conf if "neg" in label or "bear" in label else 0.0)
+            rec = SentimentData(
+                symbol=sym,
+                source=(body.source or "manual_analysis")[:40],
+                score=float(raw_score),
+                raw_text=(body.text or "")[:1000],
+                timestamp=datetime.now(timezone.utc),
+            )
+            db.add(rec)
+            db.commit()
+            result = {**result, "persisted": True, "symbol": sym}
+        except Exception:
+            db.rollback()
+    return result
 
 
 @router.get("/market")

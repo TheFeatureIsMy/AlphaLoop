@@ -147,7 +147,8 @@ export function FactorLabPanel({
     (result?.metrics && typeof result.metrics === "object" ? result.metrics : result) ?? null
   ) as Record<string, unknown> | null;
   const resultStatus = String(result?.status ?? "").toLowerCase();
-  const isInsufficient = resultStatus === "insufficient_data" || Boolean(result?.error);
+  const factorErrorText = result?.error ?? metricsObj?.error;
+  const isInsufficient = resultStatus === "insufficient_data" || Boolean(factorErrorText);
 
   return (
     <div className="space-y-4">
@@ -553,7 +554,7 @@ export function FactorLabPanel({
             <div className="space-y-3 rounded-xl border border-border bg-surface p-3.5">
               {isInsufficient ? (
                 <div className="rounded-lg border border-warn/35 bg-warn/10 px-3 py-2 text-xs text-warn">
-                  {String(result.message ?? result.detail ?? result.error ?? "当前资产池或历史样本不足，无法计算有效截面 IC。")}
+                  {String(result.message ?? result.detail ?? factorErrorText ?? "当前资产池或历史样本不足，无法计算有效截面 IC。")}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">

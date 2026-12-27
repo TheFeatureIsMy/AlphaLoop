@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Award } from "lucide-react";
 import CountUp from "@/components/CountUp";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
@@ -78,6 +79,7 @@ function ResearchLoader() {
 }
 
 export default function ResearchStatsPage() {
+  const navigate = useNavigate();
   const { notify } = useToast();
   const { zenMode } = useZenMode();
   const [tab, setTab] = useUrlTab<ResearchTabId>("signals", TABS);
@@ -311,7 +313,15 @@ export default function ResearchStatsPage() {
 
           {tab === "factors" && (
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 lg:px-6">
-              <FactorLabPanel onAnalyzeSymbol={() => setTab("ai")} />
+              <FactorLabPanel
+                onAnalyzeSymbol={(sym) => {
+                  if (sym) {
+                    navigate(`/research?tab=ai&symbol=${encodeURIComponent(sym)}`);
+                  } else {
+                    setTab("ai");
+                  }
+                }}
+              />
             </div>
           )}
 

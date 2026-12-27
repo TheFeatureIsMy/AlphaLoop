@@ -176,7 +176,7 @@ export default function ExecutionCenterPage({
     setStkSymbol(nextSym);
   }, [market, meta.defaultSymbol, hasCryptoBroker]);
 
-  const currSym = meta.settlement === "CNY" ? "¥" : meta.settlement === "HKD" ? "HK$" : "$";
+  const currSym = meta.quoteAsset === "CNY" ? "¥" : meta.quoteAsset === "HKD" ? "HK$" : "$";
   const executionRestricted = execError instanceof ApiError && execError.status === 403;
   const directBrokerMode =
     data?.freqtrade_heartbeat === "direct_broker" ||
@@ -553,7 +553,13 @@ export default function ExecutionCenterPage({
                                     onClick={() => {
                                       setArmedOrderId(null);
                                       cancelOrder.mutate(o.id, {
-                                        onSuccess: () => notify("撤单已提交", `${o.symbol} 委托已撤回`, "amber"),
+                                        onSuccess: (res) => {
+                                          if (res?.status === "failed") {
+                                            notify("撤单失败", `${o.symbol} 通道返回撤单失败`, "bear");
+                                            return;
+                                          }
+                                          notify("撤单已提交", `${o.symbol} 委托已撤回`, "amber");
+                                        },
                                         onError: (e) =>
                                           notify("撤单失败", e instanceof Error ? e.message : "请重试", "bear"),
                                       });
@@ -1394,12 +1400,24 @@ export default function ExecutionCenterPage({
                   setConfirmBulk(null);
                   if (action === "cancel_all") {
                     cancelAll.mutate(undefined, {
-                      onSuccess: () => notify("已撤销全部挂单", "全部委托已提交撤单", "amber"),
+                      onSuccess: (res) => {
+                        if (res?.status === "failed") {
+                          notify("全撤失败", "通道返回批量撤单失败，请检查交易所连接", "bear");
+                          return;
+                        }
+                        notify("已撤销全部挂单", `共撤回 ${res?.affected_count ?? 0} 笔委托`, "amber");
+                      },
                       onError: (e) => notify("全撤失败", e instanceof Error ? e.message : "请重试", "bear"),
                     });
                   } else {
                     forceCloseAll.mutate(undefined, {
-                      onSuccess: () => notify("全部强平已触发", "持仓平仓命令已送出", "bear"),
+                      onSuccess: (res) => {
+                        if (res?.status === "failed") {
+                          notify("强平失败", "通道返回强平失败，请检查交易所连接", "bear");
+                          return;
+                        }
+                        notify("全部强平已触发", `已送出 ${res?.affected_count ?? 0} 笔平仓指令`, "bear");
+                      },
                       onError: (e) => notify("强平失败", e instanceof Error ? e.message : "请重试", "bear"),
                     });
                   }
@@ -1417,63 +1435,76 @@ export default function ExecutionCenterPage({
       )}
 
       {/* Broker Order Confirmation Modal */}
-      {confirmBrokerOrder && (
-        <ObsidianModal
-          open
-          onClose={() => setConfirmBrokerOrder(false)}
-          tone="amber"
-          maxWidth="max-w-[420px]"
-          title="确认发送证券委托？"
-          subtitle="该委托将经由已绑定的券商路由直接提交。"
-          footer={
-            <>
-              <VoltButton variant="secondary" onClick={() => setConfirmBrokerOrder(false)}>
-                取消
-              </VoltButton>
-              <VoltButton
-                variant="primary"
-                disabled={submitBrokerOrder.isPending}
-                onClick={() => {
-                  setConfirmBrokerOrder(false);
-                  const qtyNum = Number(stkQty);
-                  const limitNum = stkType === "limit" ? Number(stkLimit) : undefined;
-                  submitBrokerOrder.mutate(
-                    {
-                      symbol: stkSymbol.trim().toUpperCase(),
-                      side: stkSide,
-                      qty: qtyNum,
-                      order_type: stkType,
-                      limit_price: limitNum && limitNum > 0 ? limitNum : undefined,
-                    },
-                    {
-                      onSuccess: (res) => {
-                        const r = res as { provider?: string; order_id?: string; symbol?: string };
-                        notify(
-                          "证券委托已提交",
-                          `${r.provider ?? ""} ${r.symbol ?? stkSymbol} #${r.order_id ?? ""}`,
-                          "bull"
-                        );
+      {confirmBrokerOrder && (() => {
+        const cleanSym = stkSymbol.trim().toUpperCase();
+        const isCryptoSym = cleanSym.includes("/") || cleanSym.includes("-USDT") || cleanSym.endsWith("USDT");
+        const isSwapSym = cleanSym.includes("-SWAP") || cleanSym.includes("PERP");
+        const unitLabel = isSwapSym ? "张 (合约)" : isCryptoSym ? cleanSym.split(/[/-]/)[0] || "币" : "股";
+        const orderTitle = isCryptoSym ? "确认发送加密交易委托？" : "确认发送证券委托？";
+        const qtyNum = Number(stkQty) || 0;
+        const limitNum = stkType === "limit" ? Number(stkLimit) || 0 : 0;
+        const estNotional = limitNum > 0 && qtyNum > 0 ? limitNum * qtyNum : null;
+        return (
+          <ObsidianModal
+            open
+            onClose={() => setConfirmBrokerOrder(false)}
+            tone="amber"
+            maxWidth="max-w-[420px]"
+            title={orderTitle}
+            subtitle="该委托将经由已绑定的直连交易通道（OKX / Alpaca / 富途）实时提交，请核对风险敞口。"
+            footer={
+              <>
+                <VoltButton variant="secondary" onClick={() => setConfirmBrokerOrder(false)}>
+                  取消
+                </VoltButton>
+                <VoltButton
+                  variant="primary"
+                  disabled={submitBrokerOrder.isPending}
+                  onClick={() => {
+                    setConfirmBrokerOrder(false);
+                    submitBrokerOrder.mutate(
+                      {
+                        symbol: cleanSym,
+                        side: stkSide,
+                        qty: qtyNum,
+                        order_type: stkType,
+                        limit_price: limitNum > 0 ? limitNum : undefined,
                       },
-                      onError: (err) =>
-                        notify("证券委托被拒", err instanceof Error ? err.message : "请检查配置或风控锁", "bear"),
-                    }
-                  );
-                }}
-              >
-                确认下单
-              </VoltButton>
-            </>
-          }
-        >
-          <div className="rounded-xl border border-border bg-surface p-3.5 font-mono text-[12.5px] leading-relaxed text-text">
-            <div>标的：{stkSymbol.trim().toUpperCase()}</div>
-            <div>方向：{stkSide === "buy" ? "买入" : "卖出"}</div>
-            <div>
-              数量：{stkQty} 股 · {stkType === "limit" ? `限价 ${stkLimit}` : "市价"}
+                      {
+                        onSuccess: (res) => {
+                          const r = res as { provider?: string; order_id?: string; symbol?: string };
+                          notify(
+                            "交易委托已提交",
+                            `${r.provider ?? ""} ${r.symbol ?? cleanSym} #${r.order_id ?? ""}`,
+                            "bull"
+                          );
+                        },
+                        onError: (err) =>
+                          notify("交易委托被拒", err instanceof Error ? err.message : "请检查配置或风控锁", "bear"),
+                      }
+                    );
+                  }}
+                >
+                  确认下单
+                </VoltButton>
+              </>
+            }
+          >
+            <div className="space-y-1.5 rounded-xl border border-border bg-surface p-3.5 font-mono text-[12.5px] leading-relaxed text-text">
+              <div>标的：{cleanSym}</div>
+              <div>方向：{stkSide === "buy" ? "买入 / 做多" : "卖出 / 做空"}</div>
+              <div>
+                数量：{stkQty} {unitLabel} · {stkType === "limit" ? `限价 ${stkLimit}` : "市价"}
+              </div>
+              {estNotional != null && (
+                <div className="border-t border-border/70 pt-1.5 text-accent-text">
+                  预估名义价值：{currSym}{estNotional.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                </div>
+              )}
             </div>
-          </div>
-        </ObsidianModal>
-      )}
+          </ObsidianModal>
+        );
+      })()}
 
       {/* Trade Trace Replay Drawer */}
       {traceOpen && (

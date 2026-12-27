@@ -20,5 +20,5 @@ class EmergencyStopResponse(BaseModel):
 
 
 class EmergencyResumeRequest(BaseModel):
-    strategy_run_id: uuid.UUID
+    strategy_run_id: uuid.UUID | None = None
     reason: str | None = None

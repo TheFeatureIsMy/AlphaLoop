@@ -156,7 +156,23 @@ class ProviderHealthService:
 
         status = _derive_status(result, enabled=row.enabled, last_sync=now)
         row.status = status
-        row.is_active = (status == ProviderStatus.ACTIVE.value)
+        # Preserve primary ("主力") exclusivity: only auto-activate this row as primary
+        # if it succeeded AND no other enabled provider in the same tenant/category is
+        # already marked primary (or if this row itself failed).
+        if status != ProviderStatus.ACTIVE.value:
+            row.is_active = False
+        elif not row.is_active:
+            other_primary_q = db.query(ProviderConfig).filter(
+                ProviderConfig.category == row.category,
+                ProviderConfig.id != row.id,
+                ProviderConfig.is_active.is_(True),
+            )
+            if row.tenant_id is None:
+                other_primary_q = other_primary_q.filter(ProviderConfig.tenant_id.is_(None))
+            else:
+                other_primary_q = other_primary_q.filter(ProviderConfig.tenant_id == row.tenant_id)
+            if other_primary_q.first() is None:
+                row.is_active = True
         row.last_sync_at = now
         row.latency_ms = result.latency_ms
         row.last_error = (result.error or "")[:400] if not result.success else None

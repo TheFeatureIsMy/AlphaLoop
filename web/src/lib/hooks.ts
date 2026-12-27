@@ -609,6 +609,8 @@ export function useCreateProvider() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
       void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+      void qc.invalidateQueries({ queryKey: ["ai-research", "models"] });
     },
   });
 }
@@ -621,6 +623,8 @@ export function useUpdateProvider() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
       void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+      void qc.invalidateQueries({ queryKey: ["ai-research", "models"] });
     },
   });
 }
@@ -632,6 +636,8 @@ export function useDeleteProvider() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
       void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+      void qc.invalidateQueries({ queryKey: ["ai-research", "models"] });
     },
   });
 }
@@ -643,6 +649,7 @@ export function useTestProvider() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
       void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
     },
   });
 }
@@ -655,6 +662,8 @@ export function useToggleProvider() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
       void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+      void qc.invalidateQueries({ queryKey: ["ai-research", "models"] });
     },
   });
 }
@@ -831,6 +840,7 @@ export function useSubmitBrokerOrder() {
     }) => api.post("/api/v2/brokers/orders", body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["brokers"] });
+      void qc.invalidateQueries({ queryKey: ["execution"] });
     },
   });
 }
@@ -846,6 +856,7 @@ export function useCancelBrokerOrder() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["brokers"] });
+      void qc.invalidateQueries({ queryKey: ["execution"] });
     },
   });
 }
@@ -947,8 +958,11 @@ export function useFutuOAuthExchange() {
       }>("/api/admin/providers/futu/oauth/exchange", body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
+      void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
       void qc.invalidateQueries({ queryKey: ["brokers"] });
       void qc.invalidateQueries({ queryKey: ["agent-platform"] });
+      void qc.invalidateQueries({ queryKey: ["mcp", "servers"] });
+      void qc.invalidateQueries({ queryKey: ["agents", "catalog"] });
     },
   });
 }
@@ -964,7 +978,11 @@ export function useFutuOAuthRefresh() {
       }>("/api/admin/providers/futu/oauth/refresh", {}),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin", "providers"] });
+      void qc.invalidateQueries({ queryKey: ["admin", "providers-routing"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
       void qc.invalidateQueries({ queryKey: ["agent-platform"] });
+      void qc.invalidateQueries({ queryKey: ["mcp", "servers"] });
+      void qc.invalidateQueries({ queryKey: ["agents", "catalog"] });
     },
   });
 }
@@ -1415,6 +1433,7 @@ export function useCreateStrategyBinding(strategyId: string | null) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["strategies", strategyId, "workspace"] });
       qc.invalidateQueries({ queryKey: ["readiness"] });
+      qc.invalidateQueries({ queryKey: ["overview", "live-readiness"] });
     },
   });
 }
@@ -1426,6 +1445,7 @@ export function useDeleteStrategyBinding(strategyId: string | null) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["strategies", strategyId, "workspace"] });
       qc.invalidateQueries({ queryKey: ["readiness"] });
+      qc.invalidateQueries({ queryKey: ["overview", "live-readiness"] });
     },
   });
 }
@@ -2102,32 +2122,44 @@ export function useRagGenerate() {
 export function useCancelOrder() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (orderId: string) => api.post(`/api/execution/orders/${orderId}/cancel`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["execution"] }),
+    mutationFn: (orderId: string) => api.post<{ status?: string }>(`/api/execution/orders/${encodeURIComponent(orderId)}/cancel`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["execution"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+    },
   });
 }
 
 export function useClosePosition() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (positionId: string) => api.post(`/api/execution/positions/${positionId}/close`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["execution"] }),
+    mutationFn: (positionId: string) => api.post<{ status?: string }>(`/api/execution/positions/${encodeURIComponent(positionId)}/close`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["execution"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+    },
   });
 }
 
 export function useCancelAllOrders() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.post("/api/execution/orders/cancel-all"),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["execution"] }),
+    mutationFn: () => api.post<{ status?: string; affected_count?: number }>("/api/execution/orders/cancel-all"),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["execution"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+    },
   });
 }
 
 export function useForceCloseAllPositions() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.post("/api/execution/positions/force-close-all"),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["execution"] }),
+    mutationFn: () => api.post<{ status?: string; affected_count?: number }>("/api/execution/positions/force-close-all"),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["execution"] });
+      void qc.invalidateQueries({ queryKey: ["brokers"] });
+    },
   });
 }
 
@@ -2261,9 +2293,21 @@ export function useSystemServices() {
   return useQuery({
     queryKey: ["system", "services"],
     queryFn: async () => {
-      const res = await api.get<{ services?: SystemServiceStatus[] } | SystemServiceStatus[]>("/api/system/services");
+      const res = await api.get<
+        { services?: SystemServiceStatus[] | Record<string, Omit<SystemServiceStatus, "name"> & { name?: string }> } | SystemServiceStatus[]
+      >("/api/system/services");
       if (Array.isArray(res)) return res;
-      return Array.isArray(res?.services) ? res.services : [];
+      if (Array.isArray(res?.services)) return res.services;
+      if (res?.services && typeof res.services === "object") {
+        return Object.entries(res.services).map(([name, info]) => ({
+          name: info?.name || name,
+          status: info?.status || "unknown",
+          latency_ms: info?.latency_ms ?? null,
+          detail: info?.detail ?? null,
+          url: info?.url ?? null,
+        }));
+      }
+      return [];
     },
     refetchInterval: 15_000,
   });
@@ -2448,7 +2492,8 @@ export function useRunMarketScan() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["scanner"] });
       qc.invalidateQueries({ queryKey: ["signals"] });
-      qc.invalidateQueries({ queryKey: ["paper-signals"] });
+      qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      qc.invalidateQueries({ queryKey: ["signals", "source-stats"] });
     },
   });
 }
@@ -2464,7 +2509,8 @@ export function usePromoteScannerHit() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["scanner"] });
       qc.invalidateQueries({ queryKey: ["signals"] });
-      qc.invalidateQueries({ queryKey: ["paper-signals"] });
+      qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      qc.invalidateQueries({ queryKey: ["signals", "source-stats"] });
     },
   });
 }
@@ -2496,7 +2542,8 @@ export function useBootstrapScannerProfiles() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["scanner"] });
       qc.invalidateQueries({ queryKey: ["signals"] });
-      qc.invalidateQueries({ queryKey: ["paper-signals"] });
+      qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      qc.invalidateQueries({ queryKey: ["signals", "source-stats"] });
     },
   });
 }
@@ -2507,7 +2554,8 @@ export function useRefreshPaperPositions() {
     mutationFn: () =>
       api.post<{ open: number; updated: number; closed: number }>("/api/v2/signals/paper-positions/refresh"),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["paper-signals"] });
+      qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      qc.invalidateQueries({ queryKey: ["signals", "source-stats"] });
       qc.invalidateQueries({ queryKey: ["signals"] });
     },
   });
@@ -2522,7 +2570,8 @@ export function useAutoDiscoverSignals() {
         body ?? { market: "all", open_paper: true, max_signals: 5 }
       ),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["paper-signals"] });
+      qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      qc.invalidateQueries({ queryKey: ["signals", "source-stats"] });
       qc.invalidateQueries({ queryKey: ["signals"] });
     },
   });

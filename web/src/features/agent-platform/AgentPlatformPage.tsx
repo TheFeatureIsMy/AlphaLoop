@@ -329,7 +329,7 @@ export default function AgentPlatformPage() {
 
                 <div className="border-t border-border pt-3">
                   <Link
-                    to="/research"
+                    to="/research?tab=ai"
                     className="flex items-center justify-between rounded-lg px-2.5 py-2 text-[12px] text-accent-text transition hover:bg-accent-soft/40"
                   >
                     <span>前往 AI 投研室验证当前编排</span>
@@ -353,7 +353,7 @@ export default function AgentPlatformPage() {
               />
             ) : selectedAgent ? (
               <InlineAgentEditor
-                key={selectedAgent.id}
+                key={`${selectedAgent.id}-${selectedAgent.system_prompt?.length ?? 0}-${(selectedAgent.allowed_tools ?? []).join(",")}`}
                 initial={selectedAgent}
                 catalog={catalog}
                 defaultSymbol={meta.defaultSymbol}
@@ -1341,19 +1341,19 @@ function InlineMcpEditor({
                 name: "futu-official-mcp",
                 label: "富途官方 MCP（免 OpenD · 130+ 工具）",
                 url: "https://mcp.futunn.com/mcp",
-                tracks: ["fundamental"],
+                tracks: ["fundamental_deep", "tactical_momentum"],
               },
               {
                 name: "binance-agentic-mcp",
                 label: "Binance Agentic MCP（OAuth 免密钥）",
                 url: "https://agent.binance.com/mcp/agentic",
-                tracks: ["momentum"],
+                tracks: ["tactical_momentum"],
               },
               {
                 name: "okx-trade-mcp",
                 label: "OKX Trade MCP（自托管 HTTP 桥接）",
                 url: "http://127.0.0.1:8788/mcp",
-                tracks: ["momentum"],
+                tracks: ["tactical_momentum"],
               },
             ].map((tpl) => (
               <button

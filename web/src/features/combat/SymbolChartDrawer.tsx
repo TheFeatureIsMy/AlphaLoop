@@ -28,7 +28,7 @@ import type { MarketStructureResponse, MatrixCell, PaperSignalPosition } from "@
 import type { OpportunityRow } from "./OpportunityMatrixPanel";
 import { cn } from "@/lib/utils";
 
-const TIMEFRAMES = ["5m", "15m", "1h", "4h"] as const;
+const TIMEFRAMES = ["5m", "15m", "1h", "4h", "1d"] as const;
 
 export type DrawerTab = "chart" | "mtf";
 

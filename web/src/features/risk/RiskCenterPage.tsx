@@ -52,7 +52,7 @@ const RISK_FIELDS: {
 function toDisplayPct(v: number | undefined, isPctField: boolean): string {
   const n = Number(v ?? 0);
   if (!isPctField) return String(n);
-  return String(n > 0 && n < 1 ? Number((n * 100).toFixed(2)) : n);
+  return String(Number(n.toFixed(2)));
 }
 
 function RiskParamsSection() {
@@ -156,13 +156,13 @@ function RiskParamsSection() {
             className={cn(
               "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors",
               form.kill_switch_active
-                ? "border-bear bg-bear"
+                ? "border-danger bg-danger"
                 : "border-border bg-surface"
             )}
           >
             <span
               className={cn(
-                "inline-block size-4 rounded-full bg-card shadow-sm transition-transform",
+                "inline-block size-4 rounded-full bg-white shadow-sm transition-transform",
                 form.kill_switch_active ? "translate-x-5" : "translate-x-1"
               )}
             />

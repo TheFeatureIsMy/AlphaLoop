@@ -745,8 +745,14 @@ async def run_multi_agent_research(
         ext_owner = "field_researcher" if track == "fundamental_deep" else "catalyst_tracer"
         if ext_owner not in routed_plan and active_specialists:
             ext_owner = active_specialists[0].name
+        _track_aliases = {
+            "fundamental": "fundamental_deep",
+            "deep": "fundamental_deep",
+            "momentum": "tactical_momentum",
+            "tactical": "tactical_momentum",
+        }
         for srv in mq.order_by(ExternalMcpServer.id.asc()).all():
-            attach = [str(x).lower() for x in (srv.auto_attach_tracks or [])]
+            attach = {_track_aliases.get(str(x).lower(), str(x).lower()) for x in (srv.auto_attach_tracks or [])}
             if "all" in attach or track in attach:
                 for dt in (srv.discovered_tools or [])[:2]:
                     tname = str(dt.get("name") or "").strip()

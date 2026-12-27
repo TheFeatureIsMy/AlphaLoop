@@ -24,10 +24,13 @@ export function ReleaseUpdateBanner() {
 
   // 1. Backend outage / rolling restart detector + /readiness auto-recovery
   useEffect(() => {
-    const onUnavailable = () => {
+    const onUnavailable = (event: Event) => {
       failStreakRef.current += 1;
-      // Avoid flashing on a single aborted request; show once 2 failures hit or gateway 502/503/504
-      setBackendState((prev) => (prev === "updating" ? prev : "updating"));
+      const status = (event as CustomEvent<{ status?: number }>)?.detail?.status;
+      const isGatewayOutage = status === 502 || status === 503 || status === 504;
+      if (isGatewayOutage || failStreakRef.current >= 2) {
+        setBackendState((prev) => (prev === "updating" ? prev : "updating"));
+      }
     };
     const onReachable = () => {
       failStreakRef.current = 0;
@@ -151,7 +154,7 @@ export function ReleaseUpdateBanner() {
       {backendState === "recovered" && (
         <div
           role="status"
-          className="flex items-center justify-between gap-2 bg-bull-soft/80 px-4 py-2 text-[12px] text-bull"
+          className="flex items-center justify-between gap-2 bg-ok-soft/80 px-4 py-2 text-[12px] text-ok"
         >
           <div className="flex items-center gap-2">
             <CheckCircle2 className="size-3.5 shrink-0" />
@@ -175,7 +178,7 @@ export function ReleaseUpdateBanner() {
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-fg transition hover:opacity-90"
+              className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 font-mono text-[11px] font-semibold text-on-accent transition hover:opacity-90"
             >
               <RefreshCw className="size-3" />
               立即更新

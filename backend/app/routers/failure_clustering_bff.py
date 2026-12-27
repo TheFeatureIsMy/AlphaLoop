@@ -235,13 +235,25 @@ async def save_failure_clusters(
     strategy_id = body.get("strategy_id")
     trades = body.get("trades", [])
     labels = body.get("labels", {})
+    precomputed = body.get("clusters")
 
-    if not trades:
-        return {"status": "no_trades", "clusters_saved": 0}
-
-    clusters = cluster_failures(trades, labels)
-    if not clusters:
-        return {"status": "no_failures", "clusters_saved": 0}
+    if precomputed and isinstance(precomputed, list):
+        clusters = precomputed
+    else:
+        if not trades:
+            # Auto-load live losing trades via FailureClusteringService so one-click UI save works
+            try:
+                from app.services.failure_clustering import FailureClusteringService
+                summary = await FailureClusteringService().get_clusters(strategy_id=strategy_id)
+                clusters = summary.get("clusters") or []
+                if not clusters:
+                    return {"status": "no_trades", "clusters_saved": 0}
+            except Exception:
+                return {"status": "no_trades", "clusters_saved": 0}
+        else:
+            clusters = cluster_failures(trades, labels)
+            if not clusters:
+                return {"status": "no_failures", "clusters_saved": 0}
 
     try:
         rows = save_clusters(db, clusters, strategy_id=strategy_id)

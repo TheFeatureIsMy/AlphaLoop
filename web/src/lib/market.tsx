@@ -256,14 +256,22 @@ const MarketScopeContext = createContext<MarketScopeContextValue>({
 
 export function MarketScopeProvider({ children }: { children: ReactNode }) {
   const [market, setMarketState] = useState<MarketScopeId>(() => {
-    const saved = window.localStorage.getItem("alphaloop_market_scope") as MarketScopeId | null;
-    return saved && saved in MARKET_METAS ? saved : "all";
+    try {
+      const saved = window.localStorage.getItem("alphaloop_market_scope") as MarketScopeId | null;
+      return saved && saved in MARKET_METAS ? saved : "all";
+    } catch {
+      return "all";
+    }
   });
 
   const setMarket = (next: MarketScopeId) => {
     setMarketState(next);
-    window.localStorage.setItem("alphaloop_market_scope", next);
-    window.localStorage.removeItem("alphaloop_sector_scope");
+    try {
+      window.localStorage.setItem("alphaloop_market_scope", next);
+      window.localStorage.removeItem("alphaloop_sector_scope");
+    } catch {
+      // ignore storage quota / private mode failures
+    }
   };
 
   const sectors = sectorsForMarket(market);
@@ -285,11 +293,26 @@ export function MarketScopeProvider({ children }: { children: ReactNode }) {
 export function inferMarketFromSymbol(symbol: string): MarketScopeId {
   const s = symbol.trim().toUpperCase();
   if (!s) return "crypto";
-  if (s.endsWith(".SH") || s.endsWith(".SZ") || /^\d{6}$/.test(s)) return "a_share";
-  if (s.endsWith(".HK") || /^\d{5}(\.HK)?$/.test(s)) return "hk_stock";
+  if (
+    s.endsWith(".SH") ||
+    s.endsWith(".SZ") ||
+    s.endsWith(".BJ") ||
+    s.startsWith("SH.") ||
+    s.startsWith("SZ.") ||
+    s.startsWith("BJ.") ||
+    /^\d{6}$/.test(s)
+  ) {
+    return "a_share";
+  }
+  if (s.endsWith(".HK") || s.startsWith("HK.") || /^\d{5}(\.HK)?$/.test(s)) {
+    return "hk_stock";
+  }
   if (
     s.includes("/") ||
     s.endsWith("USDT") ||
+    s.endsWith("-USDT-SWAP") ||
+    s.endsWith("-USD-SWAP") ||
+    s.endsWith("-USDT") ||
     s.endsWith("BUSD") ||
     s.endsWith("USDC") ||
     s.endsWith("-PERP") ||

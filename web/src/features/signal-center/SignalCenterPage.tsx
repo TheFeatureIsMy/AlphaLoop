@@ -25,12 +25,13 @@ import { useToast } from "@/lib/toast";
 import { useZenMode } from "@/lib/zen";
 import { cn } from "@/lib/utils";
 
-const SOURCES = ["全部", "操纵雷达", "AI研究", "TradingAgents", "手动", "Canvas"];
+const SOURCES = ["全部", "全市场扫描", "操纵雷达", "AI研究", "TradingAgents", "手动", "Canvas"];
 const SOURCE_MATCHERS: Record<string, string[]> = {
+  "全市场扫描": ["scanner", "market_scanner", "strategy_paper"],
   "操纵雷达": ["manipulation_radar", "manipulation"],
   "AI研究": ["ai_research", "research", "ai_studio"],
   TradingAgents: ["trading_agents", "tradingagents"],
-  "手动": ["manual"],
+  "手动": ["manual", "manual_combat", "combat_terminal"],
   Canvas: ["canvas"],
 };
 const SOURCE_DISPLAY: Record<string, string> = {
@@ -603,21 +604,36 @@ function SignalDetailDrawer({ signalId, onClose }: { signalId: string; onClose: 
               </div>
             )}
 
-            {evidenceObj && Object.keys(evidenceObj).length > 0 && (
+            {d?.evidence != null && (Array.isArray(d.evidence) ? d.evidence.length > 0 : Object.keys(evidenceObj ?? {}).length > 0) && (
               <div>
                 <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-3">支持证据</div>
-                <div className="mt-1.5 grid grid-cols-2 gap-2 rounded-xl border border-border bg-surface p-3 font-mono text-[11px]">
-                  {Object.entries(evidenceObj)
-                    .slice(0, 8)
-                    .map(([k, v]) => (
-                      <div key={k} className="truncate">
-                        <span className="text-text-3">{k}: </span>
-                        <span className="font-semibold text-text">
-                          {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                {Array.isArray(d.evidence) ? (
+                  <div className="mt-1.5 space-y-1.5 rounded-xl border border-border bg-surface p-3 text-[12px]">
+                    {(d.evidence as Array<Record<string, unknown>>).slice(0, 6).map((item, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-2 border-b border-border/50 pb-1.5 last:border-b-0 last:pb-0">
+                        <span className="font-mono text-[11px] text-text-3">
+                          {String(item.evidence_type ?? item.source ?? `#${idx + 1}`)}
+                        </span>
+                        <span className="flex-1 text-right text-text-2">
+                          {String(item.summary ?? item.description ?? item.detail ?? JSON.stringify(item))}
                         </span>
                       </div>
                     ))}
-                </div>
+                  </div>
+                ) : (
+                  <div className="mt-1.5 grid grid-cols-2 gap-2 rounded-xl border border-border bg-surface p-3 font-mono text-[11px]">
+                    {Object.entries(evidenceObj ?? {})
+                      .slice(0, 8)
+                      .map(([k, v]) => (
+                        <div key={k} className="truncate">
+                          <span className="text-text-3">{k}: </span>
+                          <span className="font-semibold text-text">
+                            {typeof v === "object" ? JSON.stringify(v) : String(v)}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                )}
               </div>
             )}
 

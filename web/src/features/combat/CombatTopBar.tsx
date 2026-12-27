@@ -305,7 +305,7 @@ export function CombatTopBar({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 4, scale: 0.98 }}
                 transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                className="quant-card absolute right-0 top-[calc(100%+8px)] z-40 w-[min(356px,calc(100vw-2rem))] rounded-2xl p-4 shadow-elevated"
+                className="absolute right-0 top-[calc(100%+8px)] z-40 w-[min(356px,calc(100vw-2rem))] rounded-2xl border border-border bg-popover p-4 shadow-elevated"
               >
                 <div className="flex items-center justify-between pb-3">
                   <div>
