@@ -254,3 +254,22 @@ class TestQlibAlpha158Engine:
         assert "alpha158_rsv20" in names
         assert "alpha158_corr_pv20" in names
         assert r_list.json()["total"] >= 27
+
+    def test_market_data_prefers_lightweight_rest_over_ccxt(self, tmp_path, monkeypatch):
+        from app.services.market_data import MarketDataService
+
+        svc = MarketDataService(db_path=str(tmp_path / "md.db"))
+        fake_rows = [[1700000000000 + i * 86400000, 100.0, 105.0, 95.0, 102.0, 1000.0] for i in range(5)]
+        ccxt_called = False
+
+        def _forbid_ccxt(exchange_id="binance"):
+            nonlocal ccxt_called
+            ccxt_called = True
+            raise AssertionError("CCXT should not be initialized when lightweight REST succeeds")
+
+        monkeypatch.setattr(svc, "_fetch_crypto_rest_ohlcv_sync", lambda sym, tf, lim: fake_rows)
+        monkeypatch.setattr(svc, "_get_exchange", _forbid_ccxt)
+
+        rows = svc._fetch_ccxt_ohlcv_sync("BTC/USDT", "1d", 5)
+        assert len(rows) == 5
+        assert ccxt_called is False

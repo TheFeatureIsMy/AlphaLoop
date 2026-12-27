@@ -100,6 +100,10 @@ services:
       BACKGROUND_LOOPS_ENABLED: "false"
       RUN_MIGRATIONS_ON_START: "false"
       LIVE_SMALL_ENABLED: ${LIVE_SMALL_ENABLED:-false}
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
       LOG_LEVEL: INFO
       LOG_FORMAT: json
     volumes:
@@ -146,6 +150,10 @@ services:
       APP_ENV: production
       AUTH_REQUIRED: "true"
       RUN_MIGRATIONS_ON_START: "false"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
       LOG_LEVEL: INFO
       LOG_FORMAT: json
     volumes:

@@ -559,3 +559,60 @@ class TestPackyAPILoginAndDiscovery:
             "https://www.packyapi.ai/v1/responses",
         ]
         assert res4["content"] == "fallback ok"
+
+    @pytest.mark.asyncio
+    async def test_packyapi_lightweight_health_check_burns_zero_tokens(self):
+        """Background ProviderHealthScheduler uses lightweight=True -> GET /models only, no chat()."""
+        from app.models.provider_config import ProviderConfig
+        from app.services.providers.base import HealthCheckResult, ProviderStatus
+        from app.services.providers.categories.llm.packyapi import PackyAPIProvider
+        from app.services.providers.health_service import ProviderHealthService
+        from app.services.providers.registry import ProviderRegistry
+
+        chat_called = False
+        models_called = False
+
+        class _SpyPacky(PackyAPIProvider):
+            async def chat(self, *args, **kwargs):
+                nonlocal chat_called
+                chat_called = True
+                return {"content": "OK"}
+
+        async def _fake_super_test(self, credentials, config):
+            nonlocal models_called
+            models_called = True
+            return HealthCheckResult(success=True, status=ProviderStatus.ACTIVE, latency_ms=15)
+
+        reg = ProviderRegistry()
+        reg.register(_SpyPacky)
+        svc = ProviderHealthService(registry=reg)
+
+        _, SessionLocal = _build_test_app()
+        db = SessionLocal()
+        try:
+            row = ProviderConfig(
+                category="llm",
+                provider_name="packyapi",
+                instance_name="default",
+                config={"base_url": "https://www.packyapi.ai/v1", "model": "claude-sonnet-4-6"},
+                enabled=True,
+            )
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+
+            with patch(
+                "app.services.providers.categories.llm._openai_compat.OpenAICompatibleProviderBase.test_connection",
+                new=_fake_super_test,
+            ):
+                res_bg = await svc.test_from_row(db, row, lightweight=True)
+                assert res_bg.success is True
+                assert models_called is True
+                assert chat_called is False
+
+                # Manual test (lightweight=False) DOES verify completion via chat()
+                res_manual = await svc.test_from_row(db, row, lightweight=False)
+                assert res_manual.success is True
+                assert chat_called is True
+        finally:
+            db.close()

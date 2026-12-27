@@ -58,8 +58,15 @@ class ProviderHealthService:
         self,
         db: Session,
         row: ProviderConfig,
+        *,
+        lightweight: bool = False,
     ) -> HealthCheckResult:
-        """Run a connection test using the row's stored config and credentials."""
+        """Run a connection test using the row's stored config and credentials.
+
+        When ``lightweight=True`` (used by periodic background schedulers),
+        adapters exposing ``test_connection_lightweight`` use a free metadata
+        probe (e.g. ``GET /models``) instead of burning paid LLM tokens every tick.
+        """
         from app.services.providers.base import ProviderCategory
 
         if not row.enabled:
@@ -88,7 +95,10 @@ class ProviderHealthService:
         config = row.config or {}
 
         try:
-            result: HealthCheckResult = await adapter.test_connection(creds, config)
+            if lightweight and hasattr(adapter, "test_connection_lightweight"):
+                result: HealthCheckResult = await adapter.test_connection_lightweight(creds, config)
+            else:
+                result = await adapter.test_connection(creds, config)
         except Exception as exc:
             return self._record_error(row, f"adapter exception: {str(exc)[:200]}")
 

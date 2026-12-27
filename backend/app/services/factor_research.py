@@ -14,6 +14,8 @@ Academic thresholds (BARRA/MSCI, Grinold & Kahn):
 """
 from __future__ import annotations
 
+import asyncio
+import gc
 import math
 import warnings
 from dataclasses import dataclass, field
@@ -21,6 +23,9 @@ from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
+
+_FACTOR_COMPUTE_SEM = asyncio.Semaphore(1)
+_MAX_FACTOR_UNIVERSE = 24
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -755,6 +760,104 @@ class CryptoFactorBackend:
             FACTOR_REGISTRY
         )
 
+    def _evaluate_factor_sync(
+        self,
+        *,
+        ohlcv_map: dict[str, pd.DataFrame],
+        factor_name: str,
+        forward_days: int,
+        market: str,
+    ) -> FactorResult:
+        factor_func = self.factor_registry[factor_name]
+        inputs = _FACTOR_INPUTS.get(factor_name, ["close"])
+
+        factor_values: dict[str, pd.Series] = {}
+        forward_returns: dict[str, pd.Series] = {}
+
+        for sym, df in ohlcv_map.items():
+            close = df["close"]
+            kwargs: dict[str, pd.Series] = {}
+            for col in inputs:
+                if col in df.columns:
+                    kwargs[col] = df[col]
+                else:
+                    break
+            else:
+                try:
+                    fv = factor_func(**kwargs)
+                    fv = fv.dropna()
+                    if len(fv) > 10:
+                        factor_values[sym] = fv
+                        fwd = close.pct_change(forward_days).shift(-forward_days)
+                        forward_returns[sym] = fwd
+                except Exception:
+                    continue
+
+        if len(factor_values) < MIN_UNIVERSE_SIZE:
+            return FactorResult(
+                status="insufficient_data",
+                factor_name=factor_name,
+                market=market,
+                metrics={
+                    "error": f"Only {len(factor_values)} symbols computed factor (need {MIN_UNIVERSE_SIZE})"
+                },
+            )
+
+        ic_series = cross_sectional_ic(factor_values, forward_returns)
+        rank_ic_series = cross_sectional_rank_ic(factor_values, forward_returns)
+        ls_rets = long_short_returns(factor_values, forward_returns)
+        to_series = portfolio_turnover(factor_values)
+
+        def _safe_stats(s: pd.Series) -> tuple[float, float]:
+            if len(s) == 0:
+                return 0.0, 0.0
+            return float(s.mean()), float(s.std())
+
+        ic_mean, ic_std = _safe_stats(ic_series)
+        rank_ic_mean, rank_ic_std = _safe_stats(rank_ic_series)
+        ls_mean, ls_std = _safe_stats(ls_rets)
+        to_mean, _ = _safe_stats(to_series)
+
+        ic_ir = ic_mean / ic_std if ic_std > 0 else 0.0
+        ls_sharpe = (ls_mean / ls_std * math.sqrt(TRADING_DAYS_PER_YEAR)) if ls_std > 0 else 0.0
+        ls_cum = float((1.0 + ls_rets.clip(-0.5, 0.5)).prod() - 1.0) if len(ls_rets) > 0 else 0.0
+
+        res = FactorResult(
+            status="ok",
+            factor_name=factor_name,
+            market=market,
+            metrics={
+                "ic_mean": round(ic_mean, 4),
+                "ic_std": round(ic_std, 4),
+                "ic_ir": round(ic_ir, 4),
+                "rank_ic_mean": round(rank_ic_mean, 4),
+                "rank_ic_std": round(rank_ic_std, 4),
+                "long_short_sharpe": round(ls_sharpe, 4),
+                "long_short_mean_return": round(ls_mean, 6),
+                "long_short_return": round(ls_cum, 4),
+                "turnover_mean": round(to_mean, 4),
+                "ic_valid": ic_mean > 0.03,
+                "ic_ir_valid": ic_ir > 0.5,
+                "rank_ic_valid": rank_ic_mean > 0.04,
+                "sharpe_valid": ls_sharpe > 1.0,
+                "turnover_valid": to_mean < 0.3,
+                "universe_size": len(factor_values),
+                "observation_days": len(ic_series),
+            },
+            details={
+                "ic_series": ic_series.to_dict(),
+                "rank_ic_series": rank_ic_series.to_dict(),
+                "long_short_returns": ls_rets.to_dict(),
+                "turnover": to_series.to_dict(),
+                "factor_values_latest": {
+                    sym: float(vals.iloc[-1]) if len(vals) > 0 else 0.0
+                    for sym, vals in factor_values.items()
+                },
+            },
+        )
+        gc.collect()
+        return res
+
     async def research(
         self,
         universe: list[str],
@@ -772,28 +875,35 @@ class CryptoFactorBackend:
             )
 
         try:
-            # 1. Fetch OHLCV for all symbols (crypto primary + multi-market public klines fallback)
-            limit = _period_to_limit(period)
-            ohlcv_map: dict[str, pd.DataFrame] = {}
-            for sym in universe:
-                data: Any = None
-                try:
-                    data = await self.market_data.get_ohlcv(sym, "1d", limit)
-                except Exception:
-                    data = None
-                if not data or len(data) <= 20:
-                    try:
-                        from app.services.research import report_builder
+            # 1. Fetch OHLCV concurrently with bounded concurrency (zero-CCXT lightweight REST)
+            limit = min(_period_to_limit(period), 365)
+            clean_universe = list(dict.fromkeys(s.strip() for s in universe if s and s.strip()))[:_MAX_FACTOR_UNIVERSE]
+            fetch_sem = asyncio.Semaphore(4)
 
-                        public_rows = await report_builder.fetch_public_klines(sym, "1d")
-                        if public_rows and len(public_rows) > 20:
-                            data = public_rows[-limit:]
+            async def _fetch_one(sym: str) -> tuple[str, pd.DataFrame | None]:
+                async with fetch_sem:
+                    data: Any = None
+                    try:
+                        data = await self.market_data.get_ohlcv(sym, "1d", limit)
                     except Exception:
-                        pass
-                if data and len(data) > 20:
-                    df = _rows_to_ohlcv_df(data)
-                    if len(df) > 20:
-                        ohlcv_map[sym] = df
+                        data = None
+                    if not data or len(data) <= 20:
+                        try:
+                            from app.services.research import report_builder
+
+                            public_rows = await report_builder.fetch_public_klines(sym, "1d", limit=limit)
+                            if public_rows and len(public_rows) > 20:
+                                data = public_rows[-limit:]
+                        except Exception:
+                            pass
+                    if data and len(data) > 20:
+                        df = _rows_to_ohlcv_df(data)
+                        if len(df) > 20:
+                            return sym, df
+                    return sym, None
+
+            pairs = await asyncio.gather(*[_fetch_one(sym) for sym in clean_universe])
+            ohlcv_map: dict[str, pd.DataFrame] = {sym: df for sym, df in pairs if df is not None}
 
             if len(ohlcv_map) < MIN_UNIVERSE_SIZE:
                 return FactorResult(
@@ -805,107 +915,21 @@ class CryptoFactorBackend:
                     },
                 )
 
-            # 2. Compute factor values and forward returns
-            factor_func = self.factor_registry[factor_name]
-            inputs = _FACTOR_INPUTS.get(factor_name, ["close"])
-
-            factor_values: dict[str, pd.Series] = {}
-            forward_returns: dict[str, pd.Series] = {}
-
-            for sym, df in ohlcv_map.items():
-                close = df["close"]
-                # Build kwargs based on what the factor needs
-                kwargs: dict[str, pd.Series] = {}
-                for col in inputs:
-                    if col in df.columns:
-                        kwargs[col] = df[col]
-                    else:
-                        # Crypto-specific columns may not be in OHLCV;
-                        # skip this symbol for crypto-specific factors
-                        break
-                else:
-                    try:
-                        fv = factor_func(**kwargs)
-                        # Drop NaN from factor computation
-                        fv = fv.dropna()
-                        if len(fv) > 10:
-                            factor_values[sym] = fv
-                            # Forward returns
-                            fwd = close.pct_change(forward_days).shift(-forward_days)
-                            forward_returns[sym] = fwd
-                    except Exception:
-                        continue
-
-            if len(factor_values) < MIN_UNIVERSE_SIZE:
-                return FactorResult(
-                    status="insufficient_data",
+            # 2-4. Offload synchronous Pandas analytics to worker thread so /readiness never blocks
+            async with _FACTOR_COMPUTE_SEM:
+                return await asyncio.to_thread(
+                    self._evaluate_factor_sync,
+                    ohlcv_map=ohlcv_map,
                     factor_name=factor_name,
+                    forward_days=forward_days,
                     market=market,
-                    metrics={
-                        "error": f"Only {len(factor_values)} symbols computed factor (need {MIN_UNIVERSE_SIZE})"
-                    },
                 )
-
-            # 3. Compute analytics
-            ic_series = cross_sectional_ic(factor_values, forward_returns)
-            rank_ic_series = cross_sectional_rank_ic(factor_values, forward_returns)
-            ls_rets = long_short_returns(factor_values, forward_returns)
-            to_series = portfolio_turnover(factor_values)
-
-            # 4. Aggregate metrics
-            def _safe_stats(s: pd.Series) -> tuple[float, float]:
-                if len(s) == 0:
-                    return 0.0, 0.0
-                return float(s.mean()), float(s.std())
-
-            ic_mean, ic_std = _safe_stats(ic_series)
-            rank_ic_mean, rank_ic_std = _safe_stats(rank_ic_series)
-            ls_mean, ls_std = _safe_stats(ls_rets)
-            to_mean, _ = _safe_stats(to_series)
-
-            ic_ir = ic_mean / ic_std if ic_std > 0 else 0.0
-            ls_sharpe = (ls_mean / ls_std * math.sqrt(TRADING_DAYS_PER_YEAR)) if ls_std > 0 else 0.0
-            ls_cum = float((1.0 + ls_rets.clip(-0.5, 0.5)).prod() - 1.0) if len(ls_rets) > 0 else 0.0
-
-            return FactorResult(
-                status="ok",
-                factor_name=factor_name,
-                market=market,
-                metrics={
-                    "ic_mean": round(ic_mean, 4),
-                    "ic_std": round(ic_std, 4),
-                    "ic_ir": round(ic_ir, 4),
-                    "rank_ic_mean": round(rank_ic_mean, 4),
-                    "rank_ic_std": round(rank_ic_std, 4),
-                    "long_short_sharpe": round(ls_sharpe, 4),
-                    "long_short_mean_return": round(ls_mean, 6),
-                    "long_short_return": round(ls_cum, 4),
-                    "turnover_mean": round(to_mean, 4),
-                    "ic_valid": ic_mean > 0.03,
-                    "ic_ir_valid": ic_ir > 0.5,
-                    "rank_ic_valid": rank_ic_mean > 0.04,
-                    "sharpe_valid": ls_sharpe > 1.0,
-                    "turnover_valid": to_mean < 0.3,
-                    "universe_size": len(factor_values),
-                    "observation_days": len(ic_series),
-                },
-                details={
-                    "ic_series": ic_series.to_dict(),
-                    "rank_ic_series": rank_ic_series.to_dict(),
-                    "long_short_returns": ls_rets.to_dict(),
-                    "turnover": to_series.to_dict(),
-                    "factor_values_latest": {
-                        sym: float(vals.iloc[-1]) if len(vals) > 0 else 0.0
-                        for sym, vals in factor_values.items()
-                    },
-                },
-            )
 
         except Exception as exc:
             return FactorResult(
                 status="error",
                 factor_name=factor_name,
-                market="crypto",
+                market=market,
                 metrics={"error": str(exc)},
             )
 

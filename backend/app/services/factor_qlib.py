@@ -10,6 +10,7 @@ Designed for lightweight cloud containers (e.g. 512–768MB RAM):
 from __future__ import annotations
 
 import asyncio
+import gc
 import math
 from typing import Any
 
@@ -17,6 +18,12 @@ import numpy as np
 import pandas as pd
 
 from app.services import factor_research as fr
+
+# Serialize CPU/memory-heavy Qlib training so concurrent calls never spike container RAM
+# or starve FastAPI's asyncio event loop (/readiness stays sub-20ms).
+_QLIB_COMPUTE_SEM = asyncio.Semaphore(1)
+_MAX_QLIB_UNIVERSE = 24
+_MAX_QLIB_BARS = 365
 
 ALPHA158_FEATURE_DESC: dict[str, str] = {
     "alpha158_kmid": "K线实体涨幅 (Close-Open)/Open",
@@ -146,6 +153,7 @@ def _fit_predict_model(
             n_estimators=60,
             max_depth=4,
             num_leaves=15,
+            max_bin=63,
             learning_rate=0.05,
             subsample=0.8,
             colsample_bytree=0.8,
@@ -154,12 +162,15 @@ def _fit_predict_model(
             reg_lambda=1.0,
             random_state=42,
             n_jobs=1,
+            num_threads=1,
+            force_col_wise=True,
             verbose=-1,
         )
         model.fit(X_train, y_train)
         test_pred = model.predict(X_test)
         latest_pred = model.predict(X_latest)
         raw_imp = np.asarray(model.feature_importances_, dtype=float)
+        del model
         total_imp = float(raw_imp.sum())
         if total_imp <= 0:
             weights = {col: round(100.0 / len(feature_cols), 2) for col in feature_cols}
@@ -206,8 +217,8 @@ class QlibAlpha158Engine:
         universe: list[str],
         period: str,
     ) -> dict[str, pd.DataFrame]:
-        limit = max(fr._period_to_limit(period, "1d"), 90)
-        sem = asyncio.Semaphore(6)
+        limit = min(max(fr._period_to_limit(period, "1d"), 90), _MAX_QLIB_BARS)
+        sem = asyncio.Semaphore(4)
 
         async def _load_one(sym: str) -> tuple[str, pd.DataFrame | None]:
             async with sem:
@@ -221,7 +232,7 @@ class QlibAlpha158Engine:
                     try:
                         from app.services.research import report_builder
 
-                        public_rows = await report_builder.fetch_public_klines(sym, "1d")
+                        public_rows = await report_builder.fetch_public_klines(sym, "1d", limit=limit)
                         if public_rows and len(public_rows) >= 35:
                             rows = public_rows[-limit:]
                     except Exception:
@@ -231,41 +242,19 @@ class QlibAlpha158Engine:
                 df = rows_to_ohlcv_df(rows)
                 return (sym, df) if len(df) >= 35 else (sym, None)
 
-        pairs = await asyncio.gather(*[_load_one(s) for s in universe])
+        pairs = await asyncio.gather(*[_load_one(s) for s in universe[:_MAX_QLIB_UNIVERSE]])
         return {sym: df for sym, df in pairs if df is not None}
 
-    async def run_cross_sectional_rank(
-        self,
+    @classmethod
+    def _compute_and_rank_sync(
+        cls,
         *,
-        universe: list[str],
-        market: str = "crypto",
-        period: str = "6M",
-        forward_days: int = 5,
-        train_ratio: float = 0.7,
-        ohlcv_override: dict[str, pd.DataFrame] | None = None,
+        ohlcv_map: dict[str, pd.DataFrame],
+        market: str,
+        period: str,
+        forward_days: int,
+        train_ratio: float,
     ) -> dict[str, Any]:
-        clean_universe = list(dict.fromkeys(s.strip() for s in universe if s and s.strip()))
-        if len(clean_universe) < self.MIN_UNIVERSE:
-            return {
-                "status": "insufficient_data",
-                "engine": "qlib_alpha158_lightgbm",
-                "market": market,
-                "message": f"Qlib Alpha158 截面选股至少需要 {self.MIN_UNIVERSE} 只标的（当前 {len(clean_universe)} 只）",
-            }
-
-        ohlcv_map = (
-            ohlcv_override
-            if ohlcv_override is not None
-            else await self._fetch_universe_ohlcv(clean_universe, period)
-        )
-        if len(ohlcv_map) < self.MIN_UNIVERSE:
-            return {
-                "status": "insufficient_data",
-                "engine": "qlib_alpha158_lightgbm",
-                "market": market,
-                "message": f"仅拉取到 {len(ohlcv_map)}/{len(clean_universe)} 只标的的有效日线行情（至少需要 {self.MIN_UNIVERSE} 只）",
-            }
-
         feature_cols = list(ALPHA158_FEATURE_DESC.keys())
         labeled_frames: list[pd.DataFrame] = []
         latest_frames: list[pd.DataFrame] = []
@@ -300,7 +289,7 @@ class QlibAlpha158Engine:
             if len(train_rows) >= 15:
                 labeled_frames.append(train_rows)
 
-        if len(labeled_frames) < self.MIN_UNIVERSE or len(latest_frames) < self.MIN_UNIVERSE:
+        if len(labeled_frames) < cls.MIN_UNIVERSE or len(latest_frames) < cls.MIN_UNIVERSE:
             return {
                 "status": "insufficient_data",
                 "engine": "qlib_alpha158_lightgbm",
@@ -310,10 +299,11 @@ class QlibAlpha158Engine:
 
         panel = pd.concat(labeled_frames, ignore_index=True)
         panel_norm = _cs_zscore_panel(panel, feature_cols)
+        del labeled_frames, panel
 
         # Keep dates with at least MIN_UNIVERSE cross-sectional assets
         date_counts = panel_norm.groupby("date")["symbol"].count()
-        valid_dates = sorted(date_counts[date_counts >= self.MIN_UNIVERSE].index.tolist())
+        valid_dates = sorted(date_counts[date_counts >= cls.MIN_UNIVERSE].index.tolist())
         if len(valid_dates) < 20:
             return {
                 "status": "insufficient_data",
@@ -334,10 +324,10 @@ class QlibAlpha158Engine:
         latest_df["date"] = pd.Timestamp("2099-01-01")
         latest_norm = _cs_zscore_panel(latest_df, feature_cols)
 
-        X_train = train_df[feature_cols].to_numpy(dtype=float)
-        y_train = train_df["target"].to_numpy(dtype=float)
-        X_test = test_df[feature_cols].to_numpy(dtype=float)
-        X_latest = latest_norm[feature_cols].to_numpy(dtype=float)
+        X_train = train_df[feature_cols].to_numpy(dtype=np.float32)
+        y_train = train_df["target"].to_numpy(dtype=np.float32)
+        X_test = test_df[feature_cols].to_numpy(dtype=np.float32)
+        X_latest = latest_norm[feature_cols].to_numpy(dtype=np.float32)
 
         test_pred, latest_pred, importances, engine_name = _fit_predict_model(
             X_train, y_train, X_test, X_latest, feature_cols
@@ -350,7 +340,7 @@ class QlibAlpha158Engine:
         ls_rets: list[float] = []
 
         for _, grp in test_df.groupby("date"):
-            if len(grp) < self.MIN_UNIVERSE:
+            if len(grp) < cls.MIN_UNIVERSE:
                 continue
             p = grp["pred"].astype(float)
             y = grp["target"].astype(float)
@@ -424,6 +414,9 @@ class QlibAlpha158Engine:
             for fname, pct in sorted_imp[:8]
         ]
 
+        del panel_norm, train_df, test_df, latest_df, latest_norm, X_train, y_train, X_test, X_latest
+        gc.collect()
+
         return {
             "status": "ok",
             "engine": engine_name,
@@ -448,6 +441,48 @@ class QlibAlpha158Engine:
             "feature_importances": feature_importances,
             "rankings": rankings,
         }
+
+    async def run_cross_sectional_rank(
+        self,
+        *,
+        universe: list[str],
+        market: str = "crypto",
+        period: str = "6M",
+        forward_days: int = 5,
+        train_ratio: float = 0.7,
+        ohlcv_override: dict[str, pd.DataFrame] | None = None,
+    ) -> dict[str, Any]:
+        clean_universe = list(dict.fromkeys(s.strip() for s in universe if s and s.strip()))[:_MAX_QLIB_UNIVERSE]
+        if len(clean_universe) < self.MIN_UNIVERSE:
+            return {
+                "status": "insufficient_data",
+                "engine": "qlib_alpha158_lightgbm",
+                "market": market,
+                "message": f"Qlib Alpha158 截面选股至少需要 {self.MIN_UNIVERSE} 只标的（当前 {len(clean_universe)} 只）",
+            }
+
+        ohlcv_map = (
+            ohlcv_override
+            if ohlcv_override is not None
+            else await self._fetch_universe_ohlcv(clean_universe, period)
+        )
+        if len(ohlcv_map) < self.MIN_UNIVERSE:
+            return {
+                "status": "insufficient_data",
+                "engine": "qlib_alpha158_lightgbm",
+                "market": market,
+                "message": f"仅拉取到 {len(ohlcv_map)}/{len(clean_universe)} 只标的的有效日线行情（至少需要 {self.MIN_UNIVERSE} 只）",
+            }
+
+        async with _QLIB_COMPUTE_SEM:
+            return await asyncio.to_thread(
+                self._compute_and_rank_sync,
+                ohlcv_map=ohlcv_map,
+                market=market,
+                period=period,
+                forward_days=forward_days,
+                train_ratio=train_ratio,
+            )
 
 
 class QlibAdapter:

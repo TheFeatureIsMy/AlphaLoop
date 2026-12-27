@@ -661,8 +661,12 @@ class PackyAPIProvider(OpenAICompatibleProviderBase):
 
         raise RuntimeError(f"PACKYAPI [model={cfg.model}] no supported protocol succeeded: {last_exc}")
 
+    async def test_connection_lightweight(self, credentials: dict, config: dict) -> HealthCheckResult:
+        """Zero-token reachability check (GET /models) for periodic background schedulers."""
+        return await super().test_connection(credentials, config)
+
     async def test_connection(self, credentials: dict, config: dict) -> HealthCheckResult:
-        """Verify BOTH /models reachability AND a real native-protocol completion call."""
+        """Verify BOTH /models reachability AND a real native-protocol completion call (manual UI test)."""
         models_res = await super().test_connection(credentials, config)
         if not models_res.success:
             return models_res

@@ -7,40 +7,149 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from app.services.system_trust import client_ssl_context
+
 _SQLITE_WRITE_LOCK = threading.Lock()
+_EXCHANGE_INIT_LOCK = threading.Lock()
+
+_BINANCE_REST_MIRRORS = (
+    "https://api.binance.com",
+    "https://data-api.binance.vision",
+)
+_OKX_BAR_MAP = {
+    "1m": "1m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1H",
+    "4h": "4H",
+    "1d": "1Dutc",
+    "1w": "1Wutc",
+}
 
 
 class MarketDataService:
-    """Real-time + cached market data from Binance public API."""
+    """Real-time + cached market data from Binance/OKX public REST APIs."""
 
     def __init__(self, db_path: str = "data/market_data.db") -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._exchange = None
+        self._exchanges: dict[str, Any] = {}
         self._init_db()
 
     def _get_exchange(self, exchange_id: str = "binance"):
-        if exchange_id == "binance" and self._exchange is not None:
-            return self._exchange
-        try:
-            import ccxt
-            cls = getattr(ccxt, exchange_id, None)
-            if cls is None:
+        with _EXCHANGE_INIT_LOCK:
+            if exchange_id == "binance" and self._exchange is not None:
+                return self._exchange
+            if exchange_id in self._exchanges:
+                return self._exchanges[exchange_id]
+            try:
+                import ccxt
+                cls = getattr(ccxt, exchange_id, None)
+                if cls is None:
+                    return None
+                ex = cls({"enableRateLimit": True, "timeout": 6000})
+                self._exchanges[exchange_id] = ex
+                if exchange_id == "binance":
+                    self._exchange = ex
+                return ex
+            except ImportError:
                 return None
-            ex = cls({"enableRateLimit": True, "timeout": 6000})
-            if exchange_id == "binance":
-                self._exchange = ex
-            return ex
-        except ImportError:
-            return None
+
+    @staticmethod
+    def _fetch_crypto_rest_ohlcv_sync(symbol: str, timeframe: str, limit: int) -> list:
+        """Lightweight direct REST OHLCV fetcher (zero CCXT import / load_markets RAM overhead)."""
+        clean = symbol.strip().upper()
+        if "/" in clean:
+            base, quote = clean.split("/", 1)
+        elif "-" in clean:
+            base, quote = clean.split("-", 1)
+        else:
+            base, quote = clean, "USDT"
+        binance_sym = f"{base}{quote}"
+        okx_sym = f"{base}-{quote}"
+        capped_limit = max(10, min(int(limit or 100), 500))
+        ctx = client_ssl_context()
+        headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
+
+        # 1. Binance public Spot klines (fast, ~0.1s, <1 MiB RAM)
+        for host in _BINANCE_REST_MIRRORS:
+            url = (
+                f"{host}/api/v3/klines?"
+                + urllib.parse.urlencode(
+                    {"symbol": binance_sym, "interval": timeframe, "limit": capped_limit}
+                )
+            )
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
+                    if getattr(resp, "status", 200) != 200:
+                        continue
+                    data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, list) and len(data) >= 2:
+                    return [
+                        [
+                            int(c[0]),
+                            float(c[1]),
+                            float(c[2]),
+                            float(c[3]),
+                            float(c[4]),
+                            float(c[5]),
+                        ]
+                        for c in data
+                        if isinstance(c, list) and len(c) >= 6
+                    ]
+            except Exception:
+                continue
+
+        # 2. OKX public market candles fallback (returns newest-first, max 300 per page)
+        okx_bar = _OKX_BAR_MAP.get(timeframe, "1Dutc")
+        okx_url = (
+            "https://www.okx.com/api/v5/market/candles?"
+            + urllib.parse.urlencode(
+                {"instId": okx_sym, "bar": okx_bar, "limit": min(capped_limit, 300)}
+            )
+        )
+        try:
+            req = urllib.request.Request(okx_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
+                if getattr(resp, "status", 200) == 200:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    rows = payload.get("data") if isinstance(payload, dict) else None
+                    if isinstance(rows, list) and len(rows) >= 2:
+                        parsed = [
+                            [
+                                int(c[0]),
+                                float(c[1]),
+                                float(c[2]),
+                                float(c[3]),
+                                float(c[4]),
+                                float(c[5]),
+                            ]
+                            for c in reversed(rows)
+                            if isinstance(c, list) and len(c) >= 6
+                        ]
+                        if parsed:
+                            return parsed
+        except Exception:
+            pass
+
+        return []
 
     def _fetch_ccxt_ohlcv_sync(self, symbol: str, timeframe: str, limit: int) -> list:
+        # Always prefer lightweight public REST to avoid ~200 MiB CCXT load_markets() RAM spikes
+        rest_rows = self._fetch_crypto_rest_ohlcv_sync(symbol, timeframe, limit)
+        if rest_rows:
+            return rest_rows
         for ex_id in ("binance", "okx", "bitget"):
             ex = self._get_exchange(ex_id)
             if ex is None:

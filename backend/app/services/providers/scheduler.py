@@ -131,7 +131,7 @@ class ProviderHealthScheduler:
 
     async def _safe_test(self, db: Session, row: ProviderConfig) -> None:
         try:
-            await self._health.test_from_row(db, row)
+            await self._health.test_from_row(db, row, lightweight=True)
         except Exception:
             logger.exception("Provider test failed for id=%s", row.id)
 
