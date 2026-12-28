@@ -1,0 +1,7 @@
+# Require repository owner approval for all pull requests targeting main,
+# especially CI/CD workflows, deployment scripts, and infrastructure configs.
+* @TheFeatureIsMy
+/.github/** @TheFeatureIsMy
+/scripts/** @TheFeatureIsMy
+/deploy/** @TheFeatureIsMy
+/docker-compose*.yml @TheFeatureIsMy
