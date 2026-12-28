@@ -131,6 +131,11 @@ class ExportPythonRequest(BaseModel):
     dsl: dict[str, Any]
 
 
+class PaperAccountResetRequest(BaseModel):
+    starting_equity: float = Field(default=100_000.0, ge=100.0, le=100_000_000.0)
+    clear_positions: bool = False
+
+
 class SidecarFillCallbackRequest(BaseModel):
     tenant_id: int | None = None
     deployment_id: int
@@ -391,6 +396,25 @@ async def get_paper_broker_account(
 ):
     tid = parse_tenant_int(tenant_raw)
     return await PaperBrokerService().get_account_summary(db, tenant_id=tid)
+
+
+@router.post("/api/v2/brokers/paper/account/reset")
+async def reset_paper_broker_account(
+    body: PaperAccountResetRequest,
+    db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    res = await PaperBrokerService().reset_account(
+        db,
+        tenant_id=tid,
+        starting_equity=body.starting_equity,
+        clear_positions=body.clear_positions,
+        updated_by="web",
+    )
+    db.commit()
+    return res
 
 
 # ── 3. Trading Journal, Unified Equity Curve & Correlation Matrix ────

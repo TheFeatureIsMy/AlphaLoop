@@ -166,21 +166,46 @@ export function usePositionSizer() {
   });
 }
 
+export interface PaperBrokerAccount {
+  provider: string;
+  mode?: string;
+  currency?: string;
+  starting_equity: number;
+  equity: number;
+  cash: number;
+  buying_power: number;
+  used_margin: number;
+  frozen_margin: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  total_pnl: number;
+  open_count: number;
+  pending_count: number;
+  closed_count: number;
+  cancelled_count: number;
+  win_rate_pct: number | null;
+  cleared_count?: number;
+}
+
 export function usePaperBrokerAccount() {
   return useQuery({
     queryKey: ["brokers", "paper-account"],
-    queryFn: () =>
-      api.get<{
-        provider: string;
-        equity: number;
-        cash: number;
-        buying_power: number;
-        realized_pnl: number;
-        unrealized_pnl: number;
-        open_count: number;
-        closed_count: number;
-      }>("/api/v2/brokers/paper/account"),
-    refetchInterval: 20_000,
+    queryFn: () => api.get<PaperBrokerAccount>("/api/v2/brokers/paper/account"),
+    refetchInterval: 15_000,
+  });
+}
+
+export function useResetPaperAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { starting_equity: number; clear_positions?: boolean }) =>
+      api.post<PaperBrokerAccount>("/api/v2/brokers/paper/account/reset", body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["brokers", "paper-account"] });
+      void qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      void qc.invalidateQueries({ queryKey: ["signals"] });
+      void qc.invalidateQueries({ queryKey: ["journal"] });
+    },
   });
 }
 

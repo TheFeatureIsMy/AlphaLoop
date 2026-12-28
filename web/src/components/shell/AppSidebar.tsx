@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import { motion } from "motion/react";
 import {
   LogOut,
+  MessageSquarePlus,
   OctagonAlert,
   PanelLeftClose,
   PanelLeftOpen,
@@ -13,14 +14,19 @@ import {
   X,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { logout } from "@/lib/api";
+import { api, logout } from "@/lib/api";
+import { ACCOUNT_MODES, useActiveContext, type AccountModeId } from "@/lib/activeContext";
 import { ACCOUNT_BASE_CURRENCY, ACCOUNT_BASE_CURRENCY_CODE } from "@/lib/format";
 import { useCurrentTenant, useCurrentUser, useDashboard, useLiveReadiness } from "@/lib/hooks";
+import { usePaperBrokerAccount } from "@/lib/v3Hooks";
 import { NAV_GROUPS } from "@/lib/nav";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
+import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { THEME_PALETTE_META, useTheme } from "@/theme/ThemeProvider";
 import { EmergencyStopDialog } from "./EmergencyStopDialog";
+import { ObsidianModal } from "./ObsidianModal";
+import { VoltButton } from "./VoltButton";
 
 const COLLAPSE_KEY = "alphaloop-sidebar-collapsed-v4";
 
@@ -44,13 +50,44 @@ export function AppSidebar({
   });
   const [showEmergency, setShowEmergency] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [fbCategory, setFbCategory] = useState<"idea" | "bug" | "ux">("idea");
+  const [fbTitle, setFbTitle] = useState("");
+  const [fbContent, setFbContent] = useState("");
+  const [fbSubmitting, setFbSubmitting] = useState(false);
 
+  const location = useLocation();
+  const { notify } = useToast();
+  const { accountMode, setAccountMode } = useActiveContext();
   const queryClient = useQueryClient();
   const { palette, isCyber, setPalette, cyclePalette } = useTheme();
   const { data: dashboard } = useDashboard();
+  const { data: paperAccount } = usePaperBrokerAccount();
   const { data: readiness } = useLiveReadiness();
   const { data: currentUser } = useCurrentUser();
   const { data: currentTenant } = useCurrentTenant();
+
+  const submitFeedback = async () => {
+    const clean = fbContent.trim();
+    if (clean.length < 2 || fbSubmitting) return;
+    setFbSubmitting(true);
+    try {
+      await api.post("/api/telemetry/feedback", {
+        category: fbCategory,
+        title: fbTitle.trim(),
+        content: clean,
+        client_route: `${location.pathname}${location.search}`.slice(0, 240),
+      });
+      setFeedbackOpen(false);
+      setFbTitle("");
+      setFbContent("");
+      notify("感谢反馈，已直达管理员看板", "你的想法/问题已附带当前页面上下文同步给管理员", "bull");
+    } catch (e) {
+      notify("提交失败", e instanceof Error ? e.message : "请稍后重试", "bear");
+    } finally {
+      setFbSubmitting(false);
+    }
+  };
 
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -82,7 +119,10 @@ export function AppSidebar({
 
   const { passed: passedCount, total: totalCount, pct } = countPassedReadinessChecks(readiness?.checks);
   const liveReady = Boolean(readiness?.can_start_live_small);
-  const equity = dashboard?.account?.equity;
+  const liveEquity = dashboard?.account?.equity;
+  const isPaperMode = accountMode === "paper";
+  const displayEquity = isPaperMode ? paperAccount?.equity : liveEquity;
+  const paperTotalPnl = paperAccount?.total_pnl ?? 0;
 
   const swatchColor = (id: string) => (id === "cyber" ? "#00ff9d" : "#d8ff3d");
 
@@ -249,33 +289,54 @@ export function AppSidebar({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold text-text-2">
-                <span className={liveReady ? "volt-led-bull" : "volt-led"} />
-                {liveReady ? "实盘就绪" : "模拟演练"}
+                <span className={isPaperMode ? "volt-led" : liveReady ? "volt-led-bull" : "volt-led"} />
+                {isPaperMode
+                  ? "模拟账本权益"
+                  : accountMode === "broker_demo"
+                  ? "券商模拟账户"
+                  : liveReady
+                  ? "实盘就绪"
+                  : "实盘准入中"}
               </span>
               <span className="tnum rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[11px] font-bold text-accent-text">
-                {passedCount}/{totalCount}
+                {isPaperMode
+                  ? `${paperAccount?.open_count ?? 0}仓·${paperAccount?.pending_count ?? 0}挂`
+                  : `${passedCount}/${totalCount}`}
               </span>
             </div>
             <div className="tnum mt-1.5 flex items-baseline gap-1.5 font-display text-[19px] font-extrabold tracking-tight text-text">
-              {equity != null && equity > 0 ? (
+              {displayEquity != null && displayEquity > 0 ? (
                 <>
                   <span>
                     {ACCOUNT_BASE_CURRENCY}
-                    {equity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {displayEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                   <span className="font-mono text-[11px] font-medium text-text-3">
                     {ACCOUNT_BASE_CURRENCY_CODE}
                   </span>
                 </>
+              ) : isPaperMode ? (
+                "$100,000.00"
               ) : liveReady ? (
                 "可小仓实盘"
               ) : (
-                "免真钱模拟中"
+                "待接入实盘"
               )}
             </div>
-            <div className="volt-bar mt-2">
-              <i className="volt-bar-fill" style={{ width: `${Math.max(4, pct)}%` }} />
-            </div>
+            {isPaperMode && paperAccount ? (
+              <div className="mt-1.5 flex items-center justify-between font-mono text-[10.5px]">
+                <span className="text-text-3">
+                  可用 ${paperAccount.cash.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                </span>
+                <span className={cn("tnum font-semibold", paperTotalPnl >= 0 ? "text-bull" : "text-bear")}>
+                  {paperTotalPnl >= 0 ? "+" : ""}${paperTotalPnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            ) : (
+              <div className="volt-bar mt-2">
+                <i className="volt-bar-fill" style={{ width: `${Math.max(4, pct)}%` }} />
+              </div>
+            )}
           </button>
         ) : (
           <button
@@ -289,9 +350,39 @@ export function AppSidebar({
           </button>
         )}
 
-        {/* 2-Theme Switcher (VOLT 电光 / Cyber 赛博) + Account Identity & Logout */}
+        {/* Account Mode Switcher (模拟账本 / 券商模拟 / 实盘) + Theme & Account Identity */}
         {!isCollapsed ? (
           <div className="space-y-1.5">
+            <div
+              role="group"
+              aria-label="全局账户模式"
+              className="grid grid-cols-3 gap-0.5 rounded-[8px] border border-border bg-card p-[3px]"
+            >
+              {(["paper", "broker_demo", "live"] as AccountModeId[]).map((m) => {
+                const info = ACCOUNT_MODES[m];
+                const active = accountMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setAccountMode(m)}
+                    title={info.description}
+                    className={cn(
+                      "rounded-[6px] py-1 font-mono text-[10px] font-semibold transition",
+                      active
+                        ? m === "live"
+                          ? "bg-danger text-white"
+                          : m === "broker_demo"
+                          ? "bg-warn/20 text-warn"
+                          : "bg-accent-soft text-accent-text"
+                        : "text-text-3 hover:text-text"
+                    )}
+                  >
+                    {info.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
             <div
               role="radiogroup"
               aria-label="切换外观主题"
@@ -343,16 +434,27 @@ export function AppSidebar({
                   )}
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={loggingOut}
-                onClick={handleLogout}
-                title="退出登录"
-                aria-label="退出登录"
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors hover:bg-surface hover:text-bear disabled:opacity-45"
-              >
-                <LogOut className="size-3.5" />
-              </button>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setFeedbackOpen(true)}
+                  title="提建议 / 报 Bug"
+                  aria-label="提建议 / 报 Bug"
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors hover:bg-surface hover:text-accent-text"
+                >
+                  <MessageSquarePlus className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={loggingOut}
+                  onClick={handleLogout}
+                  title="退出登录"
+                  aria-label="退出登录"
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors hover:bg-surface hover:text-bear disabled:opacity-45"
+                >
+                  <LogOut className="size-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         ) : null}
@@ -460,6 +562,70 @@ export function AppSidebar({
       )}
 
       {showEmergency && <EmergencyStopDialog onClose={() => setShowEmergency(false)} />}
+
+      {feedbackOpen && (
+        <ObsidianModal
+          open
+          onClose={() => setFeedbackOpen(false)}
+          maxWidth="max-w-[460px]"
+          title="提建议 / 报 Bug"
+          subtitle={`当前页面：${location.pathname}${location.search}（提交后直达管理员观测台）`}
+          footer={
+            <>
+              <VoltButton variant="secondary" onClick={() => setFeedbackOpen(false)}>
+                取消
+              </VoltButton>
+              <VoltButton
+                variant="primary"
+                loading={fbSubmitting}
+                disabled={fbContent.trim().length < 2}
+                onClick={() => void submitFeedback()}
+              >
+                提交反馈
+              </VoltButton>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-1.5 font-mono text-[11.5px]">
+              {(
+                [
+                  { id: "idea", label: "💡 产品建议" },
+                  { id: "bug", label: "🐛 Bug 反馈" },
+                  { id: "ux", label: "✨ 体验优化" },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setFbCategory(c.id)}
+                  className={cn(
+                    "rounded-lg border px-2.5 py-2 font-semibold transition",
+                    fbCategory === c.id
+                      ? "border-accent bg-accent-soft text-accent-text"
+                      : "border-border bg-surface text-text-2 hover:text-text"
+                  )}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <input
+              value={fbTitle}
+              onChange={(e) => setFbTitle(e.target.value)}
+              placeholder="简短标题（可选，如：回测图想加基准线对比）"
+              className="h-9 w-full rounded-xl border border-border bg-surface px-3 text-[13px] text-text placeholder:text-text-3 focus:border-accent"
+            />
+            <textarea
+              rows={4}
+              value={fbContent}
+              onChange={(e) => setFbContent(e.target.value)}
+              placeholder="说说你的想法，或刚刚遇到了什么问题…"
+              className="w-full resize-none rounded-xl border border-border bg-surface p-3 text-[13px] leading-relaxed text-text placeholder:text-text-3 focus:border-accent"
+            />
+          </div>
+        </ObsidianModal>
+      )}
     </>
   );
 }

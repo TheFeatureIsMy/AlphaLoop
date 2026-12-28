@@ -227,6 +227,8 @@ export function useClosePaperSignal() {
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["signals"] });
+      qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      qc.invalidateQueries({ queryKey: ["brokers", "paper-account"] });
       qc.invalidateQueries({ queryKey: ["manipulation"] });
     },
   });
@@ -909,10 +911,15 @@ export function useSubmitBrokerOrder() {
       limit_price?: number;
       time_in_force?: "day" | "gtc";
       provider_name?: string;
+      stop_loss?: number;
+      take_profit?: number;
+      reduce_only?: boolean;
     }) => api.post("/api/v2/brokers/orders", body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["brokers"] });
       void qc.invalidateQueries({ queryKey: ["execution"] });
+      void qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
+      void qc.invalidateQueries({ queryKey: ["signals"] });
     },
   });
 }
@@ -929,6 +936,7 @@ export function useCancelBrokerOrder() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["brokers"] });
       void qc.invalidateQueries({ queryKey: ["execution"] });
+      void qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
     },
   });
 }
@@ -2706,11 +2714,14 @@ export function useRefreshPaperPositions() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () =>
-      api.post<{ open: number; updated: number; closed: number }>("/api/v2/signals/paper-positions/refresh"),
+      api.post<{ open: number; pending?: number; filled?: number; updated: number; closed: number }>(
+        "/api/v2/signals/paper-positions/refresh"
+      ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
       qc.invalidateQueries({ queryKey: ["signals", "source-stats"] });
       qc.invalidateQueries({ queryKey: ["signals"] });
+      qc.invalidateQueries({ queryKey: ["brokers", "paper-account"] });
     },
   });
 }

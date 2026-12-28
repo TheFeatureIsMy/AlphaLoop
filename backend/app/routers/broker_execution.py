@@ -152,6 +152,7 @@ async def submit_broker_order(
                 symbol=body.symbol,
                 side=body.side,
                 qty=body.qty,
+                order_type=body.order_type,
                 limit_price=body.limit_price,
                 stop_loss=body.stop_loss,
                 take_profit=body.take_profit,
@@ -199,6 +200,22 @@ async def cancel_broker_order(
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
+    if provider_name.strip().lower() == "paper":
+        from app.services.providers.categories.cex.paper import PaperBrokerService
+
+        try:
+            res = await PaperBrokerService().cancel_paper_order(
+                db,
+                tenant_id=tenant_id,
+                order_id=order_id,
+            )
+            db.commit()
+            return res
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
     svc = BrokerExecutionService()
     try:
         return await svc.cancel_order(

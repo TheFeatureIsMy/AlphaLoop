@@ -33,7 +33,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "radar", path: "/radar", label: "全景雷达", icon: Radar, shortcut: 2, implemented: true },
       { id: "researchStats", path: "/research", label: "深度投研", icon: Brain, shortcut: 3, implemented: true },
       { id: "quantFactory", path: "/factory", label: "策略工坊", icon: Cpu, shortcut: 4, implemented: true },
-      { id: "tradeRisk", path: "/trade", label: "实盘与风控", icon: Shield, shortcut: 5, implemented: true },
+      { id: "tradeRisk", path: "/trade", label: "交易与风控", icon: Shield, shortcut: 5, implemented: true },
       { id: "journal", path: "/journal", label: "战绩与复盘", icon: BookOpenCheck, shortcut: 6, implemented: true },
     ],
   },

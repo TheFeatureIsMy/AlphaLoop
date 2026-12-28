@@ -20,7 +20,9 @@ import {
   formatSignedCurrency,
   formatVolume,
 } from "@/lib/format";
+import type { AccountModeId } from "@/lib/activeContext";
 import type { MarketScopeId } from "@/lib/market";
+import type { PaperBrokerAccount } from "@/lib/v3Hooks";
 import type {
   EquityPoint,
   ExecutionCenterResponse,
@@ -38,6 +40,8 @@ const STARTER_IDEAS = [
 ];
 
 export interface QuantPortfolioHeroProps {
+  accountMode?: AccountModeId;
+  paperAccount?: PaperBrokerAccount;
   market: MarketScopeId;
   scopeLabel: string;
   marketCcy: string;
@@ -62,6 +66,8 @@ export interface QuantPortfolioHeroProps {
 }
 
 export function QuantPortfolioHero({
+  accountMode = "paper",
+  paperAccount,
   market,
   scopeLabel,
   marketCcy,
@@ -100,11 +106,19 @@ export function QuantPortfolioHero({
   const riskState = (riskOverview?.state ?? "normal").toLowerCase();
   const riskHealthy = !riskLocked && (riskState === "normal" || riskState === "ok" || riskState === "healthy");
 
-  const hasLiveAccount = equity > 0 || openLivePositionsCount > 0 || equityCurve.length >= 2;
-  const paperAvgPnl =
-    openPapers.length > 0
-      ? openPapers.reduce((acc, p) => acc + (p.pnl_pct ?? 0), 0) / openPapers.length
-      : 0;
+  const isPaperMode = accountMode === "paper";
+  const hasPaperActivity =
+    openPapers.length > 0 ||
+    (paperAccount?.open_count ?? 0) > 0 ||
+    (paperAccount?.pending_count ?? 0) > 0 ||
+    (paperAccount?.closed_count ?? 0) > 0;
+  const hasLiveAccount =
+    !isPaperMode && (equity > 0 || openLivePositionsCount > 0 || equityCurve.length >= 2);
+  const paperEquity = paperAccount?.equity ?? 100_000;
+  const paperTotalPnl = paperAccount?.total_pnl ?? 0;
+  const paperCash = paperAccount?.cash ?? paperEquity;
+  const paperPendingCount = paperAccount?.pending_count ?? 0;
+  const effectivePaperWin = paperAccount?.win_rate_pct ?? (avgPaperWin > 0 ? avgPaperWin : null);
 
   const advRatio = breadth?.adv_ratio_pct ?? 50;
   const avgChg = breadth?.avg_change_pct ?? 0;
@@ -186,56 +200,87 @@ export function QuantPortfolioHero({
               <InteractiveEquityCurve points={equityCurve} height={48} currencyPrefix={ACCOUNT_BASE_CURRENCY} />
             )}
           </>
-        ) : openPapers.length > 0 ? (
+        ) : hasPaperActivity ? (
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
-              <div className="flex items-center gap-2.5 text-[12px] text-text-3">
-                <span className="font-medium text-text-2">模拟跟踪组合（免真钱验证中）</span>
-                <Link to="/settings?tab=connections" className="text-accent-text hover:underline">
-                  绑定实盘账户 →
+              <div className="flex flex-wrap items-center gap-2.5 text-[12px] text-text-3">
+                <span className="font-medium text-text-2">模拟账本净值（免真钱演练）</span>
+                <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-accent-text">
+                  {openPapers.length} 持仓{paperPendingCount > 0 ? ` · ${paperPendingCount} 限价挂单` : ""}
+                </span>
+                <Link to="/settings?tab=connections" className="text-text-3 hover:text-accent-text hover:underline">
+                  绑定实盘 →
                 </Link>
               </div>
               <div className="flex flex-wrap items-baseline gap-3">
+                <AnimatedNumber
+                  value={paperEquity}
+                  prefix="$"
+                  decimals={2}
+                  formatLocale
+                  className="font-display text-[34px] font-bold leading-none tracking-[-0.04em] text-text"
+                />
                 <span
                   className={cn(
-                    "tnum font-display text-[36px] font-bold leading-none tracking-[-0.04em]",
-                    paperAvgPnl >= 0 ? "text-bull" : "text-bear"
+                    "tnum font-mono text-[13px] font-semibold",
+                    paperTotalPnl >= 0 ? "text-bull" : "text-bear"
                   )}
                 >
-                  {paperAvgPnl >= 0 ? "+" : ""}
-                  {paperAvgPnl.toFixed(2)}%
-                </span>
-                <span className="text-[12.5px] text-text-3">
-                  当前 <strong className="tnum font-mono text-text">{openPapers.length}</strong> 只模拟持仓均盈亏
+                  {formatSignedCurrency(paperTotalPnl, "$", 2)} 累计盈亏
                 </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-6 pt-1">
-              <div>
-                <div className="text-[11px] text-text-3">模拟胜率</div>
-                <div className={cn("tnum mt-0.5 font-mono text-[15px] font-semibold", avgPaperWin >= 50 ? "text-bull" : "text-text")}>
-                  {avgPaperWin.toFixed(0)}%
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+              <div className="flex items-center gap-5">
+                <div>
+                  <div className="text-[11px] text-text-3">可用余额</div>
+                  <div className="tnum mt-0.5 font-mono text-[14px] font-semibold text-text">
+                    ${paperCash.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-text-3">模拟胜率</div>
+                  <div
+                    className={cn(
+                      "tnum mt-0.5 font-mono text-[14px] font-semibold",
+                      (effectivePaperWin ?? 0) >= 50 ? "text-bull" : "text-text"
+                    )}
+                  >
+                    {effectivePaperWin != null ? `${effectivePaperWin.toFixed(0)}%` : "待结算"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-text-3">风控保护</div>
+                  <div className={cn("mt-0.5 text-[13px] font-semibold", riskHealthy ? "text-bull" : "text-warn")}>
+                    {riskHealthy ? "正常守护" : "需关注"}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-[11px] text-text-3">风控保护</div>
-                <div className={cn("mt-0.5 text-[13px] font-semibold", riskHealthy ? "text-bull" : "text-warn")}>
-                  {riskHealthy ? "正常守护" : "需关注"}
-                </div>
-              </div>
+              <Link
+                to="/trade?tab=execution&desk=positions"
+                className="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent-soft/45 px-3 py-1 text-[12px] font-semibold text-accent-text transition hover:bg-accent hover:text-on-accent"
+              >
+                <span>管理模拟账本与挂单</span>
+                <ArrowUpRight className="size-3.5" />
+              </Link>
             </div>
           </div>
         ) : (
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[12px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
               <span className="inline-flex items-center gap-1.5 font-medium text-text-2">
                 <ShieldCheck className="size-3.5 text-bull" />
-                免真钱模拟环境就绪 · 自动盯盘与反操纵风控守护中
+                模拟账本就绪（初始 ${paperEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}）· 反操纵风控守护中
               </span>
-              <Link to="/settings?tab=connections" className="text-[12px] font-medium text-accent-text hover:underline">
-                连接交易所 / 券商 →
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link to="/trade?tab=execution&desk=positions" className="text-[12px] font-medium text-accent-text hover:underline">
+                  打开交易台 →
+                </Link>
+                <Link to="/settings?tab=connections" className="text-[12px] text-text-3 hover:text-text hover:underline">
+                  连接实盘
+                </Link>
+              </div>
             </div>
             <h2 className="font-display text-[22px] font-bold tracking-[-0.025em] text-text">
               输入你的交易想法，一键生成可回测的量化策略

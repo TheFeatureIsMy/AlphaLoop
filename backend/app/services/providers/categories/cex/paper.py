@@ -8,35 +8,123 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.domain.paper_signal import PaperSignalPosition
+from app.domain.signal import SignalIdentity
 from app.services.market_data_bus import market_data_bus
+from app.services.system_settings import SystemSettingsService
 
 DEFAULT_PAPER_STARTING_EQUITY = 100_000.0
+PAPER_EQUITY_SETTING_PREFIX = "paper_account.starting_equity"
+PAPER_SETTING_CATEGORY = "trading"
+
+
+def _starting_equity_key(tenant_id: int | None) -> str:
+    return (
+        f"{PAPER_EQUITY_SETTING_PREFIX}.tenant.{tenant_id}"
+        if tenant_id is not None
+        else PAPER_EQUITY_SETTING_PREFIX
+    )
 
 
 class PaperBrokerService:
     """Manages unified simulated multi-asset orders & positions via PaperSignalPosition ledger."""
 
+    @staticmethod
+    def get_starting_equity(db: Session, *, tenant_id: int | None) -> float:
+        row = SystemSettingsService().get(db, _starting_equity_key(tenant_id))
+        if row is not None and isinstance(row.value, dict):
+            try:
+                val = float(row.value.get("starting_equity", DEFAULT_PAPER_STARTING_EQUITY))
+                if val >= 100.0:
+                    return round(val, 2)
+            except (TypeError, ValueError):
+                pass
+        return DEFAULT_PAPER_STARTING_EQUITY
+
+    @staticmethod
+    def set_starting_equity(
+        db: Session,
+        *,
+        tenant_id: int | None,
+        starting_equity: float,
+        updated_by: str = "web",
+    ) -> float:
+        clean = round(max(100.0, float(starting_equity)), 2)
+        SystemSettingsService().upsert(
+            db,
+            _starting_equity_key(tenant_id),
+            {"starting_equity": clean},
+            PAPER_SETTING_CATEGORY,
+            updated_by=updated_by,
+        )
+        db.flush()
+        return clean
+
+    @staticmethod
+    def _tenant_filter(query: Any, tenant_id: int | None) -> Any:
+        if tenant_id is not None:
+            return query.filter(PaperSignalPosition.tenant_id == tenant_id)
+        return query.filter(PaperSignalPosition.tenant_id.is_(None))
+
     async def get_account_summary(self, db: Session, *, tenant_id: int | None) -> dict[str, Any]:
-        q = db.query(PaperSignalPosition)
-        q = q.filter(PaperSignalPosition.tenant_id == tenant_id) if tenant_id is not None else q.filter(PaperSignalPosition.tenant_id.is_(None))
-        all_rows = q.all()
-        realized = sum(float(r.pnl_usdt or 0.0) for r in all_rows if r.status == "closed")
-        unrealized = sum(float(r.pnl_usdt or 0.0) for r in all_rows if r.status == "open")
-        used_margin = sum(float(r.size_usdt or 0.0) for r in all_rows if r.status == "open")
-        equity = DEFAULT_PAPER_STARTING_EQUITY + realized + unrealized
-        buying_power = max(0.0, equity - used_margin)
+        all_rows = self._tenant_filter(db.query(PaperSignalPosition), tenant_id).all()
+        starting_equity = self.get_starting_equity(db, tenant_id=tenant_id)
+        closed_rows = [r for r in all_rows if r.status == "closed"]
+        open_rows = [r for r in all_rows if r.status == "open"]
+        pending_rows = [r for r in all_rows if r.status == "pending"]
+        cancelled_rows = [r for r in all_rows if r.status == "cancelled"]
+
+        realized = sum(float(r.pnl_usdt or 0.0) for r in closed_rows)
+        unrealized = sum(float(r.pnl_usdt or 0.0) for r in open_rows)
+        used_margin = sum(float(r.size_usdt or 0.0) for r in open_rows)
+        frozen_margin = sum(float(r.size_usdt or 0.0) for r in pending_rows)
+        equity = starting_equity + realized + unrealized
+        buying_power = max(0.0, equity - used_margin - frozen_margin)
+        wins = sum(1 for r in closed_rows if float(r.pnl_usdt or 0.0) > 0)
+        win_rate_pct = round((wins / len(closed_rows)) * 100.0, 2) if closed_rows else None
+
         return {
             "provider": "paper",
             "mode": "paper",
             "currency": "USD",
+            "starting_equity": round(starting_equity, 2),
             "equity": round(equity, 2),
             "cash": round(buying_power, 2),
             "buying_power": round(buying_power, 2),
+            "used_margin": round(used_margin, 2),
+            "frozen_margin": round(frozen_margin, 2),
             "realized_pnl": round(realized, 2),
             "unrealized_pnl": round(unrealized, 2),
-            "open_count": sum(1 for r in all_rows if r.status == "open"),
-            "closed_count": sum(1 for r in all_rows if r.status == "closed"),
+            "total_pnl": round(realized + unrealized, 2),
+            "open_count": len(open_rows),
+            "pending_count": len(pending_rows),
+            "closed_count": len(closed_rows),
+            "cancelled_count": len(cancelled_rows),
+            "win_rate_pct": win_rate_pct,
         }
+
+    async def reset_account(
+        self,
+        db: Session,
+        *,
+        tenant_id: int | None,
+        starting_equity: float = DEFAULT_PAPER_STARTING_EQUITY,
+        clear_positions: bool = False,
+        updated_by: str = "web",
+    ) -> dict[str, Any]:
+        self.set_starting_equity(
+            db,
+            tenant_id=tenant_id,
+            starting_equity=starting_equity,
+            updated_by=updated_by,
+        )
+        cleared_count = 0
+        if clear_positions:
+            q = self._tenant_filter(db.query(PaperSignalPosition), tenant_id)
+            cleared_count = q.delete(synchronize_session="fetch")
+            db.flush()
+        summary = await self.get_account_summary(db, tenant_id=tenant_id)
+        summary["cleared_count"] = int(cleared_count)
+        return summary
 
     async def place_paper_order(
         self,
@@ -46,6 +134,7 @@ class PaperBrokerService:
         symbol: str,
         side: str,
         qty: float,
+        order_type: str = "market",
         limit_price: float | None = None,
         stop_loss: float | None = None,
         take_profit: float | None = None,
@@ -54,70 +143,120 @@ class PaperBrokerService:
     ) -> dict[str, Any]:
         clean_sym = symbol.strip().upper()
         clean_side = "short" if str(side).lower() in ("sell", "short") else "long"
+        clean_order_type = "limit" if str(order_type).lower() == "limit" else "market"
 
-        # Resolve execution fill price
-        fill_price = float(limit_price) if limit_price and limit_price > 0 else 0.0
-        if fill_price <= 0:
+        # Fetch live market quote when available
+        market_price = 0.0
+        try:
             q = await market_data_bus.get_quote(clean_sym)
             if q and float(q.get("price") or 0) > 0:
-                fill_price = float(q["price"])
-        if fill_price <= 0:
+                market_price = float(q["price"])
+        except Exception:
+            market_price = 0.0
+
+        explicit_limit = float(limit_price) if limit_price and float(limit_price) > 0 else 0.0
+        if clean_order_type == "limit" and explicit_limit <= 0:
+            raise ValueError("Limit order requires a positive limit_price")
+
+        # Determine whether a limit order rests on the book as `pending` or executes immediately
+        is_pending_limit = False
+        if clean_order_type == "limit" and not reduce_only:
+            if market_price > 0:
+                marketable = (
+                    explicit_limit >= market_price
+                    if clean_side == "long"
+                    else explicit_limit <= market_price
+                )
+                is_pending_limit = not marketable
+            else:
+                # Without a live quote, honor the user's explicit limit order as pending
+                is_pending_limit = True
+
+        # Resolve execution / order price
+        if is_pending_limit:
+            exec_price = explicit_limit
+            ref_market_price = market_price if market_price > 0 else explicit_limit
+        else:
+            if clean_order_type == "limit" and market_price > 0:
+                # Marketable limit fills at the prevailing market price (price improvement)
+                exec_price = market_price
+            else:
+                exec_price = market_price if market_price > 0 else explicit_limit
+            ref_market_price = exec_price
+
+        if exec_price <= 0:
             raise ValueError(f"Unable to resolve real-time fill price for {clean_sym}")
 
-        # If reduce_only or closing opposite open position, close matching open paper position
-        open_q = db.query(PaperSignalPosition).filter(
-            PaperSignalPosition.symbol == clean_sym,
-            PaperSignalPosition.status == "open",
-        )
-        open_q = open_q.filter(PaperSignalPosition.tenant_id == tenant_id) if tenant_id is not None else open_q.filter(PaperSignalPosition.tenant_id.is_(None))
-        existing_opposite = open_q.filter(PaperSignalPosition.side != clean_side).first()
-        if reduce_only or existing_opposite is not None:
-            target = existing_opposite or open_q.first()
-            if target is not None:
-                entry = float(target.entry_price or fill_price)
-                raw_ret = (fill_price - entry) / entry if entry > 0 else 0.0
-                signed = -raw_ret if target.side == "short" else raw_ret
-                target.current_price = fill_price
-                target.exit_price = fill_price
-                target.pnl_pct = round(signed * 100.0, 4)
-                target.pnl_usdt = round(signed * float(target.size_usdt or 1000.0), 2)
-                target.status = "closed"
-                target.exit_reason = "paper_broker_close"
-                target.closed_at = datetime.now(timezone.utc)
-                db.flush()
-                return {
-                    "provider": "paper",
-                    "order_id": f"paper-close-{target.id}",
-                    "symbol": clean_sym,
-                    "side": side,
-                    "qty": qty,
-                    "fill_price": fill_price,
-                    "status": "filled",
-                    "realized_pnl": target.pnl_usdt,
-                    "mode": "paper",
-                }
-            if reduce_only:
-                raise ValueError(f"No open paper position found for {clean_sym} to close")
+        # If immediate fill AND (reduce_only or closing opposite open position), settle matching open position
+        if not is_pending_limit:
+            open_q = self._tenant_filter(
+                db.query(PaperSignalPosition).filter(
+                    PaperSignalPosition.symbol == clean_sym,
+                    PaperSignalPosition.status == "open",
+                ),
+                tenant_id,
+            )
+            existing_opposite = open_q.filter(PaperSignalPosition.side != clean_side).first()
+            if reduce_only or existing_opposite is not None:
+                target = existing_opposite or open_q.first()
+                if target is not None:
+                    entry = float(target.entry_price or exec_price)
+                    raw_ret = (exec_price - entry) / entry if entry > 0 else 0.0
+                    signed = -raw_ret if target.side == "short" else raw_ret
+                    target.current_price = exec_price
+                    target.exit_price = exec_price
+                    target.pnl_pct = round(signed * 100.0, 4)
+                    target.pnl_usdt = round(signed * float(target.size_usdt or 1000.0), 2)
+                    target.status = "closed"
+                    target.exit_reason = "paper_broker_close"
+                    target.closed_at = datetime.now(timezone.utc)
+                    db.flush()
+                    return {
+                        "provider": "paper",
+                        "order_id": f"paper-close-{target.id}",
+                        "position_id": str(target.id),
+                        "symbol": clean_sym,
+                        "side": side,
+                        "order_type": clean_order_type,
+                        "qty": qty,
+                        "fill_price": exec_price,
+                        "status": "filled",
+                        "realized_pnl": target.pnl_usdt,
+                        "mode": "paper",
+                    }
+                if reduce_only:
+                    raise ValueError(f"No open paper position found for {clean_sym} to close")
 
-        size_usdt = round(max(10.0, float(qty) * fill_price), 2)
-        sl = stop_loss if (stop_loss and stop_loss > 0) else (
-            round(fill_price * 0.97, 6) if clean_side == "long" else round(fill_price * 1.03, 6)
+        size_usdt = round(max(10.0, float(qty) * exec_price), 2)
+        sl = (
+            round(float(stop_loss), 6)
+            if (stop_loss and float(stop_loss) > 0)
+            else (round(exec_price * 0.97, 6) if clean_side == "long" else round(exec_price * 1.03, 6))
         )
-        tp = take_profit if (take_profit and take_profit > 0) else (
-            round(fill_price * 1.06, 6) if clean_side == "long" else round(fill_price * 0.94, 6)
+        tp = (
+            round(float(take_profit), 6)
+            if (take_profit and float(take_profit) > 0)
+            else (round(exec_price * 1.06, 6) if clean_side == "long" else round(exec_price * 0.94, 6))
         )
+
+        # Ensure parent SignalIdentity row exists so PostgreSQL FK constraint is satisfied
+        identity = SignalIdentity()
+        db.add(identity)
+        db.flush()
+
+        row_status = "pending" if is_pending_limit else "open"
         pos = PaperSignalPosition(
             tenant_id=tenant_id,
-            signal_id=uuid.uuid4(),
+            signal_id=identity.id,
             symbol=clean_sym,
             source_type=source_type,
             side=clean_side,
-            entry_price=fill_price,
-            current_price=fill_price,
+            entry_price=exec_price,
+            current_price=ref_market_price,
             stop_loss=sl,
             take_profit=tp,
             size_usdt=size_usdt,
-            status="open",
+            status=row_status,
             pnl_pct=0.0,
             pnl_usdt=0.0,
         )
@@ -127,13 +266,58 @@ class PaperBrokerService:
             "provider": "paper",
             "order_id": f"paper-{pos.id}",
             "position_id": str(pos.id),
+            "signal_id": str(identity.id),
             "symbol": clean_sym,
             "side": side,
+            "order_type": clean_order_type,
             "qty": qty,
-            "fill_price": fill_price,
+            "limit_price": explicit_limit if clean_order_type == "limit" else None,
+            "fill_price": None if is_pending_limit else exec_price,
             "stop_loss": sl,
             "take_profit": tp,
             "notional_usd": size_usdt,
-            "status": "filled",
+            "status": "pending" if is_pending_limit else "filled",
+            "mode": "paper",
+        }
+
+    async def cancel_paper_order(
+        self,
+        db: Session,
+        *,
+        tenant_id: int | None,
+        order_id: str,
+    ) -> dict[str, Any]:
+        raw = order_id.strip()
+        if raw.startswith("paper-"):
+            raw = raw[len("paper-"):]
+        try:
+            target_uuid = uuid.UUID(raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid paper order id: {order_id}") from exc
+
+        q = self._tenant_filter(
+            db.query(PaperSignalPosition).filter(
+                (PaperSignalPosition.id == target_uuid) | (PaperSignalPosition.signal_id == target_uuid)
+            ),
+            tenant_id,
+        )
+        row = q.first()
+        if row is None:
+            raise LookupError(f"Paper order {order_id} not found")
+        if row.status != "pending":
+            raise ValueError(f"Paper order {order_id} is '{row.status}' and cannot be cancelled")
+
+        row.status = "cancelled"
+        row.exit_reason = "cancelled"
+        row.pnl_pct = 0.0
+        row.pnl_usdt = 0.0
+        row.closed_at = datetime.now(timezone.utc)
+        db.flush()
+        return {
+            "provider": "paper",
+            "order_id": f"paper-{row.id}",
+            "position_id": str(row.id),
+            "symbol": row.symbol,
+            "status": "cancelled",
             "mode": "paper",
         }

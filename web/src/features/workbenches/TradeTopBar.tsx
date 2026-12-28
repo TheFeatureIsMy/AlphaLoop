@@ -71,7 +71,7 @@ export function TradeTopBar({
           </button>
 
           <h1 className="shrink-0 whitespace-nowrap font-display text-[15.5px] font-extrabold tracking-tight text-text">
-            实盘与风控
+            交易与风控
           </h1>
 
           <span className="hidden h-4 w-px shrink-0 bg-border xl:block" aria-hidden="true" />

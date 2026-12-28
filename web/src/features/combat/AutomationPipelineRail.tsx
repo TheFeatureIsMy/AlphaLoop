@@ -113,12 +113,15 @@ export function AutomationPipelineRail({
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="font-display font-semibold text-text">
-                    模拟跟踪 <span className="tnum font-mono text-text-3">({openPapers.length})</span>
+                    模拟持仓 <span className="tnum font-mono text-text-3">({openPapers.length})</span>
                   </span>
-                  <span className="text-[11.5px] text-text-3">
-                    实盘 <span className="tnum font-mono text-text-2">{openLivePositionsCount}</span> ·{" "}
-                    <Link to="/research?tab=signals" className="font-medium text-accent-text hover:underline">
-                      战绩榜 →
+                  <span className="flex items-center gap-2 text-[11.5px] text-text-3">
+                    <Link to="/trade?tab=execution&desk=paper" className="font-medium text-accent-text hover:underline">
+                      账本与盈亏 →
+                    </Link>
+                    <span>·</span>
+                    <Link to="/trade?tab=execution&desk=orders" className="font-medium text-text-2 hover:text-text hover:underline">
+                      挂单委托
                     </Link>
                   </span>
                 </div>

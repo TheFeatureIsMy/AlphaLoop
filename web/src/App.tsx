@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
-import { ActiveContextBar } from "@/components/shell/ActiveContextBar";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
@@ -163,7 +162,6 @@ function ShellFrame({
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <VoltTickerTape />
-          <ActiveContextBar />
           <ReleaseUpdateBanner />
           {!hasDedicatedTopBar && (
             <GlobalStatusBar

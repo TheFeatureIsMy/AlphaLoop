@@ -151,6 +151,27 @@ class PaperSignalService:
         pnl_usdt = round(signed * size_usdt, 2)
         return pnl_pct, pnl_usdt
 
+    def evaluate_pending_order(self, pos: PaperSignalPosition, market_price: float) -> bool:
+        """Check whether a pending limit order's limit price is reached; fill into `open` if triggered."""
+        if pos.status != "pending" or market_price <= 0:
+            return False
+        pos.current_price = float(market_price)
+        triggered = (
+            market_price <= pos.entry_price
+            if pos.side == "long"
+            else market_price >= pos.entry_price
+        )
+        if not triggered:
+            self._db.flush()
+            return False
+
+        pos.status = "open"
+        pos.opened_at = datetime.now(timezone.utc)
+        pos.current_price = float(market_price)
+        pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(pos.side, pos.entry_price, market_price, pos.size_usdt)
+        self._db.flush()
+        return True
+
     def mark_to_market(self, pos: PaperSignalPosition, market_price: float) -> PaperSignalPosition:
         if pos.status != "open" or market_price <= 0:
             return pos
@@ -240,10 +261,17 @@ class PaperSignalService:
         rows = q.order_by(PaperSignalPosition.opened_at.desc()).limit(limit).all()
 
         if refresh_prices:
-            price_cache = self._batch_fetch_prices([r.symbol for r in rows if r.status == "open"])
+            price_cache = self._batch_fetch_prices(
+                [r.symbol for r in rows if r.status in ("open", "pending")]
+            )
             for r in rows:
-                if r.status == "open" and price_cache.get(r.symbol):
-                    self.mark_to_market(r, float(price_cache[r.symbol]))
+                px = price_cache.get(r.symbol)
+                if not px or px <= 0:
+                    continue
+                if r.status == "pending":
+                    self.evaluate_pending_order(r, float(px))
+                elif r.status == "open":
+                    self.mark_to_market(r, float(px))
 
         return [self.to_dict(r) for r in rows]
 
@@ -283,8 +311,10 @@ class PaperSignalService:
         return price_map
 
     def refresh_open_positions(self, *, tenant_id: int | None = None, limit: int = 200) -> dict[str, int]:
-        """Mark-to-market all open PaperSignalPosition rows using real prices and trigger SL/TP closes."""
-        q = self._db.query(PaperSignalPosition).filter(PaperSignalPosition.status == "open")
+        """Evaluate pending limit orders & mark-to-market open PaperSignalPosition rows using real prices."""
+        q = self._db.query(PaperSignalPosition).filter(
+            PaperSignalPosition.status.in_(("open", "pending"))
+        )
         if tenant_id is not None:
             q = q.filter(
                 (PaperSignalPosition.tenant_id == tenant_id)
@@ -292,19 +322,36 @@ class PaperSignalService:
             )
         rows = q.order_by(PaperSignalPosition.opened_at.desc()).limit(limit).all()
         if not rows:
-            return {"open": 0, "updated": 0, "closed": 0}
+            return {"open": 0, "pending": 0, "filled": 0, "updated": 0, "closed": 0}
 
         price_map = self._batch_fetch_prices([r.symbol for r in rows])
+        open_count = 0
+        pending_count = 0
+        filled = 0
         updated = 0
         closed = 0
         for r in rows:
             px = price_map.get(r.symbol)
-            if px and px > 0:
-                self.mark_to_market(r, px)
-                updated += 1
-                if r.status == "closed":
-                    closed += 1
-        return {"open": len(rows), "updated": updated, "closed": closed}
+            if r.status == "pending":
+                pending_count += 1
+                if px and px > 0 and self.evaluate_pending_order(r, px):
+                    filled += 1
+                    open_count += 1
+                    updated += 1
+            elif r.status == "open":
+                open_count += 1
+                if px and px > 0:
+                    self.mark_to_market(r, px)
+                    updated += 1
+                    if r.status == "closed":
+                        closed += 1
+        return {
+            "open": open_count,
+            "pending": max(0, pending_count - filled),
+            "filled": filled,
+            "updated": updated,
+            "closed": closed,
+        }
 
     def source_stats(self, *, tenant_id: int | None = None) -> dict[str, Any]:
         q = self._db.query(PaperSignalPosition)
@@ -316,6 +363,8 @@ class PaperSignalService:
         rows = q.all()
         by_src: dict[str, dict[str, Any]] = {}
         for r in rows:
+            if r.status in ("pending", "cancelled"):
+                continue
             bucket = by_src.setdefault(
                 r.source_type,
                 {"source_type": r.source_type, "total": 0, "open": 0, "closed": 0, "wins": 0, "pnl_sum_pct": 0.0, "total_pnl_usdt": 0.0},
@@ -323,7 +372,7 @@ class PaperSignalService:
             bucket["total"] += 1
             if r.status == "open":
                 bucket["open"] += 1
-            else:
+            elif r.status == "closed":
                 bucket["closed"] += 1
                 if r.pnl_pct > 0:
                     bucket["wins"] += 1
