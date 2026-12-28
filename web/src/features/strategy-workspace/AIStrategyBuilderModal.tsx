@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
@@ -6,6 +7,7 @@ import {
   ChevronDown,
   Code2,
   Layers,
+  Settings2,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -13,7 +15,8 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
+import { useAdminProviders } from "@/lib/hooks";
 import { getSectorMeta, useMarketScope } from "@/lib/market";
 import { resolvePromptTarget } from "@/lib/symbolResolver";
 import { useToast } from "@/lib/toast";
@@ -22,7 +25,14 @@ import { useTheme } from "@/theme/ThemeProvider";
 import { cn } from "@/lib/utils";
 
 interface CanvasGenerateResult {
-  dsl: Record<string, unknown>;
+  needs_clarification?: boolean;
+  question?: string | null;
+  suggested_name?: string | null;
+  rationale?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  latency_ms?: number | null;
+  dsl: Record<string, unknown> | null;
   valid: boolean;
   error_count: number;
   warning_count: number;
@@ -34,6 +44,9 @@ interface CanvasGenerateResult {
 interface ChatTurn {
   role: "user" | "assistant";
   content: string;
+  tone?: "normal" | "clarify" | "error";
+  meta?: string;
+  showConfigLink?: boolean;
 }
 
 const STARTER_CARDS = [
@@ -126,6 +139,23 @@ export function AIStrategyBuilderModal({
   const { market, meta } = useMarketScope();
   const { notify } = useToast();
   const { isDark } = useTheme();
+  const { data: providers } = useAdminProviders();
+  const activeLlm = useMemo(() => {
+    const llms = (providers ?? []).filter(
+      (p) =>
+        String(p.category) === "llm" &&
+        p.enabled !== false &&
+        (p.credential_status === "configured" || p.status === "active")
+    );
+    const primary = llms.find((p) => p.is_active) ?? llms[0];
+    if (!primary) return null;
+    const cfg = (primary.config ?? {}) as Record<string, unknown>;
+    return {
+      provider: String(primary.provider_name ?? primary.instance_name ?? "llm"),
+      model: String(cfg.model ?? primary.provider_name ?? ""),
+      healthy: String(primary.status ?? "") !== "error",
+    };
+  }, [providers]);
   const [input, setInput] = useState(initialPrompt ?? "");
   const [strategyName, setStrategyName] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -193,7 +223,26 @@ export function AIStrategyBuilderModal({
         symbol: reqSymbol,
         previous_dsl: result?.dsl ?? undefined,
       });
-      let filledDefaultsNote = "";
+
+      const modelBadge = [res.provider, res.model].filter(Boolean).join(" · ");
+      const latencyText = typeof res.latency_ms === "number" && res.latency_ms > 0 ? ` · ${(res.latency_ms / 1000).toFixed(1)}s` : "";
+      const metaLine = modelBadge ? `真实大模型 ${modelBadge}${latencyText}` : undefined;
+
+      if (res.needs_clarification || !res.dsl) {
+        setTurns((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            tone: "clarify",
+            meta: metaLine,
+            content:
+              res.question ||
+              "你的描述缺少明确的交易信号或市场条件，请补充标的、入场/出场逻辑与止损偏好。",
+          },
+        ]);
+        return;
+      }
+
       if (isBasketIntent && res.dsl) {
         const targetMkt = resolvedSectorMeta?.marketId ?? (market === "all" ? "crypto" : market);
         const existingUniv =
@@ -201,7 +250,6 @@ export function AIStrategyBuilderModal({
             ? (res.dsl.universe as Record<string, unknown>)
             : {};
         const existingSymbols = Array.isArray(res.dsl.symbols) ? res.dsl.symbols : [];
-        const usedFallbackUniv = Object.keys(existingUniv).length === 0;
         res.dsl = {
           ...res.dsl,
           symbols: existingSymbols.length > 0 ? existingSymbols : basketSymbols.slice(0, 6),
@@ -216,24 +264,37 @@ export function AIStrategyBuilderModal({
             ...existingUniv,
           },
         };
-        if (usedFallbackUniv) {
-          filledDefaultsNote = "（后端未返回动态选股池配置，已自动补全缺省轮动参数，可在蓝图中直接调整）";
-        }
       }
       setResult(res);
       if (!strategyName.trim()) {
         const titleTag = resolvedSectorMeta?.shortName ?? (isBasketIntent ? `${meta.shortLabel}轮动` : reqSymbol);
-        setStrategyName(`AI-${titleTag}-${new Date().toISOString().slice(5, 10)}`);
+        setStrategyName(res.suggested_name || `AI-${titleTag}-${new Date().toISOString().slice(5, 10)}`);
       }
       const summary = formatRuleSummary(res.dsl);
-      const reply = res.llm_error
-        ? `已使用稳健引擎合成规则：${summary}${filledDefaultsNote}。可在右侧确认蓝图或继续追问微调。`
-        : `已${result ? "更新" : "生成"}策略蓝图：${summary}${filledDefaultsNote}。右侧已实时同步结构化预览。`;
-      setTurns((prev) => [...prev, { role: "assistant", content: reply }]);
+      const rationaleBlock = res.rationale ? `${res.rationale}\n\n` : "";
+      setTurns((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          tone: "normal",
+          meta: metaLine,
+          content: `${rationaleBlock}策略蓝图：${summary}。右侧已实时同步结构化预览，可继续追问微调。`,
+        },
+      ]);
     } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
       const msg = err instanceof Error ? err.message : "生成策略规则失败";
-      setTurns((prev) => [...prev, { role: "assistant", content: `生成失败：${msg}` }]);
-      notify("AI 生成规则失败", msg, "bear");
+      const unconfigured = status === 503 || msg.includes("尚未配置可用的 AI 大模型");
+      setTurns((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          tone: "error",
+          content: msg,
+          showConfigLink: unconfigured,
+        },
+      ]);
+      notify(status === 422 ? "请补充策略描述" : "AI 生成规则失败", msg, status === 422 ? "amber" : "bear");
     } finally {
       setGenerating(false);
     }
@@ -303,11 +364,11 @@ export function AIStrategyBuilderModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 10 }}
             transition={{ type: "spring", stiffness: 420, damping: 34 }}
-            className="relative z-10 flex h-[min(720px,86vh)] w-full max-w-[980px] flex-col overflow-hidden rounded-[22px] border border-border bg-card shadow-elevated focus:outline-none"
+            className="relative z-10 flex h-[min(720px,86vh)] w-full max-w-[980px] flex-col overflow-hidden rounded-[22px] border border-border-hover bg-popover shadow-modal focus:outline-none"
           >
             {/* Clean 56px Studio Header */}
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-border px-6">
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <div className="grid size-8 place-items-center rounded-xl bg-accent-soft text-accent-text">
                   <Sparkles className="size-4" />
                 </div>
@@ -317,6 +378,20 @@ export function AIStrategyBuilderModal({
                 <span className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11.5px] font-medium text-text-2">
                   当前市场：{meta.shortLabel}
                 </span>
+                <Link
+                  to="/settings?tab=connections&group=model"
+                  onClick={onClose}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition",
+                    activeLlm
+                      ? "border-ok/35 bg-ok-soft text-ok hover:border-ok"
+                      : "border-warn/40 bg-warn/10 text-warn hover:border-warn"
+                  )}
+                >
+                  <span className={cn("size-1.5 rounded-full", activeLlm ? "bg-ok" : "bg-warn")} />
+                  <span>{activeLlm ? `${activeLlm.provider} · ${activeLlm.model}` : "未配置大模型 · 去绑定"}</span>
+                  <Settings2 className="size-3 opacity-75" />
+                </Link>
               </div>
               <div className="flex items-center gap-2">
                 {(turns.length > 0 || result) && (
@@ -383,13 +458,31 @@ export function AIStrategyBuilderModal({
                         <div
                           key={i}
                           className={cn(
-                            "max-w-[90%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed",
+                            "max-w-[92%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed",
                             t.role === "user"
                               ? "ml-auto bg-ink-cta text-on-ink-cta"
+                              : t.tone === "error"
+                              ? "border border-danger/35 bg-danger-soft text-danger"
+                              : t.tone === "clarify"
+                              ? "border border-warn/35 bg-warn/10 text-text"
                               : "border border-border bg-surface/70 text-text",
                           )}
                         >
-                          {t.content}
+                          {t.meta && (
+                            <div className="mb-1.5 font-mono text-[10.5px] font-semibold text-ok">
+                              ● {t.meta}
+                            </div>
+                          )}
+                          <div>{t.content}</div>
+                          {t.showConfigLink && (
+                            <Link
+                              to="/settings?tab=connections&group=model"
+                              onClick={onClose}
+                              className="mt-2 inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11.5px] font-semibold text-on-accent"
+                            >
+                              <Settings2 className="size-3" /> 前往配置大模型密钥 →
+                            </Link>
+                          )}
                         </div>
                       ))}
                       {generating && (
