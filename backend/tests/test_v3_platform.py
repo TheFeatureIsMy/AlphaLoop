@@ -252,3 +252,78 @@ def test_v3_deployments_alerts_and_journal_lifecycle(client):
     # Cleanup
     assert client.delete(f"/api/v2/execution/deployments/{dep_id}").status_code == 200
     assert client.delete(f"/api/v2/alerts-v2/{alert_id}").status_code == 200
+
+
+# ── 4. Security & Multi-Tenant SaaS Isolation Hardening ──────────────
+
+def test_secret_redactor_scrubs_exchange_webhook_and_search_tokens():
+    from app.security.secret_redactor import redact_secrets
+
+    sample = (
+        "OK-ACCESS-KEY: abcdef123456 OK-ACCESS-PASSPHRASE=my_secret_pass "
+        "https://oapi.dingtalk.com/robot/send?access_token=dingtalktoken1234567890&sign=abc123456789 "
+        "SEC0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef "
+        "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecomsecretkey987654 "
+        "AT_wxpushertoken1234567890 tvly-tavilysecretkey1234567890 "
+        "bot123456789:AAH_telegram_secret_token_999999 "
+        "Authorization: Bearer futu_oauth_token_super_secret_123456"
+    )
+    scrubbed = redact_secrets(sample)
+    for leaked in (
+        "abcdef123456",
+        "my_secret_pass",
+        "dingtalktoken1234567890",
+        "abc123456789",
+        "SEC0123456789",
+        "wecomsecretkey987654",
+        "AT_wxpushertoken1234567890",
+        "tvly-tavilysecretkey1234567890",
+        "AAH_telegram_secret_token_999999",
+        "futu_oauth_token_super_secret_123456",
+    ):
+        assert leaked not in scrubbed, f"Secret leaked after redaction: {leaked}"
+
+
+def test_v3_strict_tenant_isolation_blocks_cross_tenant_and_null_bleed(session):
+    from app.domain.paper_signal import PaperSignalPosition
+    from app.domain.signal import SignalIdentity
+    from app.models.tenant import Tenant
+    from app.models.v3_execution import PriceAlertRule, StrategyDeployment, TradeJournalEntry
+    from app.services.portfolio_journal_service import PortfolioJournalService
+    from app.services.providers.categories.cex.paper import PaperBrokerService
+
+    t1 = Tenant(slug="iso-t1", name="Tenant One")
+    t2 = Tenant(slug="iso-t2", name="Tenant Two")
+    s1, s2, s3 = SignalIdentity(), SignalIdentity(), SignalIdentity()
+    session.add_all([t1, t2, s1, s2, s3])
+    session.flush()
+
+    # Seed Tenant 1, Tenant 2, and a legacy NULL-tenant row
+    session.add_all([
+        StrategyDeployment(tenant_id=t1.id, name="T1 Strat", symbols=["BTC/USDT"], timeframe="1h", broker_provider="paper", execution_mode="paper", status="active"),
+        StrategyDeployment(tenant_id=t2.id, name="T2 Strat", symbols=["ETH/USDT"], timeframe="1h", broker_provider="paper", execution_mode="paper", status="active"),
+        StrategyDeployment(tenant_id=None, name="Legacy Null Strat", symbols=["SOL/USDT"], timeframe="1h", broker_provider="paper", execution_mode="paper", status="active"),
+        PriceAlertRule(tenant_id=t1.id, symbol="NVDA", condition_type="price_above", threshold=100.0, enabled=True),
+        PriceAlertRule(tenant_id=t2.id, symbol="AAPL", condition_type="price_above", threshold=200.0, enabled=True),
+        TradeJournalEntry(tenant_id=t1.id, trade_ref="t1-trade", account_mode="live", symbol="NVDA", side="long", pnl_usd=100.0),
+        TradeJournalEntry(tenant_id=t2.id, trade_ref="t2-trade", account_mode="live", symbol="AAPL", side="long", pnl_usd=200.0),
+        TradeJournalEntry(tenant_id=None, trade_ref="null-trade", account_mode="live", symbol="TSLA", side="long", pnl_usd=300.0),
+        PaperSignalPosition(tenant_id=t1.id, signal_id=s1.id, symbol="NVDA", source_type="paper", side="long", entry_price=100.0, current_price=110.0, size_usdt=1000.0, status="open", pnl_pct=10.0, pnl_usdt=100.0),
+        PaperSignalPosition(tenant_id=t2.id, signal_id=s2.id, symbol="AAPL", source_type="paper", side="long", entry_price=200.0, current_price=210.0, size_usdt=1000.0, status="open", pnl_pct=5.0, pnl_usdt=50.0),
+        PaperSignalPosition(tenant_id=None, signal_id=s3.id, symbol="TSLA", source_type="paper", side="long", entry_price=300.0, current_price=310.0, size_usdt=1000.0, status="open", pnl_pct=3.3, pnl_usdt=33.0),
+    ])
+    session.commit()
+
+    # PaperBrokerService must only see Tenant 1 positions (never Tenant 2 or NULL)
+    import asyncio
+    t1_acct = asyncio.run(PaperBrokerService().get_account_summary(session, tenant_id=t1.id))
+    assert t1_acct["open_count"] == 1
+    assert t1_acct["unrealized_pnl"] == 100.0
+
+    # Journal overview must only see Tenant 1 entries (never Tenant 2 or NULL)
+    with patch("app.services.market_data_bus.market_data_bus.get_candles", new=AsyncMock(return_value=[])):
+        ov = asyncio.run(PortfolioJournalService().get_overview(session, tenant_id=t1.id))
+    refs = {t["trade_ref"] for t in ov["trades"]}
+    assert "t1-trade" in refs
+    assert "t2-trade" not in refs
+    assert "null-trade" not in refs

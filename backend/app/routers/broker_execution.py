@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.security.deps import get_current_tenant_id, parse_tenant_int
+from app.security.deps import get_current_tenant_id, parse_tenant_int, require_trader_role
+from app.security.secret_redactor import redact_secrets
 from app.services.broker_execution_service import (
     BrokerExecutionService,
     BrokerNotConfiguredError,
@@ -137,6 +138,7 @@ async def get_broker_overview(
 async def submit_broker_order(
     body: BrokerOrderRequest,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
@@ -178,11 +180,11 @@ async def submit_broker_order(
             reduce_only=body.reduce_only,
         )
     except BrokerRiskBlockedError as exc:
-        raise HTTPException(status_code=423, detail=str(exc))
+        raise HTTPException(status_code=423, detail=redact_secrets(str(exc)))
     except BrokerNotConfiguredError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=redact_secrets(str(exc)))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:240])
+        raise HTTPException(status_code=502, detail=redact_secrets(str(exc))[:240])
 
 
 @router.delete("/orders/{provider_name}/{order_id}")
@@ -191,6 +193,7 @@ async def cancel_broker_order(
     order_id: str,
     symbol: str | None = None,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
@@ -204,6 +207,6 @@ async def cancel_broker_order(
             symbol=symbol,
         )
     except BrokerNotConfiguredError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=redact_secrets(str(exc)))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:240])
+        raise HTTPException(status_code=502, detail=redact_secrets(str(exc))[:240])

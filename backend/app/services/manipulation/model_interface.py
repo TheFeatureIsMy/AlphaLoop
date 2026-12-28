@@ -119,10 +119,18 @@ class MLStagePredictor(ManipulationModel):
             return False
         import numpy as np
 
+        min_child = max(2, min(20, len(feature_dicts) // 4))
+
         def _make_clf():
             try:
                 import lightgbm as lgb
-                return lgb.LGBMClassifier(n_estimators=40, num_leaves=15, verbosity=-1, random_state=42)
+                return lgb.LGBMClassifier(
+                    n_estimators=40,
+                    num_leaves=15,
+                    min_child_samples=min_child,
+                    verbosity=-1,
+                    random_state=42,
+                )
             except (ImportError, OSError):
                 try:
                     from sklearn.ensemble import GradientBoostingClassifier

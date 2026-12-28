@@ -125,8 +125,7 @@ class PortfolioJournalService:
             pass
 
         pq = db.query(PaperSignalPosition).filter(PaperSignalPosition.status == "open")
-        if tenant_id is not None:
-            pq = pq.filter((PaperSignalPosition.tenant_id == tenant_id) | (PaperSignalPosition.tenant_id.is_(None)))
+        pq = pq.filter(PaperSignalPosition.tenant_id == tenant_id) if tenant_id is not None else pq.filter(PaperSignalPosition.tenant_id.is_(None))
         for p in pq.limit(12).all():
             s = str(p.symbol or "").strip().upper()
             if s and s not in symbols:
@@ -215,16 +214,15 @@ class PortfolioJournalService:
             for s in snaps
         ]
 
-        # Journal entries indexed by trade_ref
+        # Journal entries indexed by trade_ref (strict tenant isolation)
         jq = db.query(TradeJournalEntry)
-        jq = jq.filter(TradeJournalEntry.tenant_id.is_(None)) if tenant_id is None else jq.filter((TradeJournalEntry.tenant_id == tenant_id) | (TradeJournalEntry.tenant_id.is_(None)))
+        jq = jq.filter(TradeJournalEntry.tenant_id.is_(None)) if tenant_id is None else jq.filter(TradeJournalEntry.tenant_id == tenant_id)
         journal_rows = jq.order_by(TradeJournalEntry.closed_at.desc()).limit(200).all()
         journal_by_ref = {r.trade_ref: r for r in journal_rows}
 
-        # Merge closed paper positions into unified trade log
+        # Merge closed paper positions into unified trade log (strict tenant isolation)
         pq = db.query(PaperSignalPosition).filter(PaperSignalPosition.status == "closed")
-        if tenant_id is not None:
-            pq = pq.filter((PaperSignalPosition.tenant_id == tenant_id) | (PaperSignalPosition.tenant_id.is_(None)))
+        pq = pq.filter(PaperSignalPosition.tenant_id == tenant_id) if tenant_id is not None else pq.filter(PaperSignalPosition.tenant_id.is_(None))
         closed_paper = pq.order_by(PaperSignalPosition.closed_at.desc()).limit(150).all()
 
         trades: list[dict[str, Any]] = []

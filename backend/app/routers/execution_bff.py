@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.security.deps import get_current_tenant_id, parse_tenant_int, require_tenant_admin
+from app.security.deps import get_current_tenant_id, parse_tenant_int, require_tenant_admin, require_trader_role
 from app.security.execution_access import get_execution_client
+from app.security.secret_redactor import redact_secrets
 from app.services.broker_execution_service import BrokerExecutionService
 from app.services.freqtrade_client import FreqtradeClient
 from app.schemas.execution_bff import (
@@ -415,6 +416,7 @@ async def cancel_single_order(
     client: FreqtradeClient = Depends(get_execution_client),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
+    _role=Depends(require_trader_role),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
     try:
@@ -449,8 +451,8 @@ async def cancel_single_order(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("[cancel-order] failed: %s", e)
-        raise HTTPException(status_code=502, detail={"code": "cancel_order_failed", "message": str(e)[:240]})
+        logger.exception("[cancel-order] failed: %s", redact_secrets(str(e)))
+        raise HTTPException(status_code=502, detail={"code": "cancel_order_failed", "message": redact_secrets(str(e))[:240]})
 
 
 @router.post("/positions/{position_id}/close", response_model=CloseResponse)
@@ -459,6 +461,7 @@ async def close_single_position(
     client: FreqtradeClient = Depends(get_execution_client),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
+    _role=Depends(require_trader_role),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
     try:
@@ -502,8 +505,8 @@ async def close_single_position(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("[close-position] failed: %s", e)
-        raise HTTPException(status_code=502, detail={"code": "close_position_failed", "message": str(e)[:240]})
+        logger.exception("[close-position] failed: %s", redact_secrets(str(e)))
+        raise HTTPException(status_code=502, detail={"code": "close_position_failed", "message": redact_secrets(str(e))[:240]})
 
 
 @router.post("/orders/cancel-all", response_model=BatchActionResponse)
@@ -511,6 +514,7 @@ async def cancel_all_orders(
     client: FreqtradeClient = Depends(get_execution_client),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
+    _role=Depends(require_trader_role),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
     try:
@@ -547,8 +551,8 @@ async def cancel_all_orders(
             cancelled += 1
         return BatchActionResponse(affected_count=cancelled, status="cancelled", reason_codes=[])
     except Exception as e:
-        logger.exception("[cancel-all] failed: %s", e)
-        raise HTTPException(status_code=502, detail={"code": "cancel_all_failed", "message": str(e)[:240]})
+        logger.exception("[cancel-all] failed: %s", redact_secrets(str(e)))
+        raise HTTPException(status_code=502, detail={"code": "cancel_all_failed", "message": redact_secrets(str(e))[:240]})
 
 
 @router.post("/positions/force-close-all", response_model=BatchActionResponse)
@@ -556,6 +560,7 @@ async def force_close_all_positions(
     client: FreqtradeClient = Depends(get_execution_client),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
+    _role=Depends(require_trader_role),
 ):
     tenant_id = parse_tenant_int(tenant_raw)
     try:
@@ -591,8 +596,8 @@ async def force_close_all_positions(
             closed += 1
         return BatchActionResponse(affected_count=closed, status="closed", reason_codes=[])
     except Exception as e:
-        logger.exception("[force-close-all] failed: %s", e)
-        raise HTTPException(status_code=502, detail={"code": "force_close_all_failed", "message": str(e)[:240]})
+        logger.exception("[force-close-all] failed: %s", redact_secrets(str(e)))
+        raise HTTPException(status_code=502, detail={"code": "force_close_all_failed", "message": redact_secrets(str(e))[:240]})
 
 
 # ---------------------------------------------------------------------------

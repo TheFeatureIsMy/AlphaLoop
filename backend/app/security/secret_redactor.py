@@ -7,19 +7,27 @@ import re
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Aliyun AccessKey ID (LTAI...)
     (re.compile(r"\bLTAI[A-Za-z0-9]{12,28}\b"), "[REDACTED:ALIYUN_AK]"),
-    # LLM / SaaS prefixed tokens
-    (re.compile(r"\b(sk-ant-[A-Za-z0-9_-]{16,}|sk-or-v1-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})\b"), "[REDACTED:API_KEY]"),
+    # LLM / Search / Notification SaaS prefixed tokens (OpenAI, Anthropic, OpenRouter, Tavily, WxPusher, DingTalk)
+    (
+        re.compile(
+            r"\b(sk-ant-[A-Za-z0-9_-]{16,}|sk-or-v1-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,}|tvly-[A-Za-z0-9_-]{16,}|AT_[A-Za-z0-9]{16,}|SEC[a-f0-9]{32,})\b"
+        ),
+        "[REDACTED:API_KEY]",
+    ),
     # GitHub tokens
     (re.compile(r"\b(ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED:GH_TOKEN]"),
+    # Webhook URL query secrets (DingTalk access_token=..., WeCom key=..., Telegram bot<id>:<token>)
+    (re.compile(r"(?i)([?&](?:access_token|key|token|sign|secret)=)([^&\s\"']{8,})"), r"\1[REDACTED]"),
+    (re.compile(r"\bbot\d{6,}:[A-Za-z0-9_-]{20,}\b"), "bot[REDACTED]"),
     # Bearer tokens & JWTs
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}"), r"\1[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED:JWT]"),
     # Database / Redis URL credentials: scheme://user:password@host
     (re.compile(r"((?:postgres(?:ql)?|redis|mysql|mongodb)://[^:\s/@]+:)([^@\s/]+)(@)"), r"\1[REDACTED]\3"),
-    # Structured key/value secrets in logs or JSON snippets
+    # Structured key/value secrets in logs, headers, or JSON snippets (OKX / Futu / Broker / Webhook)
     (
         re.compile(
-            r'(?i)("?(?:api_key|api_secret|access_key_secret|secret_key|private_key|passphrase|bot_token|webhook_url|refresh_token|encryption_key|password)"?\s*[:=]\s*"?)([^\s",}\]]{6,})("?)'
+            r'(?i)("?(?:api_key|api_secret|access_key_secret|secret_key|private_key|passphrase|ok-access-key|ok-access-passphrase|ok-access-sign|bot_token|webhook_url|access_token|refresh_token|app_token|encryption_key|password)"?\s*[:=]\s*"?)([^\s",}\]]{6,})("?)'
         ),
         r"\1[REDACTED]\3",
     ),

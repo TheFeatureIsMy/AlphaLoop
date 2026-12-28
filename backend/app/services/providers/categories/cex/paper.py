@@ -18,8 +18,7 @@ class PaperBrokerService:
 
     async def get_account_summary(self, db: Session, *, tenant_id: int | None) -> dict[str, Any]:
         q = db.query(PaperSignalPosition)
-        if tenant_id is not None:
-            q = q.filter((PaperSignalPosition.tenant_id == tenant_id) | (PaperSignalPosition.tenant_id.is_(None)))
+        q = q.filter(PaperSignalPosition.tenant_id == tenant_id) if tenant_id is not None else q.filter(PaperSignalPosition.tenant_id.is_(None))
         all_rows = q.all()
         realized = sum(float(r.pnl_usdt or 0.0) for r in all_rows if r.status == "closed")
         unrealized = sum(float(r.pnl_usdt or 0.0) for r in all_rows if r.status == "open")
@@ -70,8 +69,7 @@ class PaperBrokerService:
             PaperSignalPosition.symbol == clean_sym,
             PaperSignalPosition.status == "open",
         )
-        if tenant_id is not None:
-            open_q = open_q.filter((PaperSignalPosition.tenant_id == tenant_id) | (PaperSignalPosition.tenant_id.is_(None)))
+        open_q = open_q.filter(PaperSignalPosition.tenant_id == tenant_id) if tenant_id is not None else open_q.filter(PaperSignalPosition.tenant_id.is_(None))
         existing_opposite = open_q.filter(PaperSignalPosition.side != clean_side).first()
         if reduce_only or existing_opposite is not None:
             target = existing_opposite or open_q.first()

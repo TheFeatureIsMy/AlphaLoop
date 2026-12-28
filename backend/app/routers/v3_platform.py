@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.v3_execution import PriceAlertRule, StrategyDeployment, TradeJournalEntry
-from app.security.deps import get_current_tenant_id, parse_tenant_int
+from app.security.deps import get_current_tenant_id, parse_tenant_int, require_trader_role
 from app.services.alert_engine_service import AlertEngineService
 from app.services.backtest_robustness_service import export_dsl_to_python, run_robustness_suite
 from app.services.live_dsl_runner import LiveDSLStrategyRunner
@@ -175,8 +175,7 @@ def list_deployments(
 ):
     tid = parse_tenant_int(tenant_raw)
     q = db.query(StrategyDeployment)
-    if tid is not None:
-        q = q.filter((StrategyDeployment.tenant_id == tid) | (StrategyDeployment.tenant_id.is_(None)))
+    q = q.filter(StrategyDeployment.tenant_id == tid) if tid is not None else q.filter(StrategyDeployment.tenant_id.is_(None))
     rows = q.order_by(StrategyDeployment.created_at.desc()).limit(100).all()
     return {"deployments": [_serialize_deployment(r) for r in rows], "total": len(rows)}
 
@@ -185,6 +184,7 @@ def list_deployments(
 def create_deployment(
     body: DeploymentCreateRequest,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
@@ -230,11 +230,12 @@ async def control_deployment(
     deployment_id: int,
     action: Literal["pause", "resume", "stop", "run-now"],
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
     dep = db.get(StrategyDeployment, deployment_id)
-    if dep is None or (tid is not None and dep.tenant_id not in (None, tid)):
+    if dep is None or dep.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Deployment not found")
 
     if action == "pause":
@@ -262,11 +263,12 @@ async def control_deployment(
 def delete_deployment(
     deployment_id: int,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
     dep = db.get(StrategyDeployment, deployment_id)
-    if dep is None or (tid is not None and dep.tenant_id not in (None, tid)):
+    if dep is None or dep.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Deployment not found")
     db.delete(dep)
     db.commit()
@@ -341,12 +343,12 @@ async def trigger_equity_snapshot(
 def upsert_journal_entry(
     body: JournalEntryUpsertRequest,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
     q = db.query(TradeJournalEntry).filter(TradeJournalEntry.trade_ref == body.trade_ref)
-    if tid is not None:
-        q = q.filter((TradeJournalEntry.tenant_id == tid) | (TradeJournalEntry.tenant_id.is_(None)))
+    q = q.filter(TradeJournalEntry.tenant_id == tid) if tid is not None else q.filter(TradeJournalEntry.tenant_id.is_(None))
     row = q.first()
     if row is None:
         row = TradeJournalEntry(
@@ -402,8 +404,7 @@ def list_price_alerts(
 ):
     tid = parse_tenant_int(tenant_raw)
     q = db.query(PriceAlertRule)
-    if tid is not None:
-        q = q.filter((PriceAlertRule.tenant_id == tid) | (PriceAlertRule.tenant_id.is_(None)))
+    q = q.filter(PriceAlertRule.tenant_id == tid) if tid is not None else q.filter(PriceAlertRule.tenant_id.is_(None))
     rows = q.order_by(PriceAlertRule.created_at.desc()).limit(100).all()
     return {"alerts": [_serialize_alert(r) for r in rows], "total": len(rows)}
 
@@ -412,6 +413,7 @@ def list_price_alerts(
 def create_price_alert(
     body: PriceAlertCreateRequest,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
@@ -438,11 +440,12 @@ def update_price_alert(
     alert_id: int,
     body: PriceAlertUpdateRequest,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
     rule = db.get(PriceAlertRule, alert_id)
-    if rule is None or (tid is not None and rule.tenant_id not in (None, tid)):
+    if rule is None or rule.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Alert rule not found")
     if body.enabled is not None:
         rule.enabled = body.enabled
@@ -463,11 +466,12 @@ def update_price_alert(
 async def evaluate_price_alert_now(
     alert_id: int,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
     rule = db.get(PriceAlertRule, alert_id)
-    if rule is None or (tid is not None and rule.tenant_id not in (None, tid)):
+    if rule is None or rule.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Alert rule not found")
     res = await AlertEngineService().evaluate_rule(db, rule)
     db.commit()
@@ -479,11 +483,12 @@ async def evaluate_price_alert_now(
 def delete_price_alert(
     alert_id: int,
     db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
     rule = db.get(PriceAlertRule, alert_id)
-    if rule is None or (tid is not None and rule.tenant_id not in (None, tid)):
+    if rule is None or rule.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Alert rule not found")
     db.delete(rule)
     db.commit()

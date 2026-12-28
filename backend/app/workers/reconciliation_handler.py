@@ -19,8 +19,8 @@ def _to_uuid(val: Any) -> uuid_mod.UUID:
     return val if isinstance(val, uuid_mod.UUID) else uuid_mod.UUID(str(val))
 
 
-def _fetch_exchange_positions(session: Session) -> list[dict]:
-    """Fetch open positions from Freqtrade or fall back to unified direct brokers (OKX/Alpaca/Futu)."""
+def _fetch_exchange_positions(session: Session, *, tenant_id: int | None = None) -> list[dict]:
+    """Fetch open positions from Freqtrade or fall back to tenant-scoped unified direct brokers."""
     try:
         from app.services.freqtrade_client import FreqtradeClient
 
@@ -35,11 +35,13 @@ def _fetch_exchange_positions(session: Session) -> list[dict]:
     except Exception as exc:
         logger.debug("Freqtrade position probe skipped during reconciliation: %s", exc)
 
-    # Unified multi-asset direct broker fallback
+    # Strictly tenant-scoped multi-asset direct broker fallback (never scan across tenants)
+    if tenant_id is None:
+        return []
     try:
         from app.services.broker_execution_service import BrokerExecutionService
 
-        ov = asyncio.run(BrokerExecutionService().get_overview(session, tenant_id=None))
+        ov = asyncio.run(BrokerExecutionService().get_overview(session, tenant_id=tenant_id))
         direct = []
         for p in ov.get("positions") or []:
             direct.append(
@@ -79,8 +81,22 @@ class StartReconciliationHandler(CommandHandler):
         event_id = event.id
 
         try:
-            # Step 2: Fetch live positions from Freqtrade or unified direct brokers
-            freqtrade_positions = _fetch_exchange_positions(session)
+            # Resolve StrategyRun's owning tenant_id for strict multi-tenant broker isolation
+            run_tenant_id: int | None = None
+            try:
+                from app.domain.execution import StrategyRun
+                from app.domain.strategy import StrategyVersion
+
+                srun = session.get(StrategyRun, strategy_run_id)
+                if srun is not None and srun.strategy_version_id is not None:
+                    sver = session.get(StrategyVersion, srun.strategy_version_id)
+                    if sver is not None:
+                        run_tenant_id = sver.tenant_id
+            except Exception:
+                run_tenant_id = None
+
+            # Step 2: Fetch live positions from Freqtrade or tenant-scoped direct brokers
+            freqtrade_positions = _fetch_exchange_positions(session, tenant_id=run_tenant_id)
 
             # Step 3: Execute reconciliation (compare positions, compute drift)
             drift_summary = service.execute(event_id, freqtrade_positions)
