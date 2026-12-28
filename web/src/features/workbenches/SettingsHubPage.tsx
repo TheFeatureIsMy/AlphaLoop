@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { BookOpen, Bot } from "lucide-react";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
 import { WorkbenchEmbedProvider } from "@/components/shell/WorkbenchSection";
-import { useAdminProviders, useSystemServices } from "@/lib/hooks";
+import { useAdminProviders, useCurrentUser, useSystemServices } from "@/lib/hooks";
 import { ALL_PROVIDER_SCHEMAS, LEGACY_PROVIDER_SCHEMAS } from "@/lib/provider-schemas";
 import { SettingsTopBar, type SettingsTabId } from "./SettingsTopBar";
 import { useUrlTab } from "./WorkbenchTabs";
@@ -17,6 +17,9 @@ const SystemSettingsPage = lazy(() =>
 const ServiceManagementPage = lazy(() =>
   import("@/features/system").then((m) => ({ default: m.ServiceManagementPage }))
 );
+const PlatformObservatoryPage = lazy(() =>
+  import("@/features/settings/PlatformObservatoryPage").then((m) => ({ default: m.PlatformObservatoryPage }))
+);
 const AgentPlatformPage = lazy(() =>
   import("@/features/agent-platform").then((m) => ({ default: m.AgentPlatformPage }))
 );
@@ -24,7 +27,7 @@ const RagWorkspacePanel = lazy(() =>
   import("@/features/ai-studio/FactorRagSubViews").then((m) => ({ default: m.RagWorkspacePanel }))
 );
 
-const TABS = ["connections", "ai-engine", "workstation", "services"] as const;
+const TABS = ["connections", "ai-engine", "workstation", "services", "observatory"] as const;
 
 function SettingsLoader() {
   return (
@@ -51,6 +54,8 @@ export default function SettingsHubPage() {
   const aiSub = searchParams.get("sub") === "rag" ? "rag" : "agents";
   const { data: providers } = useAdminProviders();
   const { data: liveServices } = useSystemServices();
+  const { data: currentUser } = useCurrentUser();
+  const isSuperuser = Boolean(currentUser?.is_superuser);
 
   const { configuredCount, totalSchemas } = useMemo(() => {
     const rows = providers ?? [];
@@ -85,6 +90,7 @@ export default function SettingsHubPage() {
         totalSchemas={totalSchemas}
         healthyServices={healthyServices}
         totalServices={totalServices}
+        isSuperuser={isSuperuser}
       />
 
       <WorkbenchEmbedProvider>
@@ -124,6 +130,7 @@ export default function SettingsHubPage() {
           )}
           {tab === "workstation" && <SystemSettingsPage />}
           {tab === "services" && <ServiceManagementPage />}
+          {tab === "observatory" && isSuperuser && <PlatformObservatoryPage />}
         </Suspense>
       </WorkbenchEmbedProvider>
     </div>

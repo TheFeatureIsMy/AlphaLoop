@@ -1,8 +1,8 @@
-import { Activity, Bot, Menu, Plug, SlidersHorizontal } from "lucide-react";
+import { Activity, Bot, Menu, Plug, Radar, SlidersHorizontal } from "lucide-react";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
 import { cn } from "@/lib/utils";
 
-export type SettingsTabId = "connections" | "ai-engine" | "workstation" | "services";
+export type SettingsTabId = "connections" | "ai-engine" | "workstation" | "services" | "observatory";
 
 export interface SettingsTopBarProps {
   activeTab: SettingsTabId;
@@ -11,9 +11,10 @@ export interface SettingsTopBarProps {
   totalSchemas: number;
   healthyServices: number;
   totalServices: number;
+  isSuperuser?: boolean;
 }
 
-const NAV_ITEMS = [
+const BASE_NAV_ITEMS = [
   { id: "connections" as const, label: "交易所 / 券商 / 模型与情报源", icon: Plug },
   { id: "ai-engine" as const, label: "AI 引擎与知识库", icon: Bot },
   { id: "workstation" as const, label: "工作站偏好 & 告警", icon: SlidersHorizontal },
@@ -27,8 +28,12 @@ export function SettingsTopBar({
   totalSchemas,
   healthyServices,
   totalServices,
+  isSuperuser = false,
 }: SettingsTopBarProps) {
   const allHealthy = totalServices > 0 && healthyServices === totalServices;
+  const navItems = isSuperuser
+    ? [...BASE_NAV_ITEMS, { id: "observatory" as const, label: "平台用户与异常观测", icon: Radar }]
+    : BASE_NAV_ITEMS;
 
   return (
     <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:px-6">
@@ -54,7 +59,7 @@ export function SettingsTopBar({
           size="sm"
           value={activeTab}
           onChange={(next) => onChangeTab(next as SettingsTabId)}
-          items={NAV_ITEMS}
+          items={navItems}
         />
       </nav>
 

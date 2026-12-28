@@ -144,12 +144,15 @@ export async function fetchWsTicket(): Promise<string> {
 async function doFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getAuthToken();
   const hasBody = init?.body !== undefined && init?.body !== null;
+  const clientRoute =
+    typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}`.slice(0, 200) : "";
   try {
     const res = await fetch(apiUrl(path), {
       ...init,
       headers: {
         ...(hasBody ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(clientRoute ? { "X-Client-Route": clientRoute } : {}),
         ...init?.headers,
       },
     });

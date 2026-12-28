@@ -2,7 +2,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/theme/ThemeProvider";
+import { installClientErrorTelemetry } from "@/lib/telemetry";
 import App from "./App";
+
+installClientErrorTelemetry();
 
 // VOLT & Cyber Terminal fonts (local bundle — zero external network dependency)
 import "@fontsource-variable/archivo";

@@ -83,6 +83,8 @@ class AuthMiddleware:
             ):
                 state = scope.setdefault("state", {})
                 state["user_id"] = payload["sub"]
+                if payload.get("sid"):
+                    state["sid"] = payload["sid"]
                 tenant_id = None
                 if payload.get("tid"):
                     state["tenant_id"] = payload["tid"]
@@ -119,6 +121,8 @@ class AuthMiddleware:
 
         state = scope.setdefault("state", {})
         state["user_id"] = payload["sub"]
+        if payload.get("sid"):
+            state["sid"] = payload["sid"]
         tenant_id = None
         if payload.get("tid"):
             state["tenant_id"] = payload["tid"]

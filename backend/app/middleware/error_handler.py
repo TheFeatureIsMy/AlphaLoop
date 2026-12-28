@@ -31,6 +31,7 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
                 safe_msg,
                 exc_info=settings.app_env != "production",
             )
+            request.state.error_summary = f"[{error_id}] {type(exc).__name__}: {safe_msg[:300]}"
 
             body: dict[str, str] = {
                 "detail": "Internal server error",
