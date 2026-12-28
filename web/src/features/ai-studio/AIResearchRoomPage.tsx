@@ -21,6 +21,7 @@ import {
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import {
+  prefetchResearchRunBundle,
   useAdminProviders,
   useAIResearchRuns,
   useCancelResearchRun,
@@ -28,6 +29,7 @@ import {
   useDeleteResearchRun,
   useExecuteResearchRunV2,
   useResearchModels,
+  useResearchRunBundle,
   useResolveResearchTarget,
   useSetResearchDefaultModel,
   type ResearchTargetCandidate,
@@ -134,10 +136,11 @@ export default function AIResearchRoomPage() {
   const { market, meta, sectors } = useMarketScope();
   const [searchParams] = useSearchParams();
   const urlSymbol = searchParams.get("symbol");
+  const urlRunIdRaw = searchParams.get("runId");
+  const urlRunId = urlRunIdRaw && Number.isFinite(Number(urlRunIdRaw)) ? Number(urlRunIdRaw) : null;
 
   const { data: runs } = useAIResearchRuns();
   const { data: providers } = useAdminProviders();
-  const { data: researchModelsData } = useResearchModels();
   const setDefaultModel = useSetResearchDefaultModel();
   const resolveTarget = useResolveResearchTarget();
   const createV2 = useCreateResearchRunV2();
@@ -146,8 +149,9 @@ export default function AIResearchRoomPage() {
   const deleteRun = useDeleteResearchRun();
 
   const [workspaceTab, setWorkspaceTab] = useState<"debate" | "factors" | "rag">("debate");
-  const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
-  const [composingNew, setComposingNew] = useState(false);
+  const [selectedRunId, setSelectedRunId] = useState<number | null>(urlRunId);
+  // Default directly to the New Deep Research screen unless explicitly opened via ?runId=
+  const [composingNew, setComposingNew] = useState<boolean>(urlRunId == null);
   const [railFilter, setRailFilter] = useState("");
   const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<number | null>(null);
 
@@ -155,6 +159,7 @@ export default function AIResearchRoomPage() {
   const [followUpPrompt, setFollowUpPrompt] = useState("");
   const [paramsOpen, setParamsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const { data: researchModelsData } = useResearchModels(modelPickerOpen);
   const [selectedModelOverride, setSelectedModelOverride] = useState<string | null>(null);
   const [disambigState, setDisambigState] = useState<{
     prompt: string;
@@ -217,15 +222,25 @@ export default function AIResearchRoomPage() {
     for (const r of runs ?? []) {
       const prev = prevMap[r.id];
       if ((prev === "running" || prev === "pending") && r.status === "completed") {
+        queryClient.invalidateQueries({ queryKey: ["ai-research", "bundle", r.id] });
         queryClient.invalidateQueries({ queryKey: ["ai", "report", r.id] });
         queryClient.invalidateQueries({ queryKey: ["ai", "candidates", r.id] });
         notify("研报已就绪", `#${r.id} ${r.symbol} 已生成完整投研报告`, "bull");
       } else if ((prev === "running" || prev === "pending") && r.status === "failed") {
+        queryClient.invalidateQueries({ queryKey: ["ai-research", "bundle", r.id] });
         notify("研究执行受阻", r.error_message || `#${r.id} 推演失败，请检查模型配置`, "bear");
       }
       prevMap[r.id] = r.status;
     }
   }, [runs, queryClient, notify]);
+
+  useEffect(() => {
+    if (urlRunId != null) {
+      setSelectedRunId(urlRunId);
+      setComposingNew(false);
+      setWorkspaceTab("debate");
+    }
+  }, [urlRunId]);
 
   useEffect(() => {
     if (urlSymbol) {
@@ -248,15 +263,25 @@ export default function AIResearchRoomPage() {
     });
   }, [runs, railFilter]);
 
-  const focusedRun = useMemo(() => {
-    if (composingNew) return null;
-    const all = runs ?? [];
-    if (selectedRunId != null) {
-      const match = all.find((r) => r.id === selectedRunId);
-      if (match) return match;
-    }
-    return [...all].sort((a, b) => b.id - a.id)[0] ?? null;
+  const selectedSummaryRun = useMemo(() => {
+    if (composingNew || selectedRunId == null) return null;
+    return (runs ?? []).find((r) => r.id === selectedRunId) ?? null;
   }, [runs, selectedRunId, composingNew]);
+
+  const selectedIsRunning =
+    selectedSummaryRun?.status === "running" || selectedSummaryRun?.status === "pending";
+  const { data: runBundle, isLoading: bundleLoading } = useResearchRunBundle(
+    composingNew ? null : selectedRunId,
+    selectedIsRunning
+  );
+
+  const focusedRun = useMemo(() => {
+    if (composingNew || selectedRunId == null) return null;
+    if (runBundle?.run && runBundle.run.id === selectedRunId) {
+      return runBundle.run;
+    }
+    return selectedSummaryRun;
+  }, [composingNew, selectedRunId, runBundle, selectedSummaryRun]);
 
   const executeConfirmedResearch = (params: {
     prompt: string;
@@ -524,6 +549,11 @@ export default function AIResearchRoomPage() {
                   return (
                     <div
                       key={r.id}
+                      onMouseEnter={() => {
+                        if (r.status === "completed") {
+                          prefetchResearchRunBundle(queryClient, r.id);
+                        }
+                      }}
                       onClick={() => {
                         setWorkspaceTab("debate");
                         setComposingNew(false);
@@ -956,6 +986,9 @@ export default function AIResearchRoomPage() {
                 <ResearchReportShowcase
                   runs={runs ?? []}
                   focusedRun={focusedRun}
+                  preloadedReport={runBundle && runBundle.run?.id === focusedRun.id ? runBundle.report : undefined}
+                  preloadedCandidates={runBundle && runBundle.run?.id === focusedRun.id ? runBundle.candidates : undefined}
+                  bundleLoading={bundleLoading}
                   busy={busy}
                   effort={thinkingEffort}
                   debateRounds={debateRounds}

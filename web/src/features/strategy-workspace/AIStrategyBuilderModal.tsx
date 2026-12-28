@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
+  Bot,
   CheckCircle2,
   ChevronDown,
   Code2,
@@ -16,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
-import { useAdminProviders } from "@/lib/hooks";
+import { type CanvasAIOrchestration, useAdminProviders } from "@/lib/hooks";
 import { getSectorMeta, useMarketScope } from "@/lib/market";
 import { resolvePromptTarget } from "@/lib/symbolResolver";
 import { useToast } from "@/lib/toast";
@@ -39,6 +40,7 @@ interface CanvasGenerateResult {
   errors: Array<{ code: string; path: string; message: string }>;
   warnings: Array<{ code: string; path: string; message: string }>;
   llm_error: string | null;
+  orchestration?: CanvasAIOrchestration;
 }
 
 interface ChatTurn {
@@ -47,6 +49,7 @@ interface ChatTurn {
   tone?: "normal" | "clarify" | "error";
   meta?: string;
   showConfigLink?: boolean;
+  orchestration?: CanvasAIOrchestration;
 }
 
 const STARTER_CARDS = [
@@ -163,6 +166,8 @@ export function AIStrategyBuilderModal({
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
+  const [useAgentOrchestration, setUseAgentOrchestration] = useState(true);
+  const [expandedTraceIdx, setExpandedTraceIdx] = useState<number | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const lastInitialPromptRef = useRef<string | undefined>(initialPrompt);
 
@@ -172,6 +177,7 @@ export function AIStrategyBuilderModal({
     setTurns([]);
     setResult(null);
     setShowRawJson(false);
+    setExpandedTraceIdx(null);
   };
 
   useEffect(() => {
@@ -213,6 +219,11 @@ export function AIStrategyBuilderModal({
           ? resolved.symbol
           : existingSymbol || meta.defaultSymbol;
 
+    const conversationHistory = turns
+      .filter((t) => t.tone !== "error" && t.content.trim().length > 0)
+      .slice(-12)
+      .map((t) => ({ role: t.role, content: t.content }));
+
     setGenerating(true);
     setTurns((prev) => [...prev, { role: "user", content: promptText }]);
     if (!promptOverride) setInput("");
@@ -221,7 +232,10 @@ export function AIStrategyBuilderModal({
       const res = await api.post<CanvasGenerateResult>("/api/canvas/ai-generate", {
         prompt: promptText,
         symbol: reqSymbol,
+        market: market === "all" ? undefined : market,
         previous_dsl: result?.dsl ?? undefined,
+        history: conversationHistory,
+        use_agent_orchestration: useAgentOrchestration,
       });
 
       const modelBadge = [res.provider, res.model].filter(Boolean).join(" · ");
@@ -235,6 +249,7 @@ export function AIStrategyBuilderModal({
             role: "assistant",
             tone: "clarify",
             meta: metaLine,
+            orchestration: res.orchestration,
             content:
               res.question ||
               "你的描述缺少明确的交易信号或市场条件，请补充标的、入场/出场逻辑与止损偏好。",
@@ -244,7 +259,7 @@ export function AIStrategyBuilderModal({
       }
 
       if (isBasketIntent && res.dsl) {
-        const targetMkt = resolvedSectorMeta?.marketId ?? (market === "all" ? "crypto" : market);
+        const targetMkt = resolvedSectorMeta?.marketId ?? (res.orchestration?.market || (market === "all" ? "crypto" : market));
         const existingUniv =
           res.dsl.universe && typeof res.dsl.universe === "object"
             ? (res.dsl.universe as Record<string, unknown>)
@@ -278,6 +293,7 @@ export function AIStrategyBuilderModal({
           role: "assistant",
           tone: "normal",
           meta: metaLine,
+          orchestration: res.orchestration,
           content: `${rationaleBlock}策略蓝图：${summary}。右侧已实时同步结构化预览，可继续追问微调。`,
         },
       ]);
@@ -392,6 +408,21 @@ export function AIStrategyBuilderModal({
                   <span>{activeLlm ? `${activeLlm.provider} · ${activeLlm.model}` : "未配置大模型 · 去绑定"}</span>
                   <Settings2 className="size-3 opacity-75" />
                 </Link>
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => setUseAgentOrchestration((v) => !v)}
+                  title="开启后将自动挂载 Agent 编排台的量化/风控角色、市场纪律 Skill 与实时选股/反操纵取证工具"
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition disabled:opacity-50",
+                    useAgentOrchestration
+                      ? "border-accent/45 bg-accent-soft text-accent-text"
+                      : "border-border bg-surface text-text-3 hover:text-text-2"
+                  )}
+                >
+                  <Bot className="size-3" />
+                  <span>{useAgentOrchestration ? "Agent 协同 · 开" : "极速直出"}</span>
+                </button>
               </div>
               <div className="flex items-center gap-2">
                 {(turns.length > 0 || result) && (
@@ -454,13 +485,20 @@ export function AIStrategyBuilderModal({
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {turns.map((t, i) => (
+                      {turns.map((t, i) => {
+                        const orch = t.orchestration;
+                        const traceCount =
+                          (orch?.agents_used?.length ?? 0) +
+                          (orch?.skills_mounted?.length ?? 0) +
+                          (orch?.evidence?.length ?? 0);
+                        const isTraceOpen = expandedTraceIdx === i;
+                        return (
                         <div
                           key={i}
                           className={cn(
                             "max-w-[92%] whitespace-pre-line rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed",
                             t.role === "user"
-                              ? "ml-auto bg-ink-cta text-on-ink-cta"
+                              ? "ml-auto border border-accent/35 bg-accent-soft text-text"
                               : t.tone === "error"
                               ? "border border-danger/35 bg-danger-soft text-danger"
                               : t.tone === "clarify"
@@ -469,8 +507,66 @@ export function AIStrategyBuilderModal({
                           )}
                         >
                           {t.meta && (
-                            <div className="mb-1.5 font-mono text-[10.5px] font-semibold text-ok">
-                              ● {t.meta}
+                            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] font-semibold text-ok">
+                              <span>● {t.meta}</span>
+                              {orch && traceCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedTraceIdx(isTraceOpen ? null : i)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-border bg-card/80 px-2 py-0.5 font-sans text-[10px] font-medium text-text-2 transition hover:border-accent/40 hover:text-accent-text"
+                                >
+                                  <Bot className="size-2.5" />
+                                  <span>
+                                    {orch.agents_used.length} 角色 · {orch.skills_mounted.length} Skill
+                                    {orch.evidence.length > 0 ? ` · ${orch.evidence.length} 取证` : ""}
+                                  </span>
+                                  <ChevronDown className={cn("size-2.5 transition-transform", isTraceOpen && "rotate-180")} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {orch && isTraceOpen && (
+                            <div className="mb-2 space-y-1.5 rounded-xl border border-border/80 bg-card/80 p-2.5 text-[11px] text-text-2">
+                              <div className="flex flex-wrap items-center justify-between gap-1">
+                                <span className="font-semibold text-text">
+                                  Agent 编排上下文（{orch.mode === "agent_copilot" ? "多 Agent 协同" : "极速模式"} · {orch.market}）
+                                </span>
+                                <Link
+                                  to="/settings?tab=ai-engine&sub=agents"
+                                  onClick={onClose}
+                                  className="text-[10.5px] text-accent-text hover:underline"
+                                >
+                                  配置编排台 →
+                                </Link>
+                              </div>
+                              {orch.agents_used.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {orch.agents_used.map((ag) => (
+                                    <span key={ag.name} className="rounded bg-surface px-1.5 py-0.5 text-[10.5px] text-text-2">
+                                      角色：{ag.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {orch.skills_mounted.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {orch.skills_mounted.map((sk) => (
+                                    <span key={sk} className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] text-accent-text">
+                                      Skill:{sk}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {orch.evidence.length > 0 && (
+                                <div className="space-y-1 border-t border-border/60 pt-1.5">
+                                  {orch.evidence.map((ev) => (
+                                    <div key={ev.evidence_id} className="leading-snug text-text-3">
+                                      <span className="font-mono font-semibold text-accent-text">[{ev.evidence_id}]</span>{" "}
+                                      {ev.summary}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           )}
                           <div>{t.content}</div>
@@ -484,11 +580,14 @@ export function AIStrategyBuilderModal({
                             </Link>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
                       {generating && (
                         <div className="inline-flex items-center gap-2 rounded-2xl border border-border bg-surface/70 px-3.5 py-2.5 text-[12.5px] text-accent-text">
                           <span className="size-2 animate-pulse rounded-full bg-accent" />
-                          正在合成规则树并校验风控参数…
+                          {useAgentOrchestration
+                            ? "Agent 协同取证（挂载市场 Skill & 量化/风控角色）并合成规则树…"
+                            : "正在合成规则树并校验风控参数…"}
                         </div>
                       )}
                       {result && !generating && (
@@ -527,6 +626,8 @@ export function AIStrategyBuilderModal({
                       placeholder={
                         result
                           ? "继续追问修改，例如：止损改成 -5%，换仓周期改为周线…"
+                          : turns[turns.length - 1]?.tone === "clarify"
+                          ? "直接回复上方问题即可继续（系统会记住前文），例如：生成交易策略 / 按日线默认来…"
                           : "描述你的策略想法，如：沪深300低波高动量月度轮动，跌破60日线离场…"
                       }
                       className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-text placeholder:text-text-3 focus:outline-none"
@@ -706,6 +807,29 @@ export function AIStrategyBuilderModal({
                           )}
                         </div>
                       </div>
+
+                      {((result.orchestration?.risk_review?.length ?? 0) > 0 ||
+                        (result.orchestration?.capability_notes?.length ?? 0) > 0) && (
+                        <div className="space-y-1.5 rounded-2xl border border-accent/25 bg-accent-soft/45 p-3.5 text-[12px] leading-relaxed text-text-2">
+                          <div className="flex items-center justify-between gap-2 text-[11.5px] font-semibold text-accent-text">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Shield className="size-3.5" />
+                              Agent 风控审校与规则边界提示
+                            </span>
+                            {result.orchestration?.self_repaired && (
+                              <span className="rounded-full bg-ok-soft px-2 py-0.5 text-[10px] text-ok">
+                                已自动修复校验项
+                              </span>
+                            )}
+                          </div>
+                          {(result.orchestration?.capability_notes ?? []).map((note, idx) => (
+                            <div key={`cap-${idx}`}>• {note}</div>
+                          ))}
+                          {(result.orchestration?.risk_review ?? []).map((note, idx) => (
+                            <div key={`risk-${idx}`}>• {note}</div>
+                          ))}
+                        </div>
+                      )}
 
                       {result.errors.length > 0 && (
                         <div

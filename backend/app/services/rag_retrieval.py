@@ -46,6 +46,17 @@ def extract_document_text(content: bytes, filename: str) -> tuple[str, str]:
             pass
 
     text = content.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
+    if lower_name.endswith((".html", ".htm")):
+        import html as _html
+
+        cleaned = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", text)
+        cleaned = re.sub(r"(?is)</(p|div|h[1-6]|li|tr|section|article|blockquote)>", "\n", cleaned)
+        cleaned = re.sub(r"(?is)<br\s*/?>", "\n", cleaned)
+        cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
+        cleaned = _html.unescape(cleaned)
+        cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        return cleaned.strip(), "html_text"
     engine = "markdown" if lower_name.endswith(".md") else "utf8_text"
     return text.strip(), engine
 

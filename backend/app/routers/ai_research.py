@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import time
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -40,6 +42,56 @@ from app.services.research.research_service import ResearchService
 router = APIRouter(prefix="/api/ai-research", tags=["ai-research"])
 
 _llm_services: dict[int | None, LLMService] = {}
+_models_cache: dict[int | None, tuple[float, dict]] = {}
+_MODELS_CACHE_TTL_SEC = 300.0
+
+_SUMMARY_CONFIG_KEYS = (
+    "user_prompt",
+    "research_mode",
+    "research_horizon",
+    "investment_philosophy",
+    "llm_provider",
+    "llm_model",
+    "timeframe",
+    "selected_analysts",
+    "max_debate_rounds",
+    "max_risk_rounds",
+    "asset_subtype",
+)
+
+
+def _slim_run_for_list(run: AIResearchRun) -> dict:
+    """Project an AIResearchRun into a lightweight sidebar item (10-30x smaller than full trace)."""
+    raw_cfg = run.runtime_config if isinstance(run.runtime_config, dict) else {}
+    slim_cfg = {k: raw_cfg[k] for k in _SUMMARY_CONFIG_KEYS if k in raw_cfg}
+    if run.status in ("running", "pending") and isinstance(raw_cfg.get("live_stage"), dict):
+        ls = raw_cfg["live_stage"]
+        slim_cfg["live_stage"] = {
+            "stage": ls.get("stage"),
+            "detail": ls.get("detail"),
+        }
+    return {
+        "id": run.id,
+        "symbol": run.symbol,
+        "asset_type": run.asset_type,
+        "analysis_date": run.analysis_date,
+        "provider": run.provider,
+        "runtime_config": slim_cfg,
+        "status": run.status,
+        "rating": run.rating,
+        "confidence": run.confidence,
+        "final_decision": (run.final_decision or "")[:240] if run.final_decision else None,
+        "market_report": None,
+        "sentiment_report": None,
+        "news_report": None,
+        "fundamentals_report": None,
+        "investment_debate": {},
+        "risk_debate": {},
+        "error_message": run.error_message,
+        "started_at": run.started_at,
+        "completed_at": run.completed_at,
+        "created_at": run.created_at,
+    }
 
 
 def _tenant_int(raw: str | None) -> int | None:
@@ -156,8 +208,18 @@ def execute_research_run(run_id: int, request: AIResearchRunCreate, db: Session 
 
 
 @router.get("/runs", response_model=list[AIResearchRunResponse])
-def list_research_runs(db: Session = Depends(get_db)):
-    return db.query(AIResearchRun).order_by(AIResearchRun.created_at.desc()).limit(100).all()
+def list_research_runs(
+    summary: bool = Query(
+        default=False,
+        description="Strip heavy orchestration_trace / legacy report blobs for fast sidebar loading",
+    ),
+    limit: int = Query(default=100, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(AIResearchRun).order_by(AIResearchRun.created_at.desc()).limit(limit).all()
+    if summary:
+        return [_slim_run_for_list(r) for r in rows]
+    return rows
 
 
 @router.get("/runs/{run_id}", response_model=AIResearchRunResponse)
@@ -224,6 +286,7 @@ def save_research_run_to_rag(
     """Persist a completed research report into the tenant's RAG knowledge base."""
     from app.models.ai import KnowledgeChunk, KnowledgeDocument
     from app.routers.rag import _persist_document_chunks
+    from app.services.research.report_exporter import build_research_markdown
 
     run = db.query(AIResearchRun).filter(AIResearchRun.id == run_id).first()
     if run is None:
@@ -244,63 +307,10 @@ def save_research_run_to_rag(
         raise HTTPException(status_code=409, detail="该报告暂无可入库的有效内容")
 
     tenant_id = _tenant_int(tenant_raw)
-    cfg = run.runtime_config or {}
-    user_prompt = str(cfg.get("user_prompt") or "").strip()
     date_str = str(run.analysis_date or _utcnow().date())
     safe_sym = run.symbol.replace("/", "-").replace(" ", "_")
     filename = f"[research] #{run.id}_{safe_sym}_{date_str}.md"
-
-    rating = report.rating if report else (run.rating or "Hold")
-    direction = report.direction if report else "hold"
-    conf_raw = float(report.confidence if report else (run.confidence or 0.0))
-    conf_pct = round(conf_raw * 100) if conf_raw <= 1.0 else round(conf_raw)
-    risk_level = report.risk_level if report else "medium"
-
-    lines = [
-        f"# {run.symbol} 投研报告归档 (#{run.id} · {date_str})",
-        f"- 市场：{run.asset_type} | 评级：{rating} ({direction}) | 置信度：{conf_pct}% | 风险等级：{risk_level}",
-    ]
-    if user_prompt:
-        lines.append(f"- 研究问题：{user_prompt}")
-    lines.append("")
-    lines.append("## 核心结论")
-    lines.append((report.summary if report else run.final_decision) or "无")
-
-    if report and report.facts:
-        lines.append("\n## 关键事实锚点")
-        for f in report.facts[:12]:
-            lines.append(f"- {f}")
-
-    if report and report.agent_opinions:
-        lines.append("\n## 多智体分席观点")
-        for role, op in report.agent_opinions.items():
-            if isinstance(op, dict):
-                stance = op.get("stance", "neutral")
-                reasoning = str(op.get("reasoning") or "").strip()
-                if reasoning:
-                    lines.append(f"### {role} ({stance})\n{reasoning}")
-
-    if report and report.trading_implication:
-        lines.append(f"\n## 交易与操作含义\n{report.trading_implication}")
-    if report and report.risk_warning:
-        lines.append(f"\n## 风控警示\n{report.risk_warning}")
-
-    trace = cfg.get("orchestration_trace")
-    if isinstance(trace, dict) and isinstance(trace.get("debate_transcript"), list) and trace["debate_transcript"]:
-        lines.append("\n## 多空对抗实录")
-        for entry in trace["debate_transcript"][:6]:
-            if isinstance(entry, dict) and entry.get("content"):
-                lines.append(
-                    f"### 第 {entry.get('round', 1)} 轮 · {entry.get('label') or entry.get('speaker')}\n"
-                    f"{str(entry['content']).strip()}"
-                )
-
-    if report and report.evidence:
-        lines.append("\n## 证据溯源")
-        for ev in report.evidence[:12]:
-            lines.append(f"- {ev}")
-
-    full_text = "\n".join(lines).strip()
+    full_text = build_research_markdown(run, report)
 
     old_q = db.query(KnowledgeDocument).filter(KnowledgeDocument.filename == filename)
     old_q = (
@@ -326,7 +336,43 @@ def save_research_run_to_rag(
         "doc_id": document.id,
         "filename": document.filename,
         "chunks_created": document.chunk_count if duplicate else len(chunks),
+        "formats": ["html", "markdown"],
     }
+
+
+@router.get("/v2/runs/{run_id}/export")
+def export_research_run(
+    run_id: int,
+    format: str = Query(default="html", pattern="^(html|md|markdown)$"),
+    theme: str = Query(default="dark", pattern="^(dark|light)$"),
+    download: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    """Export a research report as styled HTML (matching page UI) or canonical Markdown."""
+    from app.services.research.report_exporter import build_research_html, build_research_markdown
+
+    run = db.query(AIResearchRun).filter(AIResearchRun.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+    report = (
+        db.query(ResearchReportModel)
+        .filter(ResearchReportModel.run_id == run_id)
+        .order_by(ResearchReportModel.created_at.desc())
+        .first()
+    )
+    date_str = str(run.analysis_date or _utcnow().date())
+    safe_sym = run.symbol.replace("/", "-").replace(" ", "_")
+    is_html = format == "html"
+    ext = "html" if is_html else "md"
+    filename = f"research_{run.id}_{safe_sym}_{date_str}.{ext}"
+    body = build_research_html(run, report, theme=theme) if is_html else build_research_markdown(run, report)
+    media_type = "text/html; charset=utf-8" if is_html else "text/markdown; charset=utf-8"
+    headers = (
+        {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
+        if download
+        else {}
+    )
+    return Response(content=body, media_type=media_type, headers=headers)
 
 
 @router.post("/v2/runs/{run_id}/publish-signal", status_code=status.HTTP_201_CREATED)
@@ -449,33 +495,43 @@ async def resolve_research_target(request: ResolveTargetRequest):
 
 @router.get("/v2/models")
 async def list_research_models(
+    refresh: bool = Query(default=False),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
-    """Return configured LLM providers & discoverable models for the inline Research model switcher."""
+    """Return configured LLM providers & discoverable models (parallel + 5m TTL cache)."""
     from app.services.providers.base import ProviderCategory
     from app.services.providers.config_service import ProviderConfigService
     from app.services.providers.llm_discovery import fetch_llm_models
 
     tid = _tenant_int(tenant_raw)
+    now = time.monotonic()
+    if not refresh and tid in _models_cache:
+        cached_at, cached_payload = _models_cache[tid]
+        if now - cached_at < _MODELS_CACHE_TTL_SEC:
+            return cached_payload
+
     cfg_svc = ProviderConfigService()
     rows = cfg_svc.list(db, category=ProviderCategory.LLM.value, tenant_id=tid)
-    providers_out: list[dict] = []
-    for row in rows:
+
+    async def _discover_one(row) -> dict:
         cfg = dict(row.config or {})
         creds = cfg_svc.decrypt_credentials(row) or {}
         discovered: list[dict] = []
         if row.enabled and (creds.get("api_key") or row.provider_name in ("ollama", "local_bridge")):
             try:
-                disc = await fetch_llm_models(
-                    provider_name=row.provider_name,
-                    base_url=str(cfg.get("base_url") or ""),
-                    api_key=str(creds.get("api_key") or ""),
+                disc = await asyncio.wait_for(
+                    fetch_llm_models(
+                        provider_name=row.provider_name,
+                        base_url=str(cfg.get("base_url") or ""),
+                        api_key=str(creds.get("api_key") or ""),
+                    ),
+                    timeout=3.5,
                 )
                 discovered = list(disc.get("models") or [])[:40]
             except Exception:
                 discovered = []
-        providers_out.append({
+        return {
             "id": row.id,
             "provider_name": row.provider_name,
             "instance_name": row.instance_name,
@@ -485,8 +541,12 @@ async def list_research_models(
             "current_model": str(cfg.get("model") or ""),
             "base_url": str(cfg.get("base_url") or ""),
             "models": discovered,
-        })
-    return {"providers": providers_out}
+        }
+
+    providers_out = list(await asyncio.gather(*(_discover_one(r) for r in rows)))
+    payload = {"providers": providers_out}
+    _models_cache[tid] = (now, payload)
+    return payload
 
 
 @router.post("/v2/default-model")
@@ -515,6 +575,7 @@ def set_research_default_model(
     new_cfg["model"] = request.model.strip()
     target.config = new_cfg
     db.commit()
+    _models_cache.pop(tid, None)
     return {"updated": True, "provider_id": target.id, "provider_name": target.provider_name, "model": new_cfg["model"]}
 
 
@@ -699,6 +760,35 @@ async def execute_research_run_v2(
     if not report.facts:
         raise HTTPException(status_code=503, detail="research report has no facts")
     return report
+
+
+@router.get("/v2/runs/{run_id}/bundle")
+def get_research_run_bundle(run_id: int, db: Session = Depends(get_db)):
+    """Single-roundtrip bundle returning full run + report + signal candidates for instant report opens."""
+    run = db.query(AIResearchRun).filter(AIResearchRun.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Research run not found")
+
+    report = (
+        db.query(ResearchReportModel)
+        .filter(ResearchReportModel.run_id == run_id)
+        .order_by(ResearchReportModel.created_at.desc())
+        .first()
+    )
+    candidates: list[SignalCandidateModel] = []
+    if report is not None:
+        candidates = (
+            db.query(SignalCandidateModel)
+            .filter(SignalCandidateModel.report_id == report.id)
+            .order_by(SignalCandidateModel.created_at.desc())
+            .all()
+        )
+
+    return {
+        "run": AIResearchRunResponse.model_validate(run).model_dump(mode="json"),
+        "report": ResearchReportResponse.model_validate(report).model_dump(mode="json") if report is not None else None,
+        "candidates": [SignalCandidateResponse.model_validate(c).model_dump(mode="json") for c in candidates],
+    }
 
 
 @router.get("/v2/runs/{run_id}/report", response_model=ResearchReportResponse)

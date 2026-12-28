@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Code2,
   Database,
+  Download,
   Loader2,
   Network,
   Radio,
@@ -22,6 +23,7 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
+import { api } from "@/lib/api";
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
@@ -34,8 +36,15 @@ import {
   useSaveResearchToRag,
 } from "@/lib/hooks";
 import { inferMarketFromSymbol, MARKET_METAS, type MarketScopeId } from "@/lib/market";
+import { useTheme } from "@/theme/ThemeProvider";
 import { useToast } from "@/lib/toast";
-import type { AIResearchRun, AgentOpinion, StrategyDraftResponse } from "@/lib/types";
+import type {
+  AIResearchRun,
+  AgentOpinion,
+  ResearchReportResponse,
+  SignalCandidateResponse,
+  StrategyDraftResponse,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { AIReasoningTheater } from "./AIReasoningTheater";
 import {
@@ -50,6 +59,9 @@ import {
 export interface ResearchReportShowcaseProps {
   runs: AIResearchRun[];
   focusedRun: AIResearchRun | null;
+  preloadedReport?: ResearchReportResponse | null;
+  preloadedCandidates?: SignalCandidateResponse[];
+  bundleLoading?: boolean;
   busy: boolean;
   effort: string;
   debateRounds: number;
@@ -167,6 +179,9 @@ function CitedText({
 export function ResearchReportShowcase({
   runs,
   focusedRun,
+  preloadedReport,
+  preloadedCandidates,
+  bundleLoading = false,
   busy,
   effort,
   debateRounds,
@@ -183,6 +198,7 @@ export function ResearchReportShowcase({
 }: ResearchReportShowcaseProps) {
   const navigate = useNavigate();
   const { notify } = useToast();
+  const { isDark } = useTheme();
   const [viewMode, setViewMode] = useState<"report" | "graph">("report");
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [thinkingTab, setThinkingTab] = useState<"evidence" | "briefs" | "debate">("evidence");
@@ -194,6 +210,7 @@ export function ResearchReportShowcase({
   const [confirmedStrategyId, setConfirmedStrategyId] = useState<string | null>(null);
   const [showDraftJson, setShowDraftJson] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0.1);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
   const isRunWorking =
     focusedRun?.status === "running" ||
@@ -205,8 +222,37 @@ export function ResearchReportShowcase({
       ? focusedRun.id
       : null;
 
-  const { data: report, isLoading: reportLoading } = useResearchReport(reportRunId);
-  const { data: candidates } = useResearchCandidates(reportRunId);
+  const hasBundle = preloadedReport !== undefined || bundleLoading;
+  const { data: fetchedReport, isLoading: fetchedReportLoading } = useResearchReport(reportRunId, !hasBundle);
+  const { data: fetchedCandidates } = useResearchCandidates(reportRunId, !hasBundle);
+  const report = preloadedReport !== undefined ? preloadedReport : fetchedReport;
+  const candidates = preloadedCandidates !== undefined ? preloadedCandidates : fetchedCandidates;
+  const reportLoading = bundleLoading || (!hasBundle && fetchedReportLoading);
+
+  const handleExportReport = async (fmt: "html" | "md") => {
+    if (!focusedRun) return;
+    setExportMenuOpen(false);
+    const theme = isDark ? "dark" : "light";
+    try {
+      const content = await api.getText(
+        `/api/ai-research/v2/runs/${focusedRun.id}/export?format=${fmt}&theme=${theme}`
+      );
+      const blob = new Blob([content], {
+        type: fmt === "html" ? "text/html;charset=utf-8" : "text/markdown;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `research_${focusedRun.id}_${focusedRun.symbol.replace(/[\\/\s]+/g, "-")}.${fmt}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify("研报已导出", `已下载 ${fmt.toUpperCase()} 文件`, "bull");
+    } catch (err) {
+      notify("导出失败", err instanceof Error ? err.message : "请重试", "bear");
+    }
+  };
   const generateDraft = useGenerateStrategyDraft();
   const confirmDraft = useConfirmStrategyDraft();
   const publishSignal = usePublishResearchSignal();
@@ -626,7 +672,11 @@ export function ResearchReportShowcase({
                   saveToRag.mutate(focusedRun.id, {
                     onSuccess: (res) => {
                       setSavedRagRunIds((prev) => ({ ...prev, [focusedRun.id]: true }));
-                      notify("已归档到知识库", `${res.filename}（${res.chunks_created} 个片段）`, "bull");
+                      notify(
+                        "已归档到知识库（支持 HTML / Markdown 预览）",
+                        `${res.filename}（${res.chunks_created} 个片段）`,
+                        "bull"
+                      );
                     },
                     onError: (e) => notify("入库失败", e instanceof Error ? e.message : "请重试", "bear"),
                   });
@@ -637,11 +687,43 @@ export function ResearchReportShowcase({
                     ? "border-bull/40 bg-bull-soft/40 text-bull"
                     : "border-border bg-transparent text-text-2 hover:border-border-hover hover:text-text"
                 )}
-                title="将研报存入私有 RAG 知识库"
+                title="将研报存入私有知识库（支持 HTML 研报样式与 Markdown 预览）"
               >
                 {savedRagRunIds[focusedRun.id] ? <Check className="size-3.5" /> : <BookPlus className="size-3.5" />}
                 <span className="hidden sm:inline">{savedRagRunIds[focusedRun.id] ? "已存库" : "存知识库"}</span>
               </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-[12px] font-medium text-text-2 transition hover:border-border-hover hover:text-text"
+                  title="导出为 HTML（同页样式）或 Markdown"
+                >
+                  <Download className="size-3.5" />
+                  <span className="hidden sm:inline">导出</span>
+                </button>
+                {exportMenuOpen && (
+                  <div className="absolute right-0 top-full z-40 mt-1.5 w-44 rounded-xl border border-border-hover bg-popover p-1.5 shadow-modal">
+                    <button
+                      type="button"
+                      onClick={() => void handleExportReport("html")}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12px] text-text transition hover:bg-surface"
+                    >
+                      <span>导出 HTML 研报</span>
+                      <span className="font-mono text-[10px] text-accent-text">.html</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportReport("md")}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12px] text-text transition hover:bg-surface"
+                    >
+                      <span>导出 Markdown</span>
+                      <span className="font-mono text-[10px] text-text-3">.md</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"

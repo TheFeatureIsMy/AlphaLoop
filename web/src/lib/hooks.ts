@@ -550,13 +550,42 @@ export function useAIResearchRuns() {
   return useQuery({
     placeholderData: keepPreviousData,
     queryKey: ["ai-research", "runs"],
-    queryFn: () => api.get<AIResearchRun[]>("/api/ai-research/runs"),
+    queryFn: () => api.get<AIResearchRun[]>("/api/ai-research/runs?summary=true&limit=60"),
     select: (d) => unwrapList<AIResearchRun>(d),
+    staleTime: 15_000,
     refetchInterval: (query) => {
       const rows = unwrapList<AIResearchRun>(query.state.data);
       const hasActive = rows.some((r) => r.status === "running" || r.status === "pending");
       return hasActive ? 1500 : false;
     },
+  });
+}
+
+export interface ResearchRunBundle {
+  run: AIResearchRun;
+  report: ResearchReportResponse | null;
+  candidates: SignalCandidateResponse[];
+}
+
+export function prefetchResearchRunBundle(
+  qc: ReturnType<typeof useQueryClient>,
+  runId: number
+) {
+  void qc.prefetchQuery({
+    queryKey: ["ai-research", "bundle", runId],
+    queryFn: () => api.get<ResearchRunBundle>(`/api/ai-research/v2/runs/${runId}/bundle`),
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useResearchRunBundle(runId: number | null, isRunning = false) {
+  return useQuery({
+    queryKey: ["ai-research", "bundle", runId],
+    queryFn: () => api.get<ResearchRunBundle>(`/api/ai-research/v2/runs/${runId}/bundle`),
+    enabled: runId != null,
+    staleTime: isRunning ? 0 : 5 * 60_000,
+    refetchInterval: isRunning ? 1500 : false,
+    retry: false,
   });
 }
 
@@ -1284,20 +1313,45 @@ export function useEvaluateAlertRules() {
 
 /* ---------- Canvas AI Generation ---------- */
 
+export interface CanvasAIOrchestration {
+  mode: "agent_copilot" | "fast_direct";
+  market: string;
+  agents_used: { name: string; label: string; stage: string }[];
+  skills_mounted: string[];
+  evidence: { evidence_id: string; tool: string; agent: string; summary: string; latency_ms: number }[];
+  risk_review: string[];
+  capability_notes: string[];
+  self_repaired?: boolean;
+}
+
 export interface CanvasAIResult {
-  dsl: Record<string, unknown>;
+  needs_clarification?: boolean;
+  question?: string | null;
+  suggested_name?: string | null;
+  rationale?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  latency_ms?: number | null;
+  dsl: Record<string, unknown> | null;
   valid: boolean;
   error_count: number;
   warning_count: number;
   errors: { code: string; path: string; message: string; severity: string }[];
   warnings: { code: string; path: string; message: string; severity: string }[];
   llm_error: string | null;
+  orchestration?: CanvasAIOrchestration;
 }
 
 export function useCanvasAIGenerate() {
   return useMutation({
-    mutationFn: (body: { prompt: string; symbol?: string; previous_dsl?: Record<string, unknown> }) =>
-      api.post<CanvasAIResult>("/api/canvas/ai-generate", body),
+    mutationFn: (body: {
+      prompt: string;
+      symbol?: string;
+      market?: string;
+      previous_dsl?: Record<string, unknown>;
+      history?: { role: "user" | "assistant"; content: string }[];
+      use_agent_orchestration?: boolean;
+    }) => api.post<CanvasAIResult>("/api/canvas/ai-generate", body),
   });
 }
 
@@ -1744,11 +1798,12 @@ export function useResolveResearchTarget() {
   });
 }
 
-export function useResearchModels() {
+export function useResearchModels(enabled = true) {
   return useQuery({
     queryKey: ["ai-research", "models"],
     queryFn: () => api.get<{ providers: ResearchModelProviderGroup[] }>("/api/ai-research/v2/models"),
-    staleTime: 60_000,
+    enabled,
+    staleTime: 5 * 60_000,
     retry: 1,
   });
 }
@@ -1900,20 +1955,22 @@ export function useSaveResearchToRag() {
   });
 }
 
-export function useResearchReport(runId: number | null) {
+export function useResearchReport(runId: number | null, enabled = true) {
   return useQuery({
     queryKey: ["ai", "report", runId],
     queryFn: () => api.get<ResearchReportResponse>(`/api/ai-research/v2/runs/${runId}/report`),
-    enabled: runId != null,
+    enabled: enabled && runId != null,
+    staleTime: 5 * 60_000,
     retry: false,
   });
 }
 
-export function useResearchCandidates(runId: number | null) {
+export function useResearchCandidates(runId: number | null, enabled = true) {
   return useQuery({
     queryKey: ["ai", "candidates", runId],
     queryFn: async () => unwrapList<SignalCandidateResponse>(await api.get(`/api/ai-research/v2/runs/${runId}/candidates`)),
-    enabled: runId != null,
+    enabled: enabled && runId != null,
+    staleTime: 5 * 60_000,
     retry: false,
   });
 }
@@ -2044,6 +2101,11 @@ export interface RagDocumentDetail {
   chunk_count: number;
   created_at?: string | null;
   full_text: string;
+  markdown_content?: string;
+  html_content?: string;
+  is_research_report?: boolean;
+  source_run_id?: number | null;
+  formats?: string[];
   symbols: string[];
   top_keywords: string[];
   related_documents: Array<{
@@ -2087,11 +2149,11 @@ export function useRagKnowledge() {
   });
 }
 
-export function useRagDocumentDetail(docId: number | string | null) {
+export function useRagDocumentDetail(docId: number | string | null, theme: "dark" | "light" = "dark") {
   return useQuery({
-    queryKey: ["rag", "doc", docId],
+    queryKey: ["rag", "doc", docId, theme],
     enabled: docId !== null && docId !== "",
-    queryFn: () => api.get<RagDocumentDetail>(`/api/rag/knowledge/${docId}`),
+    queryFn: () => api.get<RagDocumentDetail>(`/api/rag/knowledge/${docId}?theme=${theme}`),
     staleTime: 60_000,
   });
 }

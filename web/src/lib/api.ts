@@ -257,8 +257,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+async function requestText(path: string, init?: RequestInit): Promise<string> {
+  let res = await doFetch(path, init);
+  if (res.status === 401 && (await refreshAccessToken())) {
+    res = await doFetch(path, init);
+  }
+  if (res.status === 401) {
+    clearAuthToken();
+    window.dispatchEvent(new Event("alphaloop:unauthorized"));
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new ApiError(res.status, formatApiErrorMessage(body, res.status, res.statusText));
+  }
+  return res.text();
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
+  getText: (path: string) => requestText(path),
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
   put: <T>(path: string, body?: unknown) =>

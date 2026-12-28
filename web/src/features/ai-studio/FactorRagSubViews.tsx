@@ -12,11 +12,17 @@ import "@xyflow/react/dist/style.css";
 import {
   ArrowUpRight,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
+  Download,
+  ExternalLink,
   Eye,
+  FileCode2,
   FilePlus2,
+  FileText,
   FlaskConical,
   Network,
   RefreshCw,
@@ -28,6 +34,7 @@ import {
 import { EmptyState } from "@/components/shell/EmptyState";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
+import { api } from "@/lib/api";
 import {
   useCreateRagNote,
   useDeleteRagDocument,
@@ -44,6 +51,7 @@ import {
   useUploadRagDocument,
 } from "@/lib/hooks";
 import { useMarketScope } from "@/lib/market";
+import { useTheme } from "@/theme/ThemeProvider";
 import { useToast } from "@/lib/toast";
 import type { QlibAlpha158RankResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -600,8 +608,11 @@ export function FactorLabPanel({
 }
 
 export function RagWorkspacePanel() {
+  const navigate = useNavigate();
   const { notify } = useToast();
   const { market } = useMarketScope();
+  const { isDark } = useTheme();
+  const ragTheme: "dark" | "light" = isDark ? "dark" : "light";
   const { data: docs, isLoading } = useRagKnowledge();
   const uploadDoc = useUploadRagDocument();
   const createNote = useCreateRagNote();
@@ -617,10 +628,59 @@ export function RagWorkspacePanel() {
   const [generated, setGenerated] = useState<Record<string, unknown> | null>(null);
   const [ragView, setRagView] = useState<"docs" | "graph" | "synth">("docs");
   const [selectedDocId, setSelectedDocId] = useState<number | string | null>(null);
-  const [previewMode, setPreviewMode] = useState<"full" | "chunks">("full");
+  const [previewMode, setPreviewMode] = useState<"html" | "markdown" | "chunks">("html");
+  const [copiedMd, setCopiedMd] = useState(false);
 
-  const { data: docDetail, isLoading: detailLoading } = useRagDocumentDetail(selectedDocId);
+  const { data: docDetail, isLoading: detailLoading } = useRagDocumentDetail(selectedDocId, ragTheme);
   const { data: graphData, isLoading: graphLoading } = useRagGraph();
+
+  const handleDownloadDoc = async (fmt: "html" | "md") => {
+    if (!docDetail) return;
+    try {
+      const content =
+        fmt === "html" && docDetail.html_content
+          ? docDetail.html_content
+          : fmt === "md" && (docDetail.markdown_content || docDetail.full_text)
+          ? docDetail.markdown_content || docDetail.full_text
+          : await api.getText(`/api/rag/knowledge/${docDetail.id}/export?format=${fmt}&theme=${ragTheme}`);
+      const blob = new Blob([content], {
+        type: fmt === "html" ? "text/html;charset=utf-8" : "text/markdown;charset=utf-8",
+      });
+      const base = docDetail.filename.replace(/\.[^.]+$/, "");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${base}.${fmt}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify("文档已下载", `${base}.${fmt}`, "bull");
+    } catch (err) {
+      notify("导出失败", err instanceof Error ? err.message : "请重试", "bear");
+    }
+  };
+
+  const handleOpenHtmlNewTab = () => {
+    if (!docDetail?.html_content) return;
+    const blob = new Blob([docDetail.html_content], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
+  const handleCopyMarkdown = async () => {
+    const md = docDetail?.markdown_content || docDetail?.full_text || "";
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopiedMd(true);
+      window.setTimeout(() => setCopiedMd(false), 1800);
+      notify("已复制 Markdown", "可直接粘贴至 Notion / Obsidian / 文档工具", "bull");
+    } catch {
+      notify("复制失败", "请手动选择复制", "amber");
+    }
+  };
 
   useEffect(() => {
     if (selectedDocId === null && (docs?.length ?? 0) > 0) {
@@ -883,7 +943,7 @@ export function RagWorkspacePanel() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".txt,.md,.pdf,.csv,.json"
+                  accept=".txt,.md,.html,.htm,.pdf,.csv,.json"
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -1100,10 +1160,27 @@ export function RagWorkspacePanel() {
             ) : docDetail ? (
               <>
                 <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
-                  <div className="min-w-0">
-                    <h3 className="truncate font-display text-[16px] font-bold text-text">{docDetail.filename}</h3>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="truncate font-display text-[16px] font-bold text-text">{docDetail.filename}</h3>
+                      {docDetail.is_research_report && (
+                        <span className="shrink-0 rounded-full border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
+                          研报归档 · HTML / MD
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-text-3">
                       <span>{docDetail.chunk_count} 个语义切片</span>
+                      {docDetail.source_run_id != null && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/research?runId=${docDetail.source_run_id}`)}
+                          className="inline-flex items-center gap-0.5 text-accent-text hover:underline"
+                        >
+                          打开原研报 #{docDetail.source_run_id}
+                          <ArrowUpRight className="size-3" />
+                        </button>
+                      )}
                       {docDetail.symbols.map((sym) => (
                         <span
                           key={sym}
@@ -1114,26 +1191,58 @@ export function RagWorkspacePanel() {
                       ))}
                     </div>
                   </div>
-                  <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[11.5px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[11.5px]">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("html")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition",
+                          previewMode === "html" ? "bg-card font-semibold text-text" : "text-text-3 hover:text-text"
+                        )}
+                      >
+                        <FileCode2 className="size-3" />
+                        HTML 研报预览
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("markdown")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition",
+                          previewMode === "markdown" ? "bg-card font-semibold text-text" : "text-text-3 hover:text-text"
+                        )}
+                      >
+                        <FileText className="size-3" />
+                        Markdown
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode("chunks")}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 transition",
+                          previewMode === "chunks" ? "bg-card font-semibold text-text" : "text-text-3 hover:text-text"
+                        )}
+                      >
+                        切片 ({docDetail.chunks.length})
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setPreviewMode("full")}
-                      className={cn(
-                        "rounded-md px-2.5 py-1 transition",
-                        previewMode === "full" ? "bg-card font-semibold text-text" : "text-text-3 hover:text-text"
-                      )}
+                      onClick={() => void handleDownloadDoc("html")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 font-mono text-[11px] text-text-2 transition hover:border-accent/45 hover:text-accent-text"
+                      title="下载同页样式独立 HTML 文件"
                     >
-                      全文阅读
+                      <Download className="size-3" />
+                      .html
                     </button>
                     <button
                       type="button"
-                      onClick={() => setPreviewMode("chunks")}
-                      className={cn(
-                        "rounded-md px-2.5 py-1 transition",
-                        previewMode === "chunks" ? "bg-card font-semibold text-text" : "text-text-3 hover:text-text"
-                      )}
+                      onClick={() => void handleDownloadDoc("md")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 font-mono text-[11px] text-text-2 transition hover:border-accent/45 hover:text-accent-text"
+                      title="下载 Markdown 文件"
                     >
-                      切片与关键词 ({docDetail.chunks.length})
+                      <Download className="size-3" />
+                      .md
                     </button>
                   </div>
                 </div>
@@ -1152,9 +1261,44 @@ export function RagWorkspacePanel() {
                   </div>
                 )}
 
-                {previewMode === "full" ? (
-                  <div className="max-h-[380px] overflow-y-auto rounded-xl border border-border bg-surface/50 p-4 text-[13px] leading-[1.8] whitespace-pre-wrap text-text-2">
-                    {docDetail.full_text || "（文档内容为空）"}
+                {previewMode === "html" ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-text-3">
+                      <span>与深度投研页面样式一致的 HTML 预览视图</span>
+                      {docDetail.html_content && (
+                        <button
+                          type="button"
+                          onClick={handleOpenHtmlNewTab}
+                          className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline"
+                        >
+                          <ExternalLink className="size-3" />
+                          新标签全屏预览
+                        </button>
+                      )}
+                    </div>
+                    <iframe
+                      title={`HTML 预览 - ${docDetail.filename}`}
+                      srcDoc={docDetail.html_content || "<p>暂无 HTML 预览内容</p>"}
+                      sandbox="allow-same-origin"
+                      className="h-[520px] w-full rounded-xl border border-border bg-bg"
+                    />
+                  </div>
+                ) : previewMode === "markdown" ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-text-3">
+                      <span>完整 Markdown 源码（支持直接复制到 Notion / Obsidian）</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMarkdown()}
+                        className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-[11px] text-text-2 hover:border-accent/45 hover:text-accent-text"
+                      >
+                        {copiedMd ? <Check className="size-3 text-bull" /> : <Copy className="size-3" />}
+                        {copiedMd ? "已复制" : "复制 Markdown"}
+                      </button>
+                    </div>
+                    <pre className="max-h-[520px] overflow-y-auto rounded-xl border border-border bg-surface/50 p-4 font-mono text-[12.5px] leading-[1.75] whitespace-pre-wrap text-text-2">
+                      {docDetail.markdown_content || docDetail.full_text || "（文档内容为空）"}
+                    </pre>
                   </div>
                 ) : (
                   <div className="max-h-[380px] space-y-2.5 overflow-y-auto pr-1">

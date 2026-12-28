@@ -549,6 +549,10 @@ function AIPanel({
   const send = () => {
     const prompt = input.trim();
     if (!prompt || generate.isPending) return;
+    const history = messages
+      .filter((m) => !m.text.startsWith("生成失败："))
+      .slice(-12)
+      .map((m) => ({ role: (m.role === "user" ? "user" : "assistant") as "user" | "assistant", content: m.text }));
     setInput("");
     setMessages((m) => [...m, { role: "user", text: prompt }]);
 
@@ -569,16 +573,26 @@ function AIPanel({
         prompt: finalPrompt,
         symbol: inferredSymbol,
         previous_dsl: mode === "modify" ? currentDsl : undefined,
+        history,
+        use_agent_orchestration: true,
       },
       {
         onSuccess: (res) => {
+          if (res.needs_clarification || !res.dsl) {
+            setMessages((m) => [
+              ...m,
+              { role: "ai", text: res.question || "请补充更具体的标的、入场/出场或止损条件。" },
+            ]);
+            setTimeout(() => scrollRef.current?.scrollTo({ top: 99999, behavior: "smooth" }), 50);
+            return;
+          }
           const status = res.valid
             ? mode === "modify"
               ? `已基于当前画布完成修改（${res.warning_count} 个提示），节点已实时更新。`
               : `已生成有效策略规则（${res.warning_count} 个提示），已渲染到画布。`
             : `生成的规则包含 ${res.error_count} 项错误（未覆盖当前画布）：${res.errors.map((e) => e.message).join("；")}`;
           setMessages((m) => [...m, { role: "ai", text: status }]);
-          if (res.valid) {
+          if (res.valid && res.dsl) {
             onGenerated(res.dsl);
           }
           setTimeout(() => scrollRef.current?.scrollTo({ top: 99999, behavior: "smooth" }), 50);
