@@ -1,7 +1,11 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { BellRing, Brain, Cpu, Crosshair, ShieldAlert } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { BellRing, Brain, Cpu, Crosshair, MessageSquarePlus, ShieldAlert } from "lucide-react";
+import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
+import { VoltButton } from "@/components/shell/VoltButton";
+import { api } from "@/lib/api";
+import { useToast } from "@/lib/toast";
 import {
   ACCOUNT_MODES,
   activeSymbolMarketLabel,
@@ -16,9 +20,38 @@ import { cn } from "@/lib/utils";
  */
 export function ActiveContextBar() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { notify } = useToast();
   const { activeSymbol, setActiveSymbol, recentSymbols, accountMode, setAccountMode } = useActiveContext();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(activeSymbol);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [fbCategory, setFbCategory] = useState<"idea" | "bug" | "ux">("idea");
+  const [fbTitle, setFbTitle] = useState("");
+  const [fbContent, setFbContent] = useState("");
+  const [fbSubmitting, setFbSubmitting] = useState(false);
+
+  const submitFeedback = async () => {
+    const clean = fbContent.trim();
+    if (clean.length < 2 || fbSubmitting) return;
+    setFbSubmitting(true);
+    try {
+      await api.post("/api/telemetry/feedback", {
+        category: fbCategory,
+        title: fbTitle.trim(),
+        content: clean,
+        client_route: `${location.pathname}${location.search}`.slice(0, 240),
+      });
+      setFeedbackOpen(false);
+      setFbTitle("");
+      setFbContent("");
+      notify("感谢反馈，已直达管理员看板", "你的想法/问题已附带当前页面上下文同步给管理员", "bull");
+    } catch (e) {
+      notify("提交失败", e instanceof Error ? e.message : "请稍后重试", "bear");
+    } finally {
+      setFbSubmitting(false);
+    }
+  };
 
   const commitDraft = () => {
     const clean = draft.trim().toUpperCase();
@@ -122,37 +155,113 @@ export function ActiveContextBar() {
         </div>
       </div>
 
-      {/* Right: Unambiguous Account Mode Switcher (Paper vs Broker Demo vs Live) */}
-      <div
-        className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-card p-0.5"
-        role="group"
-        aria-label="全局账户模式"
-      >
-        {(["paper", "broker_demo", "live"] as AccountModeId[]).map((m) => {
-          const info = ACCOUNT_MODES[m];
-          const active = accountMode === m;
-          return (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setAccountMode(m)}
-              title={info.description}
-              className={cn(
-                "rounded px-2 py-0.5 font-mono text-[10.5px] font-semibold transition",
-                active
-                  ? m === "live"
-                    ? "bg-danger text-white"
-                    : m === "broker_demo"
-                    ? "bg-warn/20 text-warn"
-                    : "bg-accent-soft text-accent-text"
-                  : "text-text-3 hover:text-text"
-              )}
-            >
-              {info.shortLabel}
-            </button>
-          );
-        })}
+      {/* Right: Quick Feedback Button + Account Mode Switcher */}
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setFeedbackOpen(true)}
+          title="随时提交产品建议或页面问题，直达管理员看板"
+          className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-card px-2 font-medium text-text-2 transition hover:border-accent/60 hover:text-accent-text"
+        >
+          <MessageSquarePlus className="size-3" />
+          <span className="hidden sm:inline">提建议</span>
+        </button>
+
+        <div
+          className="flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-card p-0.5"
+          role="group"
+          aria-label="全局账户模式"
+        >
+          {(["paper", "broker_demo", "live"] as AccountModeId[]).map((m) => {
+            const info = ACCOUNT_MODES[m];
+            const active = accountMode === m;
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setAccountMode(m)}
+                title={info.description}
+                className={cn(
+                  "rounded px-2 py-0.5 font-mono text-[10.5px] font-semibold transition",
+                  active
+                    ? m === "live"
+                      ? "bg-danger text-white"
+                      : m === "broker_demo"
+                      ? "bg-warn/20 text-warn"
+                      : "bg-accent-soft text-accent-text"
+                    : "text-text-3 hover:text-text"
+                )}
+              >
+                {info.shortLabel}
+              </button>
+            );
+          })}
+        </div>
       </div>
+
+      {feedbackOpen && (
+        <ObsidianModal
+          open
+          onClose={() => setFeedbackOpen(false)}
+          maxWidth="max-w-[460px]"
+          title="提建议 / 报 Bug"
+          subtitle={`当前页面：${location.pathname}${location.search}（提交后直达管理员观测台）`}
+          footer={
+            <>
+              <VoltButton variant="secondary" onClick={() => setFeedbackOpen(false)}>
+                取消
+              </VoltButton>
+              <VoltButton
+                variant="primary"
+                loading={fbSubmitting}
+                disabled={fbContent.trim().length < 2}
+                onClick={() => void submitFeedback()}
+              >
+                提交反馈
+              </VoltButton>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-1.5 font-mono text-[11.5px]">
+              {(
+                [
+                  { id: "idea", label: "💡 产品建议" },
+                  { id: "bug", label: "🐛 Bug 反馈" },
+                  { id: "ux", label: "✨ 体验优化" },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setFbCategory(c.id)}
+                  className={cn(
+                    "rounded-lg border px-2.5 py-2 font-semibold transition",
+                    fbCategory === c.id
+                      ? "border-accent bg-accent-soft text-accent-text"
+                      : "border-border bg-surface text-text-2 hover:text-text"
+                  )}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <input
+              value={fbTitle}
+              onChange={(e) => setFbTitle(e.target.value)}
+              placeholder="简短标题（可选，如：回测图想加基准线对比）"
+              className="h-9 w-full rounded-xl border border-border bg-surface px-3 text-[13px] text-text placeholder:text-text-3 focus:border-accent"
+            />
+            <textarea
+              rows={4}
+              value={fbContent}
+              onChange={(e) => setFbContent(e.target.value)}
+              placeholder="说说你的想法，或刚刚遇到了什么问题…"
+              className="w-full resize-none rounded-xl border border-border bg-surface p-3 text-[13px] leading-relaxed text-text placeholder:text-text-3 focus:border-accent"
+            />
+          </div>
+        </ObsidianModal>
+      )}
     </div>
   );
 }

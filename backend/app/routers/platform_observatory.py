@@ -43,6 +43,13 @@ class ClientErrorReport(BaseModel):
     feature_key: str | None = Field(default="frontend", max_length=48)
 
 
+class UserFeedbackCreate(BaseModel):
+    category: Literal["idea", "bug", "ux"] = "idea"
+    title: str = Field(default="", max_length=120)
+    content: str = Field(min_length=2, max_length=1500)
+    client_route: str = Field(default="", max_length=256)
+
+
 def _to_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
@@ -88,6 +95,38 @@ def report_client_error(
         db=db,
     )
     return {"accepted": True}
+
+
+@router.post("/api/telemetry/feedback", status_code=201)
+def submit_user_feedback(
+    body: UserFeedbackCreate,
+    request: Request,
+    user: User | None = Depends(get_optional_user),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+    db: Session = Depends(get_db),
+):
+    """Simple in-app suggestion & bug feedback box visible in the superadmin observatory."""
+    tenant_id = parse_tenant_int(tenant_raw)
+    title_clean = body.title.strip()
+    content_clean = body.content.strip()
+    combined = f"【{title_clean}】{content_clean}" if title_clean else content_clean
+    record_telemetry_event(
+        event_kind="user_feedback",
+        user_id=user.id if user else None,
+        username=user.username if user else "anonymous",
+        tenant_id=tenant_id,
+        feature_key="feedback",
+        method="FEEDBACK",
+        path=body.client_route or "/",
+        status_code=0,  # 0 = open, 200 = resolved
+        error_code=body.category,
+        error_message=redact_secrets(combined),
+        client_route=body.client_route or "/",
+        user_agent=request.headers.get("user-agent"),
+        ip_address=_client_ip(request),
+        db=db,
+    )
+    return {"ok": True, "category": body.category}
 
 
 def _aggregate_tenant_provider_counts() -> dict[int, dict[str, int]]:
@@ -173,6 +212,8 @@ def get_platform_overview(
     filtered_errors: list[dict[str, Any]] = []
 
     for ev in events:
+        if ev.event_kind == "user_feedback":
+            continue
         ev_time = _to_utc(ev.created_at) or now
         uid = ev.user_id
         fkey = ev.feature_key or "other"
@@ -308,6 +349,35 @@ def get_platform_overview(
         )
     feature_usage.sort(key=lambda x: (x["events"] + x["errors"]), reverse=True)
 
+    # Load recent user feedback items (last 60, across all time so ideas don't vanish after 24h)
+    fb_rows = (
+        db.query(PlatformTelemetryEvent)
+        .filter(PlatformTelemetryEvent.event_kind == "user_feedback")
+        .order_by(PlatformTelemetryEvent.created_at.desc())
+        .limit(60)
+        .all()
+    )
+    feedback_items = []
+    open_feedback_count = 0
+    for fb in fb_rows:
+        resolved_flag = (fb.status_code or 0) == 200
+        if not resolved_flag:
+            open_feedback_count += 1
+        u_obj = user_map.get(fb.user_id) if fb.user_id is not None else None
+        feedback_items.append(
+            {
+                "id": fb.id,
+                "created_at": (_to_utc(fb.created_at) or now).isoformat(),
+                "category": fb.error_code or "idea",
+                "username": fb.username or (u_obj.username if u_obj else "anonymous"),
+                "user_id": fb.user_id,
+                "tenant_id": fb.tenant_id,
+                "content": fb.error_message or "",
+                "client_route": fb.client_route or "/",
+                "resolved": resolved_flag,
+            }
+        )
+
     return {
         "window_hours": hours,
         "summary": {
@@ -319,12 +389,31 @@ def get_platform_overview(
             "errors_window": total_errors,
             "server_5xx_window": server_5xx,
             "frontend_errors_window": frontend_errors,
+            "open_feedback_count": open_feedback_count,
         },
         "users": users_out,
         "feature_usage": feature_usage,
         "recent_errors": filtered_errors,
+        "feedback_items": feedback_items,
         "checked_at": now.isoformat(),
     }
+
+
+@router.post("/api/admin/platform/feedback/{feedback_id}/resolve")
+def toggle_feedback_resolved(
+    feedback_id: int,
+    resolved: bool = Query(default=True),
+    _admin: User | None = Depends(require_superuser),
+    db: Session = Depends(get_db),
+):
+    from fastapi import HTTPException
+
+    row = db.get(PlatformTelemetryEvent, feedback_id)
+    if row is None or row.event_kind != "user_feedback":
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    row.status_code = 200 if resolved else 0
+    db.commit()
+    return {"id": row.id, "resolved": resolved}
 
 
 @router.delete("/api/admin/platform/errors")

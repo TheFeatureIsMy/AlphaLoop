@@ -5,7 +5,9 @@ import {
   AlertOctagon,
   BarChart3,
   Bug,
+  CheckCircle2,
   Copy,
+  Lightbulb,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -68,6 +70,18 @@ interface PlatformErrorRow {
   ip_address: string;
 }
 
+interface FeedbackItemRow {
+  id: number;
+  created_at: string;
+  category: "idea" | "bug" | "ux" | string;
+  username: string;
+  user_id: number | null;
+  tenant_id: number | null;
+  content: string;
+  client_route: string;
+  resolved: boolean;
+}
+
 interface PlatformOverviewResponse {
   window_hours: number;
   summary: {
@@ -79,10 +93,12 @@ interface PlatformOverviewResponse {
     errors_window: number;
     server_5xx_window: number;
     frontend_errors_window: number;
+    open_feedback_count?: number;
   };
   users: PlatformUserRow[];
   feature_usage: FeatureUsageRow[];
   recent_errors: PlatformErrorRow[];
+  feedback_items?: FeedbackItemRow[];
   checked_at: string;
 }
 
@@ -139,6 +155,27 @@ export function PlatformObservatoryPage() {
     onError: (e) => notify("清理失败", e instanceof Error ? e.message : "请重试", "bear"),
   });
 
+  const toggleFeedback = useMutation({
+    mutationFn: ({ id, resolved }: { id: number; resolved: boolean }) =>
+      api.post(`/api/admin/platform/feedback/${id}/resolve?resolved=${resolved}`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["platform", "observatory"] });
+    },
+    onError: (e) => notify("更新状态失败", e instanceof Error ? e.message : "请重试", "bear"),
+  });
+
+  const copyFeedbackForAI = (fb: FeedbackItemRow) => {
+    const catLabel = fb.category === "bug" ? "Bug 反馈" : fb.category === "ux" ? "体验优化" : "产品建议";
+    const md = [
+      `### 用户反馈 (#${fb.id} · ${catLabel})`,
+      `- **提出人**：${fb.username} (${formatExactTime(fb.created_at)})`,
+      `- **所在页面**：\`${fb.client_route}\``,
+      `- **内容**：${fb.content}`,
+    ].join("\n");
+    void navigator.clipboard?.writeText(md);
+    notify("已复制需求描述", "可直接粘贴发给 AI 实现或排错", "bull");
+  };
+
   const copyBugReport = (row: PlatformErrorRow) => {
     const md = [
       `### AlphaLoop 线上异常追踪 (#${row.id})`,
@@ -167,6 +204,7 @@ export function PlatformObservatoryPage() {
   const users = data?.users ?? [];
   const features = data?.feature_usage ?? [];
   const errors = data?.recent_errors ?? [];
+  const feedbackItems = data?.feedback_items ?? [];
   const maxFeatureEvents = Math.max(1, ...features.map((f) => f.events + f.errors));
 
   return (
@@ -382,7 +420,91 @@ export function PlatformObservatoryPage() {
         </VoltCard>
       </div>
 
-      {/* Row 2: Bug & Exception Stream */}
+      {/* Row 2: In-App User Suggestions & Bug Feedback Box */}
+      <VoltCard className="p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+          <div className="flex items-center gap-2 font-mono text-[11.5px] font-semibold uppercase tracking-[0.05em] text-text-2">
+            <Lightbulb className="size-4 text-accent-text" />
+            用户产品建议 & 反馈箱 ({summary?.open_feedback_count ?? 0} 条待处理 / 共 {feedbackItems.length} 条)
+          </div>
+          <span className="text-[11px] text-text-3">
+            所有用户在顶部条点「提建议」即可直达这里，一键复制给 AI 实现
+          </span>
+        </div>
+
+        {feedbackItems.length === 0 ? (
+          <div className="py-8 text-center text-[12.5px] text-text-3">
+            暂无用户建议，朋友点顶部「提建议」后会实时出现在这里。
+          </div>
+        ) : (
+          <div className="max-h-[300px] space-y-2 overflow-y-auto pr-1">
+            {feedbackItems.map((fb) => {
+              const catLabel =
+                fb.category === "bug" ? "🐛 Bug" : fb.category === "ux" ? "✨ 体验" : "💡 建议";
+              return (
+                <div
+                  key={fb.id}
+                  className={cn(
+                    "flex flex-wrap items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-[12.5px]",
+                    fb.resolved
+                      ? "border-border/60 bg-surface/40 opacity-65"
+                      : "border-accent/30 bg-surface/75"
+                  )}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-semibold",
+                          fb.category === "bug"
+                            ? "bg-danger-soft text-danger"
+                            : fb.category === "ux"
+                            ? "bg-info/15 text-info"
+                            : "bg-accent-soft text-accent-text"
+                        )}
+                      >
+                        {catLabel}
+                      </span>
+                      <span className="font-semibold text-text">{fb.username}</span>
+                      <span className="text-text-3">页面: {fb.client_route}</span>
+                      <span className="text-text-3">{formatExactTime(fb.created_at)}</span>
+                      {fb.resolved && (
+                        <span className="rounded bg-ok-soft px-1.5 py-0.5 text-[10px] font-semibold text-ok">
+                          已处理
+                        </span>
+                      )}
+                    </div>
+                    <div className="whitespace-pre-line text-text">{fb.content}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copyFeedbackForAI(fb)}
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 font-mono text-[10.5px] text-text-2 hover:border-accent hover:text-accent-text"
+                    >
+                      <Copy className="size-3" /> 复制给 AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleFeedback.mutate({ id: fb.id, resolved: !fb.resolved })}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10.5px] transition",
+                        fb.resolved
+                          ? "border-border bg-card text-text-3 hover:text-text"
+                          : "border-ok/35 bg-ok-soft text-ok hover:border-ok"
+                      )}
+                    >
+                      <CheckCircle2 className="size-3" /> {fb.resolved ? "重开" : "已处理"}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </VoltCard>
+
+      {/* Row 3: Bug & Exception Stream */}
       <VoltCard className="p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
           <div className="flex items-center gap-2 font-mono text-[11.5px] font-semibold uppercase tracking-[0.05em] text-text-2">

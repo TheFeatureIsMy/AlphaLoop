@@ -66,3 +66,31 @@ def test_platform_observatory_superuser_only_and_captures_client_errors(client, 
     assert fe_errs[0]["client_route"] == "/research?tab=ai"
     assert "sk-ant-secretvalue1234567890" not in fe_errs[0]["error_message"]
     assert "[REDACTED:API_KEY]" in fe_errs[0]["error_message"]
+
+    # Regular user submits an in-app product suggestion -> visible in superadmin observatory & resolvable
+    fb = client.post(
+        "/api/telemetry/feedback",
+        json={
+            "category": "idea",
+            "title": "增加均线对比",
+            "content": "希望在回测页面可以同时对比 EMA20 和 EMA60 曲线",
+            "client_route": "/factory",
+        },
+        headers=friend_hdr,
+    )
+    assert fb.status_code == 201, fb.text
+
+    ov2 = client.get("/api/admin/platform/overview?hours=24", headers=admin_hdr).json()
+    assert ov2["summary"]["open_feedback_count"] >= 1
+    item = ov2["feedback_items"][0]
+    assert item["username"] == "alice"
+    assert "增加均线对比" in item["content"]
+    assert item["resolved"] is False
+
+    res_fb = client.post(
+        f"/api/admin/platform/feedback/{item['id']}/resolve?resolved=true",
+        headers=admin_hdr,
+    )
+    assert res_fb.status_code == 200
+    assert res_fb.json()["resolved"] is True
+
