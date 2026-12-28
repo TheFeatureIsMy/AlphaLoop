@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import type { DeskCandle, DeskMarker, DeskPriceLine } from "@/components/desk/DeskChart";
 import { AutomationPipelineRail } from "@/features/combat/AutomationPipelineRail";
 import { CombatTopBar } from "@/features/combat/CombatTopBar";
+import { FirstRunOnboardingBanner } from "@/features/combat/FirstRunOnboardingBanner";
 import { OpportunityMatrixPanel, type OpportunityRow } from "@/features/combat/OpportunityMatrixPanel";
 import { QuantPortfolioHero } from "@/features/combat/QuantPortfolioHero";
 import { SymbolChartDrawer, type DrawerTab } from "@/features/combat/SymbolChartDrawer";
@@ -630,6 +631,7 @@ export default function CombatTerminalPage() {
       />
 
       <div className="quant-canvas flex min-h-0 flex-1 flex-col">
+        {!zenMode && <FirstRunOnboardingBanner />}
         {/* HERO STAGE: Quant Account & Running Strategies + Market Temperature & Sector Heat */}
         <AnimatePresence initial={false}>
           {!zenMode && (
