@@ -68,7 +68,7 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
   ["/data-sources", "/settings?tab=connections"],
   ["/connections", "/settings?tab=connections"],
   ["/services", "/settings?tab=services"],
-  ["/live-readiness", "/trade?tab=readiness"],
+  ["/live-readiness", "/trade?tab=ops&sub=readiness"],
   ["/strategy", "/factory?tab=compose"],
   ["/backtest", "/factory?tab=backtest"],
   ["/growth", "/factory?tab=evolve"],
@@ -78,17 +78,17 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
   ["/structure-matrix", "/?tab=structure"],
   ["/manipulation", "/radar"],
   ["/execution", "/trade?tab=execution"],
-  ["/orders", "/trade?tab=execution"],
-  ["/reconciliation", "/trade?tab=reconcile"],
+  ["/orders", "/trade?tab=execution&desk=orders"],
+  ["/reconciliation", "/trade?tab=ops&sub=reconcile"],
   ["/risk", "/trade?tab=risk"],
   ["/stop-protection", "/trade?tab=risk&sub=stops"],
   ["/circuit-breakers", "/trade?tab=risk&sub=breakers"],
-  ["/signals", "/journal?tab=signals"],
+  ["/signals", "/research?tab=signals"],
   ["/ai-research", "/research?tab=ai"],
   ["/agent-platform", "/ai-engine"],
   ["/rag", "/knowledge"],
   ["/sentiment", "/research?tab=sentiment"],
-  ["/alerts", "/journal?tab=alerts"],
+  ["/alerts", "/trade?tab=risk&sub=alerts"],
 ];
 
 const EXTRA_ROUTES: Record<string, ComponentType> = {
@@ -96,7 +96,6 @@ const EXTRA_ROUTES: Record<string, ComponentType> = {
   quantFactory: QuantFactoryPage,
   tradeRisk: TradeRiskPage,
   researchStats: ResearchStatsPage,
-  journal: JournalWorkbenchPage,
   aiEngine: AIEnginePage,
   knowledgeVault: KnowledgeVaultPage,
   settingsHub: SettingsHubPage,
@@ -194,6 +193,7 @@ function ShellFrame({
                           />
                         );
                       })}
+                      <Route path="/journal" element={<JournalWorkbenchPage />} />
                       {LEGACY_REDIRECTS.map(([from, to]) => (
                         <Route key={from} path={from} element={<Navigate to={to} replace />} />
                       ))}
@@ -213,6 +213,7 @@ function ShellFrame({
                           />
                         );
                       })}
+                      <Route path="/journal" element={<JournalWorkbenchPage />} />
                       {LEGACY_REDIRECTS.map(([from, to]) => (
                         <Route key={from} path={from} element={<Navigate to={to} replace />} />
                       ))}

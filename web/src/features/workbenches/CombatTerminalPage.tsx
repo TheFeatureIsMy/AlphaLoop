@@ -514,13 +514,13 @@ export default function CombatTerminalPage() {
       if (res?.status === "pending") {
         notify(
           "模拟限价挂单已提交",
-          `${sym} @ ${res.limit_price ?? limPx} 已进入「交易与风控 → 当前委托 / 挂单」，支持随时撤单`,
+          `${sym} @ ${res.limit_price ?? limPx} 已进入「交易中心 → 当前委托 / 挂单」，支持随时撤单`,
           "amber"
         );
       } else {
         notify(
           "模拟仓位已开仓",
-          `${sym} ($${usd.toLocaleString()}) 已成交，可在首页卡片或「交易与风控」查看实时浮盈与止盈止损`,
+          `${sym} ($${usd.toLocaleString()}) 已成交，可在首页卡片或「交易中心」查看实时浮盈与止盈止损`,
           "bull"
         );
       }

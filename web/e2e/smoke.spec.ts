@@ -93,6 +93,7 @@ test("whole-market radar, 24/7 scanner bootstrap, and journal & expectancy workb
   await page.getByRole("link", { name: /全景雷达/ }).click();
   await expect(page.getByRole("heading", { name: "全景反操纵雷达控制室" })).toBeVisible();
 
-  await page.getByRole("link", { name: /战绩与复盘/ }).click();
+  await page.getByRole("link", { name: /交易中心/ }).click();
+  await page.getByRole("button", { name: /绩效与复盘/ }).click();
   await expect(page.getByText("信号源期望值榜", { exact: false })).toBeVisible();
 });

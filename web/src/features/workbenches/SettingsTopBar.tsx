@@ -16,7 +16,7 @@ export interface SettingsTopBarProps {
 
 const BASE_NAV_ITEMS = [
   { id: "connections" as const, label: "交易所 / 券商 / 模型与情报源", icon: Plug },
-  { id: "workstation" as const, label: "工作站偏好 & 告警", icon: SlidersHorizontal },
+  { id: "workstation" as const, label: "工作站偏好", icon: SlidersHorizontal },
   { id: "services" as const, label: "服务健康状态", icon: Activity },
 ];
 

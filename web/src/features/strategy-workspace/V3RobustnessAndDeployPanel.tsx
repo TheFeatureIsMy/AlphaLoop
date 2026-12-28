@@ -116,7 +116,7 @@ export function V3RobustnessAndDeployPanel({
           setShowDeploy(false);
           notify(
             "策略已部署至统一托管引擎",
-            `${res.name} → ${res.broker_provider.toUpperCase()}（可在「实盘与风控」实时启停）`,
+            `${res.name} → ${res.broker_provider.toUpperCase()}（可在「交易中心 → 策略托管」实时启停）`,
             "bull"
           );
         },

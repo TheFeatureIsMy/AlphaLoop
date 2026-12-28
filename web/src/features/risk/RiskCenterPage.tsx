@@ -6,6 +6,7 @@ import { VoltCard } from "@/components/shell/VoltCard";
 import { WorkbenchFrame } from "@/components/shell/WorkbenchSection";
 import { FadeIn } from "@/components/effects/FadeIn";
 import { AnimatedNumber } from "@/components/clarity/MotionPrimitives";
+import { CorrelationMatrixCard } from "@/features/trade/TradeReviewPanel";
 import {
   useDashboard,
   useRiskOverview,
@@ -349,6 +350,11 @@ export default function RiskCenterPage() {
 
           <RiskParamsSection />
         </div>
+      </FadeIn>
+
+      {/* 持仓相关性风控矩阵 (30D) — 与上方相关性阈值规则同屏联动 */}
+      <FadeIn index={4}>
+        <CorrelationMatrixCard />
       </FadeIn>
     </WorkbenchFrame>
   );

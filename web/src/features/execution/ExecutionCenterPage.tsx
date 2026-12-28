@@ -28,6 +28,7 @@ import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { FadeIn } from "@/components/effects/FadeIn";
+import { TradeReviewModal, type ReviewableTradeInput } from "@/features/trade/TradeReviewPanel";
 import { ManagedDeploymentsPanel, QuickOrderTicketCard } from "./V3ExecutionToolsPanel";
 import {
   useBrokerOverview,
@@ -129,7 +130,7 @@ function normalizeDeskParam(raw: string | null): DeskTabId | null {
 export default function ExecutionCenterPage({
   onJumpTab,
 }: {
-  onJumpTab?: (target: "execution" | "risk" | "readiness" | "reconcile") => void;
+  onJumpTab?: (target: "execution" | "review" | "risk" | "ops" | "readiness" | "reconcile") => void;
 }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -175,6 +176,7 @@ export default function ExecutionCenterPage({
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetCapitalDraft, setResetCapitalDraft] = useState("100000");
   const [resetClearHistory, setResetClearHistory] = useState(false);
+  const [reviewingTrade, setReviewingTrade] = useState<ReviewableTradeInput | null>(null);
 
   useEffect(() => {
     if (urlDesk) {
@@ -1223,10 +1225,10 @@ export default function ExecutionCenterPage({
                   </div>
                   <button
                     type="button"
-                    onClick={() => navigate("/journal")}
+                    onClick={() => onJumpTab?.("review")}
                     className="font-mono text-[11.5px] text-accent-text hover:underline"
                   >
-                    前往复盘与资金曲线 →
+                    前往绩效与复盘（净值曲线 / 日历热力图） →
                   </button>
                 </div>
 
@@ -1248,7 +1250,8 @@ export default function ExecutionCenterPage({
                           <th className="px-3 py-2.5 text-right">成交平仓价</th>
                           <th className="px-3 py-2.5 text-right">已实现盈亏</th>
                           <th className="px-3 py-2.5">状态 / 原因</th>
-                          <th className="px-4 py-2.5 text-right">完成时间</th>
+                          <th className="px-3 py-2.5 text-right">完成时间</th>
+                          <th className="px-4 py-2.5 text-right">复盘</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1302,8 +1305,32 @@ export default function ExecutionCenterPage({
                                   formatExitReasonCn(p.exit_reason ?? "manual_close")
                                 )}
                               </td>
-                              <td className="tnum px-4 py-3 text-right font-mono text-[11.5px] text-text-3">
+                              <td className="tnum px-3 py-3 text-right font-mono text-[11.5px] text-text-3">
                                 {p.closed_at ? new Date(p.closed_at).toLocaleString("zh-CN", { hour12: false }) : "—"}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                {isCancelled ? (
+                                  <span className="text-[11px] text-text-3">—</span>
+                                ) : (
+                                  <VoltButton
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() =>
+                                      setReviewingTrade({
+                                        trade_ref: `paper:${p.id}`,
+                                        account_mode: "paper",
+                                        symbol: p.symbol,
+                                        side: p.side,
+                                        entry_price: p.entry_price,
+                                        exit_price: p.exit_price ?? p.current_price,
+                                        pnl_usd: p.pnl_usdt ?? 0,
+                                        pnl_pct: p.pnl_pct ?? 0,
+                                      })
+                                    }
+                                  >
+                                    记复盘
+                                  </VoltButton>
+                                )}
                               </td>
                             </tr>
                           );
@@ -2021,6 +2048,11 @@ export default function ExecutionCenterPage({
             请再次核对当前账户状态；执行结果将通过命令总线和对账系统实时回写。
           </p>
         </ObsidianModal>
+      )}
+
+      {/* In-Place Trade Review Modal */}
+      {reviewingTrade && (
+        <TradeReviewModal trade={reviewingTrade} onClose={() => setReviewingTrade(null)} />
       )}
 
       {/* Trade Trace Replay Drawer */}

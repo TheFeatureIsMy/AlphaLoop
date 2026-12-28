@@ -1,9 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Lock, Shield, ShieldAlert, Unlock } from "lucide-react";
+import { BellRing, GitCompareArrows, Lock, Shield, ShieldAlert, ShieldCheck, Unlock } from "lucide-react";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { WorkbenchEmbedProvider } from "@/components/shell/WorkbenchSection";
+import { PriceAlertsPanel } from "@/features/trade/PriceAlertsPanel";
+import { TradeReviewPanel } from "@/features/trade/TradeReviewPanel";
+import { useActiveContext } from "@/lib/activeContext";
 import {
   useBlockNewEntries,
   useCircuitBreakers,
@@ -15,11 +18,11 @@ import {
   useRiskOverview,
   useUnblockNewEntries,
 } from "@/lib/hooks";
+import { usePriceAlerts } from "@/lib/v3Hooks";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { TradeTopBar, type TradeTabId } from "./TradeTopBar";
-import { useUrlTab } from "./WorkbenchTabs";
 
 const LiveReadinessPage = lazy(() =>
   import("@/features/live-readiness").then((m) => ({ default: m.LiveReadinessPage }))
@@ -40,14 +43,16 @@ const CircuitBreakersPage = lazy(() =>
   import("@/features/risk").then((m) => ({ default: m.CircuitBreakersPage }))
 );
 
-const TABS = ["execution", "risk", "readiness", "reconcile"] as const;
+type RiskSubId = "firewall" | "stops" | "breakers" | "alerts";
+type OpsSubId = "readiness" | "reconcile";
+type ReviewSubId = "journal" | "failures";
 
 function TradeLoader() {
   return (
     <div className="flex flex-1 items-center justify-center py-20">
       <div className="flex items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-[12.5px] font-medium text-text-2 shadow-card">
         <span className="size-2 animate-pulse rounded-full bg-accent" />
-        <span>加载实盘与风控…</span>
+        <span>加载交易中心…</span>
       </div>
     </div>
   );
@@ -57,10 +62,12 @@ function RiskCockpitRibbon({
   riskSection,
   onChangeSection,
   unresolvedBreakers,
+  activeAlertsCount,
 }: {
-  riskSection: "firewall" | "stops" | "breakers";
-  onChangeSection: (next: "firewall" | "stops" | "breakers") => void;
+  riskSection: RiskSubId;
+  onChangeSection: (next: RiskSubId) => void;
   unresolvedBreakers: number;
+  activeAlertsCount: number;
 }) {
   const { notify } = useToast();
   const { data } = useRiskOverview();
@@ -92,7 +99,7 @@ function RiskCockpitRibbon({
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <Shield className="size-4 text-accent-text" />
-            <span className="text-[13px] font-semibold text-text">风控驾驶舱</span>
+            <span className="text-[13px] font-semibold text-text">风控与告警</span>
           </div>
 
           <span className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
@@ -100,22 +107,28 @@ function RiskCockpitRibbon({
           <SpringPillTabs
             size="sm"
             items={[
-              { id: "firewall", label: "防线与限额" },
+              { id: "firewall", label: "防线与相关性" },
               { id: "stops", label: "四级止损" },
               {
                 id: "breakers",
                 label: "熔断历史",
                 badge: unresolvedBreakers > 0 ? unresolvedBreakers : undefined,
               },
+              {
+                id: "alerts",
+                label: "价格与回撤告警",
+                badge: activeAlertsCount > 0 ? activeAlertsCount : undefined,
+                icon: BellRing,
+              },
             ]}
             value={riskSection}
-            onChange={(id) => onChangeSection(id as "firewall" | "stops" | "breakers")}
+            onChange={(id) => onChangeSection(id as RiskSubId)}
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {riskSection !== "firewall" && (
-            <div className="hidden items-center gap-3 rounded-full border border-border bg-surface px-3 py-1 font-mono text-[11px] md:inline-flex">
+            <div className="hidden items-center gap-3 rounded-full border border-border bg-surface px-3 py-1 font-mono text-[11px] xl:inline-flex">
               <span className="text-text-3">
                 风险水位 <strong className={cn("tnum", exposureTone)}>{Math.round(exposure)}%</strong>
               </span>
@@ -191,12 +204,76 @@ function RiskCockpitRibbon({
   );
 }
 
+function OpsRibbon({
+  opsSection,
+  onChangeSection,
+  readinessPassed,
+  readinessTotal,
+}: {
+  opsSection: OpsSubId;
+  onChangeSection: (next: OpsSubId) => void;
+  readinessPassed: number;
+  readinessTotal: number;
+}) {
+  return (
+    <div className="w-full px-5 pt-4 xl:px-7 2xl:px-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 shadow-card">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="size-4 text-accent-text" />
+            <span className="text-[13px] font-semibold text-text">准入与对账</span>
+          </div>
+          <span className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
+          <SpringPillTabs
+            size="sm"
+            value={opsSection}
+            onChange={(id) => onChangeSection(id as OpsSubId)}
+            items={[
+              {
+                id: "readiness",
+                label: "实盘准入门禁",
+                badge: readinessTotal > 0 ? `${readinessPassed}/${readinessTotal}` : undefined,
+                icon: ShieldCheck,
+              },
+              {
+                id: "reconcile",
+                label: "对账总线与租约",
+                icon: GitCompareArrows,
+              },
+            ]}
+          />
+        </div>
+        <span className="font-mono text-[11px] text-text-3">
+          实盘开户前置核验与底层订单/状态同步排障
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function resolveTabFromParams(rawTab: string | null): TradeTabId {
+  if (rawTab === "review") return "review";
+  if (rawTab === "risk") return "risk";
+  if (rawTab === "ops" || rawTab === "readiness" || rawTab === "reconcile") return "ops";
+  return "execution";
+}
+
 export default function TradeRiskPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [tab, setTab] = useUrlTab("execution", TABS);
+  const { activeSymbol } = useActiveContext();
+
+  const rawTab = searchParams.get("tab");
   const rawSub = searchParams.get("sub");
-  const [riskSection, setRiskSection] = useState<"firewall" | "stops" | "breakers">(
-    rawSub === "stops" || rawSub === "breakers" ? rawSub : "firewall"
+  const activeTab = resolveTabFromParams(rawTab);
+
+  const [riskSection, setRiskSection] = useState<RiskSubId>(() =>
+    rawSub === "stops" || rawSub === "breakers" || rawSub === "alerts" ? rawSub : "firewall"
+  );
+  const [opsSection, setOpsSection] = useState<OpsSubId>(() =>
+    rawTab === "reconcile" || rawSub === "reconcile" ? "reconcile" : "readiness"
+  );
+  const [reviewSection, setReviewSection] = useState<ReviewSubId>(() =>
+    rawSub === "failures" ? "failures" : "journal"
   );
 
   const { data: ordersData } = useOrdersPositions();
@@ -204,35 +281,80 @@ export default function TradeRiskPage() {
   const { data: riskOverview } = useRiskOverview();
   const { data: breakersData } = useCircuitBreakers();
   const { data: readinessData } = useLiveReadiness({});
+  const { data: alertsData } = usePriceAlerts();
 
   useEffect(() => {
-    const s = searchParams.get("sub");
-    if (s === "firewall" || s === "stops" || s === "breakers") {
-      setRiskSection(s);
+    if (rawTab === "reconcile") {
+      setOpsSection("reconcile");
+    } else if (rawTab === "readiness") {
+      setOpsSection("readiness");
+    } else if (rawTab === "ops" && (rawSub === "readiness" || rawSub === "reconcile")) {
+      setOpsSection(rawSub);
     }
-  }, [searchParams]);
+    if (rawSub === "firewall" || rawSub === "stops" || rawSub === "breakers" || rawSub === "alerts") {
+      setRiskSection(rawSub);
+    }
+    if (rawSub === "journal" || rawSub === "failures") {
+      setReviewSection(rawSub);
+    }
+  }, [rawTab, rawSub]);
 
-  const changeRiskSection = (next: "firewall" | "stops" | "breakers") => {
-    setRiskSection(next);
+  const setTab = (next: TradeTabId, sub?: string) => {
     const p = new URLSearchParams(searchParams);
-    p.set("tab", "risk");
-    p.set("sub", next);
+    p.set("tab", next);
+    if (sub) {
+      p.set("sub", sub);
+    } else {
+      p.delete("sub");
+    }
     setSearchParams(p, { replace: true });
+  };
+
+  const handleJumpTab = (target: "execution" | "review" | "risk" | "ops" | "readiness" | "reconcile") => {
+    if (target === "readiness") {
+      setOpsSection("readiness");
+      setTab("ops", "readiness");
+      return;
+    }
+    if (target === "reconcile") {
+      setOpsSection("reconcile");
+      setTab("ops", "reconcile");
+      return;
+    }
+    setTab(target);
+  };
+
+  const changeRiskSection = (next: RiskSubId) => {
+    setRiskSection(next);
+    setTab("risk", next);
+  };
+
+  const changeOpsSection = (next: OpsSubId) => {
+    setOpsSection(next);
+    setTab("ops", next);
+  };
+
+  const changeReviewSection = (next: ReviewSubId) => {
+    setReviewSection(next);
+    setTab("review", next);
   };
 
   const openPositionsCount =
     (ordersData?.positions.length ?? 0) +
     (paperData?.positions ?? []).filter((p) => p.status === "open").length;
   const unresolvedBreakers = (breakersData?.records ?? []).filter((r) => !r.resolved).length;
+  const activeAlertsCount = (alertsData?.alerts ?? []).filter((a) => a.enabled).length;
   const riskAlertCount = (riskOverview?.active_locks.length ?? 0) + unresolvedBreakers;
   const { passed: readinessPassed, total: readinessTotal } = countPassedReadinessChecks(
     readinessData?.checks ?? []
   );
 
+  const symbolParam = searchParams.get("symbol") || activeSymbol;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TradeTopBar
-        activeTab={tab as TradeTabId}
+        activeTab={activeTab}
         onChangeTab={(next) => setTab(next)}
         openPositionsCount={openPositionsCount}
         riskAlertCount={riskAlertCount}
@@ -244,34 +366,46 @@ export default function TradeRiskPage() {
 
       <WorkbenchEmbedProvider>
         <Suspense fallback={<TradeLoader />}>
-          {tab === "execution" && (
+          {activeTab === "execution" && (
             <div className="pb-6">
-              <ExecutionCenterPage onJumpTab={(target) => setTab(target)} />
+              <ExecutionCenterPage onJumpTab={handleJumpTab} />
             </div>
           )}
 
-          {tab === "risk" && (
+          {activeTab === "review" && (
+            <div className="pb-6">
+              <TradeReviewPanel
+                subSection={reviewSection}
+                onChangeSubSection={changeReviewSection}
+              />
+            </div>
+          )}
+
+          {activeTab === "risk" && (
             <div className="pb-6">
               <RiskCockpitRibbon
                 riskSection={riskSection}
                 onChangeSection={changeRiskSection}
                 unresolvedBreakers={unresolvedBreakers}
+                activeAlertsCount={activeAlertsCount}
               />
               {riskSection === "firewall" && <RiskCenterPage />}
               {riskSection === "stops" && <StopProtectionPage />}
               {riskSection === "breakers" && <CircuitBreakersPage />}
+              {riskSection === "alerts" && <PriceAlertsPanel initialSymbol={symbolParam} />}
             </div>
           )}
 
-          {tab === "readiness" && (
+          {activeTab === "ops" && (
             <div className="pb-6">
-              <LiveReadinessPage />
-            </div>
-          )}
-
-          {tab === "reconcile" && (
-            <div className="pb-6">
-              <ReconciliationBusPage />
+              <OpsRibbon
+                opsSection={opsSection}
+                onChangeSection={changeOpsSection}
+                readinessPassed={readinessPassed}
+                readinessTotal={readinessTotal}
+              />
+              {opsSection === "readiness" && <LiveReadinessPage />}
+              {opsSection === "reconcile" && <ReconciliationBusPage />}
             </div>
           )}
         </Suspense>

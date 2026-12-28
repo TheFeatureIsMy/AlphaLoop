@@ -52,7 +52,7 @@ export function LiveIgnitionDrawer({
       onClose={onClose}
       eyebrow="实盘准入与运行门禁"
       title={`账户实盘准入状态 · ${passed}/${total}`}
-      subtitle="实时门禁核验与运行保护；真实小资金实盘授权需在「实盘与风控 → 实盘准入」完成口令确认"
+      subtitle="实时门禁核验与运行保护；真实小资金实盘授权需在「交易中心 → 准入与对账」完成口令确认"
     >
       <div className="space-y-4">
         <div className="rounded-2xl border border-border bg-surface p-4">
@@ -80,7 +80,7 @@ export function LiveIgnitionDrawer({
             />
           </div>
           <p className="mt-3 text-[12.5px] leading-relaxed text-text-2">
-            当前市场域：{meta.label}。所有小资金实盘点火与资金池绑定已统一收口至「实盘与风控 → 实盘准入台」。
+            当前市场域：{meta.label}。所有小资金实盘点火与资金池绑定已统一收口至「交易中心 → 准入与对账」。
           </p>
           <div className="mt-3.5 flex flex-wrap items-center gap-2">
             <Link to="/trade?tab=readiness" onClick={onClose} className="flex-1">

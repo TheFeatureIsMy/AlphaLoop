@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   Activity,
-  GitCompareArrows,
+  BookOpenCheck,
   Menu,
   Power,
   Shield,
@@ -17,7 +17,7 @@ import { MARKET_LIST, useMarketScope } from "@/lib/market";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
-export type TradeTabId = "execution" | "risk" | "readiness" | "reconcile";
+export type TradeTabId = "execution" | "review" | "risk" | "ops";
 
 export interface TradeTopBarProps {
   activeTab: TradeTabId;
@@ -71,7 +71,7 @@ export function TradeTopBar({
           </button>
 
           <h1 className="shrink-0 whitespace-nowrap font-display text-[15.5px] font-extrabold tracking-tight text-text">
-            交易与风控
+            交易中心
           </h1>
 
           <span className="hidden h-4 w-px shrink-0 bg-border xl:block" aria-hidden="true" />
@@ -126,26 +126,26 @@ export function TradeTopBar({
             items={[
               {
                 id: "execution",
-                label: "执行与持仓",
+                label: "交易与持仓",
                 badge: openPositionsCount > 0 ? openPositionsCount : undefined,
                 icon: Activity,
               },
               {
+                id: "review",
+                label: "绩效与复盘",
+                icon: BookOpenCheck,
+              },
+              {
                 id: "risk",
-                label: "风控驾驶舱",
+                label: "风控与告警",
                 badge: riskAlertCount > 0 ? riskAlertCount : undefined,
                 icon: Shield,
               },
               {
-                id: "readiness",
-                label: "实盘准入",
+                id: "ops",
+                label: "准入与对账",
                 badge: readinessTotal > 0 ? `${readinessPassed}/${readinessTotal}` : undefined,
                 icon: ShieldCheck,
-              },
-              {
-                id: "reconcile",
-                label: "对账总线",
-                icon: GitCompareArrows,
               },
             ]}
           />

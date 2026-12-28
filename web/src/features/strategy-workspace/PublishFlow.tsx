@@ -216,7 +216,7 @@ export function PublishFlow({
           <span>实盘小仓点火与 11 项硬门禁</span>
         </span>
         <span className="inline-flex items-center gap-1 font-semibold text-accent-text">
-          前往实盘与风控
+          前往交易中心
           <ArrowRight className="size-3" />
         </span>
       </Link>
