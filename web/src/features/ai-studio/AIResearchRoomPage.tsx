@@ -764,8 +764,8 @@ export default function AIResearchRoomPage() {
                         </button>
 
                         {modelPickerOpen && (
-                          <div className="absolute bottom-full left-0 z-40 mb-2 w-[300px] rounded-xl border border-border bg-card p-2 shadow-xl">
-                            <div className="mb-1.5 flex items-center justify-between px-2 py-1 text-[11px] text-text-3">
+                          <div className="absolute bottom-full left-0 z-50 mb-2 w-[310px] rounded-xl border border-border-hover bg-popover p-2 shadow-modal">
+                            <div className="mb-1.5 flex items-center justify-between border-b border-border/70 px-2 pb-1.5 pt-0.5 text-[11px] text-text-3">
                               <span>切换推演模型（{chosenModelKey}）</span>
                               <Link
                                 to="/settings?tab=connections&group=model"
