@@ -143,11 +143,12 @@ export async function fetchWsTicket(): Promise<string> {
 
 async function doFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getAuthToken();
+  const hasBody = init?.body !== undefined && init?.body !== null;
   try {
     const res = await fetch(apiUrl(path), {
       ...init,
       headers: {
-        "Content-Type": "application/json",
+        ...(hasBody ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...init?.headers,
       },
@@ -164,7 +165,7 @@ async function doFetch(path: string, init?: RequestInit): Promise<Response> {
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("alphaloop:backend-unavailable", { detail: { status: 0 } }));
     }
-    throw new ApiError(0, "backend unreachable");
+    throw new ApiError(0, "无法连接到后端服务，请检查网络/代理或稍后重试");
   }
 }
 

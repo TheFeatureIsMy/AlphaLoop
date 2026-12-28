@@ -677,7 +677,14 @@ function MembersSection() {
         role: inviteMode === "new_tenant" ? "owner" : inviteRole,
         invite_mode: inviteMode,
       });
-      const shareUrl = res.token
+      const isCanonicalLink =
+        Boolean(res.invite_link) &&
+        res.invite_link.startsWith("https://") &&
+        !res.invite_link.includes("localhost") &&
+        !res.invite_link.includes("127.0.0.1");
+      const shareUrl = isCanonicalLink
+        ? res.invite_link
+        : res.token
         ? `${window.location.origin}/?invite_token=${encodeURIComponent(res.token)}`
         : res.invite_link;
       setInviteLink(shareUrl);

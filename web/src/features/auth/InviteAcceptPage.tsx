@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { ArrowUpRight, Loader2, ShieldCheck } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { ArrowUpRight, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { VoltButton } from "@/components/shell/VoltButton";
-import { api, login } from "@/lib/api";
+import { ApiError, api, login } from "@/lib/api";
+import { API_BASE } from "@/shared/config";
 
 interface InvitePreview {
   valid: boolean;
@@ -16,6 +17,7 @@ interface InvitePreview {
 export function InviteAcceptPage({ token, onDone }: { token: string; onDone: (loggedIn?: boolean) => void }) {
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [previewErr, setPreviewErr] = useState("");
+  const [networkUnreachable, setNetworkUnreachable] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(true);
 
   const [username, setUsername] = useState("");
@@ -25,28 +27,42 @@ export function InviteAcceptPage({ token, onDone }: { token: string; onDone: (lo
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
 
-  useEffect(() => {
-    let active = true;
+  const fetchPreview = useCallback(async () => {
     setLoadingPreview(true);
     setPreviewErr("");
-    api
-      .get<InvitePreview>(`/auth/invites/preview?token=${encodeURIComponent(token)}`)
-      .then((res) => {
-        if (!active) return;
+    setNetworkUnreachable(false);
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await api.get<InvitePreview>(`/auth/invites/preview?token=${encodeURIComponent(token)}`);
         setPreview(res);
         if (res.email) setEmail(res.email);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setPreviewErr(err instanceof Error ? err.message : "邀请链接无效或已过期");
-      })
-      .finally(() => {
-        if (active) setLoadingPreview(false);
-      });
-    return () => {
-      active = false;
-    };
+        setLoadingPreview(false);
+        return;
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
+        const isTransient = status === 0 || status === 502 || status === 503 || status === 504;
+        if (isTransient && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 1200 * attempt));
+          continue;
+        }
+        if (isTransient) {
+          setNetworkUnreachable(true);
+          setPreviewErr(
+            `暂时无法连接后端接口（${API_BASE || window.location.origin}）。常见原因：1) 当前网络/公司防火墙拦截了 API 域名（可切手机热点或代理重试）；2) 后端刚发版重启中（等 10 秒点下方重试）。`
+          );
+        } else {
+          setPreviewErr(err instanceof Error ? err.message : "邀请链接无效或已过期");
+        }
+        setLoadingPreview(false);
+        return;
+      }
+    }
   }, [token]);
+
+  useEffect(() => {
+    void fetchPreview();
+  }, [fetchPreview]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -77,8 +93,9 @@ export function InviteAcceptPage({ token, onDone }: { token: string; onDone: (lo
     }
   }
 
-  const isIndependent = (preview?.invite_mode ?? "join_tenant") === "new_tenant";
+  const isIndependent = (preview?.invite_mode ?? "new_tenant") === "new_tenant";
   const needsEmail = preview ? preview.requires_email : true;
+  const hardInvalid = Boolean(previewErr) && !networkUnreachable;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg px-6 py-10 text-text">
@@ -101,7 +118,7 @@ export function InviteAcceptPage({ token, onDone }: { token: string; onDone: (lo
               <Loader2 className="size-4 animate-spin text-accent-text" />
               正在验证邀请链接…
             </div>
-          ) : previewErr ? (
+          ) : hardInvalid ? (
             <>
               <div className="mb-5 rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-3 text-[13px] text-danger">
                 {previewErr}
@@ -123,7 +140,18 @@ export function InviteAcceptPage({ token, onDone }: { token: string; onDone: (lo
             </>
           ) : (
             <>
-              {preview && (
+              {networkUnreachable && previewErr ? (
+                <div className="mb-4 space-y-2.5 rounded-xl border border-warn/35 bg-warn/10 px-3.5 py-3 text-[12px] leading-relaxed text-warn">
+                  <div>{previewErr}</div>
+                  <button
+                    type="button"
+                    onClick={() => void fetchPreview()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-warn/40 bg-card px-2.5 py-1 font-mono text-[11px] font-semibold text-text hover:border-accent"
+                  >
+                    <RefreshCw className="size-3" /> 重新检测连接
+                  </button>
+                </div>
+              ) : preview ? (
                 <div className="mb-4 flex items-start gap-2 rounded-xl border border-ok/30 bg-ok-soft px-3.5 py-2.5 text-[12px] text-ok">
                   <ShieldCheck className="mt-0.5 size-4 shrink-0" />
                   <div>
@@ -138,7 +166,7 @@ export function InviteAcceptPage({ token, onDone }: { token: string; onDone: (lo
                     )}
                   </div>
                 </div>
-              )}
+              ) : null}
 
               <label className="mb-1.5 block text-xs font-medium text-text-2" htmlFor="invite-username">
                 用户名
