@@ -72,9 +72,9 @@ const inputCls =
 export default function AgentPlatformPage() {
   const { notify } = useToast();
   const { meta } = useMarketScope();
-  const { data: agents } = useAgents();
+  const { data: agents, isLoading: agentsLoading } = useAgents();
   const { data: runtimes } = useAgentRuntimes();
-  const { data: catalog } = useAgentCatalog();
+  const { data: catalog, isLoading: catalogLoading } = useAgentCatalog();
   const { data: tasks } = useAgentTasks();
   const { data: mcpServers } = useExternalMcpServers();
 
@@ -259,7 +259,35 @@ export default function AgentPlatformPage() {
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           {/* Left Pipeline Roster */}
           <aside className="max-h-[40vh] w-full shrink-0 overflow-y-auto border-b border-border bg-bg/40 px-3 py-4 lg:max-h-none lg:w-[296px] lg:border-r lg:border-b-0">
-            {activeAgents.length === 0 ? (
+            {agentsLoading && activeAgents.length === 0 ? (
+              <div role="status" aria-busy="true" className="space-y-4 px-1.5 py-2">
+                <div className="flex items-center gap-2 rounded-lg border border-accent/25 bg-accent-soft/30 px-2.5 py-2 text-[11.5px] text-accent-text">
+                  <span className="size-2 animate-ping rounded-full bg-accent" />
+                  <span>正在加载多智体编队与工具目录…</span>
+                </div>
+                {Array.from({ length: 3 }, (_, g) => (
+                  <div key={`ag-g-${g}`} className="space-y-1.5">
+                    <div className="h-3 w-32 animate-pulse rounded bg-surface" />
+                    {Array.from({ length: 3 }, (_, i) => (
+                      <div
+                        key={`ag-sk-${g}-${i}`}
+                        className="flex items-center justify-between gap-2.5 rounded-lg border border-border/50 bg-card/60 px-2.5 py-2.5"
+                        style={{ opacity: Math.max(0.4, 1 - (g * 3 + i) * 0.06) }}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div className="size-2 animate-pulse rounded-full bg-surface" />
+                          <div className="space-y-1.5">
+                            <div className="h-3.5 w-28 animate-pulse rounded bg-surface" />
+                            <div className="h-2.5 w-20 animate-pulse rounded bg-surface/80" />
+                          </div>
+                        </div>
+                        <div className="h-4 w-7 animate-pulse rounded bg-surface" />
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : activeAgents.length === 0 ? (
               <div className="space-y-3 px-2 py-8 text-center">
                 <p className="text-[13px] text-text-2">尚未初始化标准多智体编队</p>
                 <VoltButton size="sm" variant="primary" onClick={() => handleSyncPresets()}>
@@ -342,7 +370,34 @@ export default function AgentPlatformPage() {
 
           {/* Right Inline Inspector Editor */}
           <section className="min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
-            {selectedId === "new" ? (
+            {agentsLoading && activeAgents.length === 0 ? (
+              <div role="status" aria-busy="true" className="mx-auto max-w-[780px] space-y-5">
+                <div className="flex items-center justify-between border-b border-border pb-4">
+                  <div className="space-y-2">
+                    <div className="h-6 w-48 animate-pulse rounded-lg bg-surface" />
+                    <div className="h-3.5 w-72 animate-pulse rounded bg-surface/80" />
+                  </div>
+                  <div className="flex gap-2">
+                    <div className="h-8 w-20 animate-pulse rounded-lg bg-surface" />
+                    <div className="h-8 w-24 animate-pulse rounded-lg bg-surface" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {Array.from({ length: 3 }, (_, i) => (
+                    <div key={i} className="h-14 animate-pulse rounded-xl bg-surface/75" />
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  <div className="h-3.5 w-28 animate-pulse rounded bg-surface" />
+                  <div className="flex flex-wrap gap-2">
+                    {Array.from({ length: 6 }, (_, i) => (
+                      <div key={i} className="h-7 w-28 animate-pulse rounded-full bg-surface/80" />
+                    ))}
+                  </div>
+                </div>
+                <div className="h-44 animate-pulse rounded-xl bg-surface/70" />
+              </div>
+            ) : selectedId === "new" ? (
               <InlineAgentEditor
                 key="new-agent"
                 initial={null}

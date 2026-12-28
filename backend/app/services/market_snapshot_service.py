@@ -1,10 +1,12 @@
 """Whole-market ticker snapshot ingestion, L0 universe filtering, and Redis/DB cache."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import math
 import os
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -27,7 +29,10 @@ LEVERAGED_SUFFIX_RE = re.compile(r"(UP|DOWN|BULL|BEAR|[235][LS])$")
 # Process-local snapshot cache keyed by "{market_id}:{exchange}" -> (ts, list[dict], source_mode)
 _SNAPSHOT_CACHE: dict[str, tuple[float, list[dict[str, Any]], str]] = {}
 _FAILED_FETCH_UNTIL: dict[str, float] = {}
+_REFRESH_IN_FLIGHT: set[str] = set()
+_REFRESH_LOCK = threading.Lock()
 _REDIS_CLIENT = None
+_STALE_WHILE_REVALIDATE_MAX_S = 600.0
 
 
 def _proxy_from_env() -> str | None:
@@ -406,6 +411,108 @@ class MarketSnapshotService:
 
         return fetch_equity_batch_snapshots(market_id=market_id)
 
+    def _fetch_live_parts(
+        self,
+        *,
+        market_id: str,
+        exchange: str,
+        in_pytest: bool,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Fetch live crypto and equity tickers concurrently when market_id == 'all'."""
+        want_crypto = market_id in ("crypto", "all")
+        want_equity = market_id in ("a_share", "us_stock", "hk_stock", "all") and not in_pytest
+
+        def _do_crypto() -> tuple[list[dict[str, Any]], str]:
+            exchanges_to_try = [exchange]
+            if exchange.lower() == "binance" and not in_pytest:
+                exchanges_to_try.extend(["okx", "bitget"])
+            for cand_ex in exchanges_to_try:
+                try:
+                    live_crypto = self.fetch_live_crypto_tickers(exchange_id=cand_ex)
+                    if live_crypto:
+                        self.set_cached_snapshot(
+                            live_crypto,
+                            market_id="crypto",
+                            exchange=exchange,
+                            source_mode="live_exchange",
+                        )
+                        return live_crypto, cand_ex
+                except Exception as exc:
+                    logger.info("Full-market live fetch unavailable (%s/%s): %s", market_id, cand_ex, exc)
+            return [], exchange
+
+        def _do_equity() -> list[dict[str, Any]]:
+            try:
+                live_equities = self.fetch_live_equity_tickers(market_id=market_id)
+                if live_equities:
+                    for eq_mkt in ("a_share", "us_stock", "hk_stock"):
+                        sub = [r for r in live_equities if r.get("market_id") == eq_mkt]
+                        if sub:
+                            self.set_cached_snapshot(
+                                sub,
+                                market_id=eq_mkt,
+                                exchange=exchange,
+                                source_mode="live_exchange",
+                            )
+                    return live_equities
+            except Exception as exc:
+                logger.info("Equity live snapshot unavailable (%s): %s", market_id, exc)
+            return []
+
+        if want_crypto and want_equity:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_c = pool.submit(_do_crypto)
+                fut_e = pool.submit(_do_equity)
+                crypto_rows, used_ex = fut_c.result()
+                equity_rows = fut_e.result()
+            return [*crypto_rows, *equity_rows], used_ex
+
+        live_parts: list[dict[str, Any]] = []
+        used_exchange = exchange
+        if want_crypto:
+            crypto_rows, used_exchange = _do_crypto()
+            live_parts.extend(crypto_rows)
+        if want_equity:
+            live_parts.extend(_do_equity())
+        return live_parts, used_exchange
+
+    def _trigger_background_refresh(self, *, market_id: str, exchange: str) -> None:
+        cache_k = self.cache_key(market_id, exchange)
+        with _REFRESH_LOCK:
+            if cache_k in _REFRESH_IN_FLIGHT:
+                return
+            _REFRESH_IN_FLIGHT.add(cache_k)
+
+        def _worker() -> None:
+            try:
+                live_parts, used_exchange = self._fetch_live_parts(
+                    market_id=market_id,
+                    exchange=exchange,
+                    in_pytest=False,
+                )
+                if live_parts:
+                    _FAILED_FETCH_UNTIL.pop(cache_k, None)
+                    self.set_cached_snapshot(
+                        live_parts,
+                        market_id=market_id,
+                        exchange=used_exchange,
+                        source_mode="live_exchange",
+                    )
+                    if used_exchange != exchange:
+                        self.set_cached_snapshot(
+                            live_parts,
+                            market_id=market_id,
+                            exchange=exchange,
+                            source_mode="live_exchange",
+                        )
+                else:
+                    _FAILED_FETCH_UNTIL[cache_k] = time.time() + 45.0
+            finally:
+                with _REFRESH_LOCK:
+                    _REFRESH_IN_FLIGHT.discard(cache_k)
+
+        threading.Thread(target=_worker, daemon=True, name=f"snap-swr-{market_id}").start()
+
     def get_or_refresh_snapshot(
         self,
         *,
@@ -417,43 +524,30 @@ class MarketSnapshotService:
         allow_offline_benchmark: bool = False,
         persist_top_n: int = 80,
     ) -> dict[str, Any]:
-        """Return full-market snapshot with honest provenance and optional DB archival."""
+        """Return full-market snapshot with honest provenance, SWR caching, and parallel ingestion."""
         items, mode, ts = self.get_cached_snapshot(market_id=market_id, exchange=exchange)
         cache_k = self.cache_key(market_id, exchange)
         now_ts = time.time()
         skip_live = (not force_refresh) and (_FAILED_FETCH_UNTIL.get(cache_k, 0.0) > now_ts)
         in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
+        # Stale-While-Revalidate: if an expired local entry is still recent (<10m), serve immediately
+        # and refresh in background so UI loads in <10ms instead of blocking on upstream exchanges.
+        if not items and not force_refresh and not in_pytest:
+            stale_entry = _SNAPSHOT_CACHE.get(cache_k)
+            if stale_entry is not None:
+                stale_ts, stale_items, stale_mode = stale_entry
+                if stale_items and (now_ts - stale_ts <= _STALE_WHILE_REVALIDATE_MAX_S):
+                    items, mode, ts = stale_items, stale_mode, stale_ts
+                    if not skip_live:
+                        self._trigger_background_refresh(market_id=market_id, exchange=exchange)
+
         if (not items or force_refresh) and not skip_live:
-            live_parts: list[dict[str, Any]] = []
-            used_exchange = exchange
-
-            if market_id in ("crypto", "all"):
-                exchanges_to_try = [exchange]
-                if exchange.lower() == "binance" and not in_pytest:
-                    exchanges_to_try.extend(["okx", "bitget"])
-                for cand_ex in exchanges_to_try:
-                    try:
-                        live_crypto = self.fetch_live_crypto_tickers(exchange_id=cand_ex)
-                        if live_crypto:
-                            live_parts.extend(live_crypto)
-                            used_exchange = cand_ex
-                            self.set_cached_snapshot(live_crypto, market_id="crypto", exchange=exchange, source_mode="live_exchange")
-                            break
-                    except Exception as exc:
-                        logger.info("Full-market live fetch unavailable (%s/%s): %s", market_id, cand_ex, exc)
-
-            if market_id in ("a_share", "us_stock", "hk_stock", "all") and not in_pytest:
-                try:
-                    live_equities = self.fetch_live_equity_tickers(market_id=market_id)
-                    if live_equities:
-                        live_parts.extend(live_equities)
-                        for eq_mkt in ("a_share", "us_stock", "hk_stock"):
-                            sub = [r for r in live_equities if r.get("market_id") == eq_mkt]
-                            if sub:
-                                self.set_cached_snapshot(sub, market_id=eq_mkt, exchange=exchange, source_mode="live_exchange")
-                except Exception as exc:
-                    logger.info("Equity live snapshot unavailable (%s): %s", market_id, exc)
+            live_parts, used_exchange = self._fetch_live_parts(
+                market_id=market_id,
+                exchange=exchange,
+                in_pytest=in_pytest,
+            )
 
             if live_parts:
                 items = live_parts

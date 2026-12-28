@@ -394,13 +394,60 @@ export function OpportunityMatrixPanel({
               </thead>
               <tbody className="divide-y divide-border/35">
                 {loading && visibleRows.length === 0 ? (
-                  Array.from({ length: 6 }).map((_, idx) => (
-                    <tr key={`sk-${idx}`} aria-busy="true">
-                      <td colSpan={9} className="px-4 py-3">
-                        <div className="h-5 w-full animate-pulse rounded-lg bg-surface" />
+                  <>
+                    <tr>
+                      <td colSpan={9} className="px-4 py-2.5">
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-accent/25 bg-accent-soft/30 px-3.5 py-2 text-[12px] text-accent-text">
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <span className="size-2 animate-ping rounded-full bg-accent" />
+                            <span>正在拉取实时全市场行情快照并计算多因子机会评分…</span>
+                          </span>
+                          <span className="font-mono text-[10.5px] opacity-80">SYNCING</span>
+                        </div>
                       </td>
                     </tr>
-                  ))
+                    {Array.from({ length: 8 }).map((_, idx) => (
+                      <tr
+                        key={`sk-${idx}`}
+                        aria-busy="true"
+                        style={{ opacity: Math.max(0.35, 1 - idx * 0.08) }}
+                      >
+                        <td className="px-3 py-3 text-center">
+                          <div className="mx-auto size-4 animate-pulse rounded bg-surface" />
+                        </td>
+                        <td className="px-2 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="size-6 shrink-0 animate-pulse rounded-full bg-surface" />
+                            <div className="h-4 w-24 animate-pulse rounded bg-surface" />
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="h-3.5 w-14 animate-pulse rounded bg-surface" />
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="ml-auto h-4 w-16 animate-pulse rounded bg-surface" />
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="ml-auto h-4 w-14 animate-pulse rounded bg-surface" />
+                        </td>
+                        <td className="col-optional px-3 py-3">
+                          <div className="ml-auto h-3.5 w-10 animate-pulse rounded bg-surface" />
+                        </td>
+                        <td className="col-optional px-3 py-3">
+                          <div className="ml-auto h-3.5 w-14 animate-pulse rounded bg-surface" />
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="ml-auto h-4 w-10 animate-pulse rounded bg-surface" />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="ml-auto flex justify-end gap-1.5">
+                            <div className="h-6 w-12 animate-pulse rounded-full bg-surface" />
+                            <div className="h-6 w-10 animate-pulse rounded-full bg-surface" />
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </>
                 ) : loadError && visibleRows.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="px-6 py-14 text-center">

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -164,27 +165,35 @@ def _parse_list(raw: str | None) -> list[str]:
     return [item.strip().strip("'\"") for item in inner.split(",") if item.strip()]
 
 
-def load_agent_specs() -> dict[str, AgentSpec]:
+@lru_cache(maxsize=1)
+def _load_agent_specs_cached() -> tuple[tuple[str, AgentSpec], ...]:
     agents_dir = SPECS_ROOT / "agents"
-    specs: dict[str, AgentSpec] = {}
+    specs: list[tuple[str, AgentSpec]] = []
     if not agents_dir.is_dir():
-        return specs
+        return ()
     for md in sorted(agents_dir.glob("*.md")):
         meta, body = _parse_frontmatter(md.read_text(encoding="utf-8"))
         name = meta.get("name") or md.stem
-        specs[name] = AgentSpec(
-            name=name,
-            label=meta.get("label") or name,
-            description=meta.get("description") or "",
-            tier=meta.get("tier") or "fast",
-            tools=_parse_list(meta.get("tools")),
-            steps=max(1, int(meta.get("steps") or "4")),
-            instructions=body,
-            stage=BUILTIN_STAGE_MAP.get(name, "specialist"),
-            is_builtin=True,
-            enabled=True,
-        )
-    return specs
+        specs.append((
+            name,
+            AgentSpec(
+                name=name,
+                label=meta.get("label") or name,
+                description=meta.get("description") or "",
+                tier=meta.get("tier") or "fast",
+                tools=_parse_list(meta.get("tools")),
+                steps=max(1, int(meta.get("steps") or "4")),
+                instructions=body,
+                stage=BUILTIN_STAGE_MAP.get(name, "specialist"),
+                is_builtin=True,
+                enabled=True,
+            ),
+        ))
+    return tuple(specs)
+
+
+def load_agent_specs() -> dict[str, AgentSpec]:
+    return dict(_load_agent_specs_cached())
 
 
 def load_effective_agent_specs(db: Any | None = None) -> dict[str, AgentSpec]:
@@ -278,11 +287,12 @@ def load_effective_agent_specs(db: Any | None = None) -> dict[str, AgentSpec]:
     return specs
 
 
-def load_skill_specs() -> dict[str, SkillSpec]:
+@lru_cache(maxsize=1)
+def _load_skill_specs_cached() -> tuple[tuple[str, SkillSpec], ...]:
     skills_dir = SPECS_ROOT / "skills"
-    specs: dict[str, SkillSpec] = {}
+    specs: list[tuple[str, SkillSpec]] = []
     if not skills_dir.is_dir():
-        return specs
+        return ()
     for md in sorted(skills_dir.glob("*/SKILL.md")):
         meta, body = _parse_frontmatter(md.read_text(encoding="utf-8"))
         name = meta.get("name") or md.parent.name
@@ -293,17 +303,24 @@ def load_skill_specs() -> dict[str, SkillSpec]:
             if name == "short-term-catalyst-radar"
             else ["all"]
         )
-        specs[name] = SkillSpec(
-            name=name,
-            description=meta.get("description") or "",
-            markets=_parse_list(meta.get("markets")) or ["all"],
-            instructions=body,
-            tracks=_parse_list(meta.get("tracks")) or default_tracks,
-            enabled=True,
-            is_builtin=True,
-            db_id=None,
-        )
-    return specs
+        specs.append((
+            name,
+            SkillSpec(
+                name=name,
+                description=meta.get("description") or "",
+                markets=_parse_list(meta.get("markets")) or ["all"],
+                instructions=body,
+                tracks=_parse_list(meta.get("tracks")) or default_tracks,
+                enabled=True,
+                is_builtin=True,
+                db_id=None,
+            ),
+        ))
+    return tuple(specs)
+
+
+def load_skill_specs() -> dict[str, SkillSpec]:
+    return dict(_load_skill_specs_cached())
 
 
 def load_effective_skill_specs(db: Any | None = None, tenant_id: int | None = None) -> dict[str, SkillSpec]:

@@ -45,6 +45,8 @@ export interface RadarSuspectMatrixProps {
   marketHits: ScannerHitItem[];
   scoreList: ManipulationScore[];
   filteredCases: ManipulationCaseSummary[];
+  loading?: boolean;
+  casesLoading?: boolean;
   scopedAlerts: ManipulationAlertItem[];
   activeTargetSymbol: string;
   selectedCaseId: string | null;
@@ -118,6 +120,8 @@ export function RadarSuspectMatrix({
   marketHits,
   scoreList,
   filteredCases,
+  loading = false,
+  casesLoading = false,
   scopedAlerts,
   activeTargetSymbol,
   selectedCaseId,
@@ -366,7 +370,29 @@ export function RadarSuspectMatrix({
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {viewMode === "live" ? (
           liveSubTab === "tape" ? (
-            liveRows.length === 0 ? (
+            loading && liveRows.length === 0 ? (
+              <div role="status" aria-busy="true" className="space-y-2 p-1.5">
+                <div className="flex items-center gap-2 rounded-xl border border-accent/25 bg-accent-soft/30 px-3 py-2 text-[11.5px] text-accent-text">
+                  <span className="size-2 animate-ping rounded-full bg-accent" />
+                  <span>正在扫描全市场异动与识庄评分…</span>
+                </div>
+                {Array.from({ length: 7 }, (_, i) => (
+                  <div
+                    key={`radar-sk-${i}`}
+                    className="flex items-center gap-2.5 rounded-xl border border-border/40 bg-surface/50 px-2.5 py-2.5"
+                    style={{ opacity: Math.max(0.35, 1 - i * 0.1) }}
+                  >
+                    <div className="size-2 shrink-0 animate-pulse rounded-full bg-card" />
+                    <div className="size-6 shrink-0 animate-pulse rounded-full bg-card" />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="h-3.5 w-24 animate-pulse rounded bg-card" />
+                      <div className="h-2.5 w-16 animate-pulse rounded bg-card/80" />
+                    </div>
+                    <div className="h-5 w-10 animate-pulse rounded-full bg-card" />
+                  </div>
+                ))}
+              </div>
+            ) : liveRows.length === 0 ? (
               <EmptyState
                 compact
                 icon={<Radio />}
@@ -521,6 +547,22 @@ export function RadarSuspectMatrix({
               })}
             </div>
           )
+        ) : casesLoading && visibleCases.length === 0 ? (
+          <div role="status" aria-busy="true" className="space-y-2 p-1.5">
+            {Array.from({ length: 5 }, (_, i) => (
+              <div
+                key={`case-sk-${i}`}
+                className="space-y-2 rounded-xl border border-border/40 bg-surface/50 p-3"
+                style={{ opacity: Math.max(0.4, 1 - i * 0.12) }}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="h-3.5 w-24 animate-pulse rounded bg-card" />
+                  <div className="h-4 w-14 animate-pulse rounded-full bg-card" />
+                </div>
+                <div className="h-2.5 w-40 animate-pulse rounded bg-card/80" />
+              </div>
+            ))}
+          </div>
         ) : visibleCases.length === 0 ? (
           <EmptyState
             compact

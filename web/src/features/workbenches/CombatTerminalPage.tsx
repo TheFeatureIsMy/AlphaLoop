@@ -22,6 +22,7 @@ import {
   useHotspotsFeed,
   useManipulationCases,
   useManipulationScores,
+  useMarketSnapshot,
   useMarketStructure,
   useObservePaper,
   useOrdersPositions,
@@ -144,38 +145,10 @@ export default function CombatTerminalPage() {
   const closePaperMut = useClosePaperSignal();
   const refreshPaperMut = useRefreshPaperPositions();
 
-  // Verified backend contract: GET /api/v2/scanner/snapshot?market_id=...&sector_id=...&allow_offline_benchmark=...
-  const snapshotQ = useQuery({
-    queryKey: ["combat", "scanner-snapshot", market, localSector, demoMode],
-    queryFn: () => {
-      const qs = new URLSearchParams({
-        market_id: market,
-        sector_id: localSector,
-        limit: "100",
-        allow_offline_benchmark: demoMode ? "true" : "false",
-      });
-      return api.get<{
-        market_id: string;
-        sector_id: string;
-        source_mode: string;
-        total_pairs: number;
-        l0_eligible_pairs: number;
-        breadth?: MarketBreadthSummary;
-        sector_heatmap?: SectorHeatmapEntry[];
-        items: Array<{
-          symbol: string;
-          market_id: string;
-          sector_id?: string | null;
-          sector_name?: string | null;
-          price: number;
-          change_24h_pct: number;
-          quote_volume_24h: number;
-          volume_ratio: number;
-        }>;
-      }>(`/api/v2/scanner/snapshot?${qs.toString()}`);
-    },
+  // Shared market snapshot cache (reused across Combat / and Radar /radar for instant tab switches)
+  const snapshotQ = useMarketSnapshot(market, localSector, demoMode, {
+    limit: 100,
     refetchInterval: 15_000,
-    retry: false,
   });
 
   useEffect(() => {
@@ -658,6 +631,7 @@ export default function CombatTerminalPage() {
                 riskOverview={riskOverview}
                 breadth={breadth}
                 sectorHeatmap={sectorHeatmap}
+                marketLoading={snapshotQ.isLoading || (snapshotQ.isFetching && !breadth)}
                 localSector={localSector}
                 onSelectSector={setLocalSector}
                 onSelectSymbol={(sym) => inspectSymbol(sym, "chart")}
@@ -703,7 +677,7 @@ export default function CombatTerminalPage() {
             scanning={marketScanMut.isPending}
             isDeepScored={Boolean(lastScan && lastScan.preset_id === scanPreset && lastScan.hits.length > 0)}
             onRescanFactor={() => triggerFullMarketScan(demoMode, { forceRefresh: true, silent: false })}
-            loading={snapshotQ.isLoading}
+            loading={snapshotQ.isLoading || (snapshotQ.isFetching && opportunityRows.length === 0)}
             loadError={
               snapshotQ.isError
                 ? snapshotQ.error instanceof Error

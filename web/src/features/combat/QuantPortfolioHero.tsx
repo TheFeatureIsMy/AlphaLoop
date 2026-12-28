@@ -53,6 +53,7 @@ export interface QuantPortfolioHeroProps {
   riskOverview?: RiskOverviewResponse;
   breadth?: MarketBreadthSummary;
   sectorHeatmap: SectorHeatmapEntry[];
+  marketLoading?: boolean;
   localSector: string;
   onSelectSector: (sectorId: string) => void;
   onSelectSymbol: (sym: string) => void;
@@ -76,6 +77,7 @@ export function QuantPortfolioHero({
   riskOverview,
   breadth,
   sectorHeatmap,
+  marketLoading = false,
   localSector,
   onSelectSector,
   onSelectSymbol,
@@ -473,6 +475,34 @@ export function QuantPortfolioHero({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        ) : marketLoading ? (
+          <div role="status" aria-busy="true" className="space-y-2.5">
+            <div className="flex items-center justify-between text-[11.5px] text-text-3">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-1.5 animate-pulse rounded-full bg-accent" />
+                正在同步全市场行情与资金轮动…
+              </span>
+              <span className="font-mono text-[10.5px] text-text-3">LIVE</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {Array.from({ length: 6 }, (_, i) => (
+                <div
+                  key={`sec-sk-${i}`}
+                  className="space-y-2 rounded-xl border border-border/50 bg-surface/60 px-3 py-2.5"
+                  style={{ opacity: Math.max(0.45, 1 - i * 0.08) }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="h-3 w-16 animate-pulse rounded bg-card" />
+                    <div className="h-3 w-10 animate-pulse rounded bg-card" />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="h-2.5 w-12 animate-pulse rounded bg-card/80" />
+                    <div className="h-2.5 w-10 animate-pulse rounded bg-card/80" />
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         ) : (

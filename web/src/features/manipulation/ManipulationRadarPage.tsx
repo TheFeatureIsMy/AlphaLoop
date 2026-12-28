@@ -10,6 +10,7 @@ import {
   useManipulationScores,
   useManipulationSignals,
   useManipulationTrainingStats,
+  useMarketSnapshot,
   usePromoteScannerHit,
   usePushManipulationSignal,
   useRunMarketScan,
@@ -90,33 +91,18 @@ export default function ManipulationRadarPage() {
     };
   }, [qc]);
 
-  const { data: scores } = useManipulationScores();
+  const { data: scores, isLoading: scoresLoading } = useManipulationScores();
   // Always load ALL cases (active + historical) so Case Archive mode shows full historical forensics
-  const { data: allCases } = useManipulationCases(false);
+  const { data: allCases, isLoading: casesLoading } = useManipulationCases(false);
   const { data: radarOverview } = useManipulationRadar();
   const { data: alerts } = useManipulationAlerts();
   const { data: signalsData } = useManipulationSignals("conservative");
   const { data: trainingStats } = useManipulationTrainingStats();
   const { data: marketHitsResp } = useScannerHits(undefined, 20, market, radarSector);
 
-  const snapshotQ = useQuery({
-    queryKey: ["radar", "universe-snapshot", market, radarSector, demoMode],
-    queryFn: () => {
-      const qs = new URLSearchParams({
-        market_id: market,
-        sector_id: radarSector,
-        allow_offline_benchmark: String(demoMode),
-        limit: "36",
-      });
-      if (meta.quoteAsset !== "*") qs.set("quote_asset", meta.quoteAsset);
-      return api.get<{
-        source_mode: string;
-        breadth?: MarketBreadthSummary;
-        sector_heatmap?: SectorHeatmapEntry[];
-        items: ScannerHitItem[];
-      }>(`/api/v2/scanner/snapshot?${qs.toString()}`);
-    },
-    staleTime: 5_000,
+  // Share the cached market snapshot with Homepage / so navigating / -> /radar is instant!
+  const snapshotQ = useMarketSnapshot(market, radarSector, demoMode, {
+    limit: 100,
     refetchInterval: 12_000,
   });
 
@@ -468,6 +454,8 @@ export default function ManipulationRadarPage() {
               marketHits={marketHits}
               scoreList={scoreList}
               filteredCases={filteredCases}
+              loading={snapshotQ.isLoading || scoresLoading}
+              casesLoading={casesLoading}
               scopedAlerts={scopedAlerts}
               activeTargetSymbol={activeTargetSymbol}
               selectedCaseId={selectedCase?.id ?? null}

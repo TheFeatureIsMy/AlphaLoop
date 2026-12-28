@@ -333,6 +333,7 @@ export function useManipulationScores() {
     queryKey: ["manipulation", "scores"],
     queryFn: () => api.get<ManipulationScore[]>("/api/v2/manipulation/scores"),
     select: (d) => unwrapList<ManipulationScore>(d),
+    staleTime: 10_000,
     refetchInterval: 12_000,
   });
 }
@@ -344,6 +345,7 @@ export function useManipulationCases(activeOnly = true) {
     queryFn: () =>
       api.get<ManipulationCaseSummary[]>(`/api/v2/manipulation/cases?active_only=${activeOnly}`),
     select: (d) => unwrapList<ManipulationCaseSummary>(d),
+    staleTime: 12_000,
     refetchInterval: 15_000,
   });
 }
@@ -353,6 +355,7 @@ export function useManipulationCaseDetail(caseId: string | null) {
     queryKey: ["manipulation", "case", caseId],
     queryFn: () => api.get<ManipulationCaseDetail>(`/api/v2/manipulation/cases/${caseId}`),
     enabled: Boolean(caseId),
+    staleTime: 30_000,
   });
 }
 
@@ -364,6 +367,7 @@ export function useManipulationSimilarCases(caseId: string | null) {
         `/api/v2/manipulation/cases/${caseId}/similar?top_n=5`,
       ),
     enabled: Boolean(caseId),
+    staleTime: 60_000,
   });
 }
 
@@ -411,6 +415,7 @@ export function useManipulationTrainingStats() {
     placeholderData: keepPreviousData,
     queryKey: ["manipulation", "training-stats"],
     queryFn: () => api.get<ManipulationTrainingStats>("/api/v2/manipulation/training/stats"),
+    staleTime: 60_000,
   });
 }
 
@@ -591,9 +596,47 @@ export function useResearchRunBundle(runId: number | null, isRunning = false) {
 
 export function useAgents() {
   return useQuery({
-    placeholderData: keepPreviousData,    queryKey: ["agents", "list"],
+    placeholderData: keepPreviousData,
+    queryKey: ["agents", "list"],
     queryFn: () => api.get<AgentProfile[]>("/api/agents"),
-     select: (d) => unwrapList<AgentProfile>(d),
+    select: (d) => unwrapList<AgentProfile>(d),
+    staleTime: 60_000,
+  });
+}
+
+export interface MarketSnapshotResponse {
+  market_id: string;
+  sector_id: string;
+  source_mode: string;
+  total_pairs: number;
+  l0_eligible_pairs: number;
+  breadth?: import("./types").MarketBreadthSummary;
+  sector_heatmap?: import("./types").SectorHeatmapEntry[];
+  items: import("./types").ScannerHitItem[];
+}
+
+export function useMarketSnapshot(
+  market: string,
+  sector: string,
+  demoMode: boolean,
+  opts?: { limit?: number; refetchInterval?: number }
+) {
+  const limit = opts?.limit ?? 100;
+  return useQuery({
+    placeholderData: keepPreviousData,
+    queryKey: ["market-snapshot", market, sector, demoMode],
+    queryFn: () => {
+      const qs = new URLSearchParams({
+        market_id: market,
+        sector_id: sector,
+        limit: String(limit),
+        allow_offline_benchmark: demoMode ? "true" : "false",
+      });
+      return api.get<MarketSnapshotResponse>(`/api/v2/scanner/snapshot?${qs.toString()}`);
+    },
+    staleTime: 10_000,
+    refetchInterval: opts?.refetchInterval ?? 15_000,
+    retry: false,
   });
 }
 
@@ -1656,6 +1699,7 @@ export function useAgentTasks() {
     queryKey: ["agents", "tasks"],
     queryFn: () => api.get<{ tasks: AgentTask[] }>("/api/agents/tasks"),
     select: (d) => d.tasks ?? [],
+    staleTime: 10_000,
     refetchInterval: 10_000,
   });
 }
@@ -1706,8 +1750,10 @@ export function useCreateDailyReview() {
 // ── Manipulation Radar Extended Hooks ─────────────────────────────
 export function useManipulationRadar() {
   return useQuery({
+    placeholderData: keepPreviousData,
     queryKey: ["manipulation", "radar"],
     queryFn: () => api.get<ManipulationRadarOverview>("/api/v2/manipulation/radar"),
+    staleTime: 10_000,
     refetchInterval: 12_000,
   });
 }
@@ -1717,6 +1763,7 @@ export function useManipulationStrategyImpact(caseId: string | null) {
     queryKey: ["manipulation", "impact", caseId],
     queryFn: () => api.get<StrategyImpactResponse>(`/api/v2/manipulation/cases/${caseId}/strategy-impact`),
     enabled: !!caseId,
+    staleTime: 60_000,
   });
 }
 
@@ -1725,21 +1772,26 @@ export function useManipulationSimilar(caseId: string | null) {
     queryKey: ["manipulation", "similar", caseId],
     queryFn: () => api.get<{ case_id: string; similar: Record<string, unknown>[]; total: number }>(`/api/v2/manipulation/cases/${caseId}/similar`),
     enabled: !!caseId,
+    staleTime: 60_000,
   });
 }
 
 export function useManipulationAlerts() {
   return useQuery({
+    placeholderData: keepPreviousData,
     queryKey: ["manipulation", "alerts"],
     queryFn: async () => unwrapList<ManipulationAlertItem>(await api.get("/api/v2/manipulation/alerts?limit=20")),
+    staleTime: 10_000,
     refetchInterval: 12_000,
   });
 }
 
 export function useManipulationSignals(profile: "conservative" | "aggressive" = "conservative") {
   return useQuery({
+    placeholderData: keepPreviousData,
     queryKey: ["manipulation", "signals", profile],
     queryFn: () => api.get<{ signals: ManipulationSignalItem[]; total: number; state?: string }>(`/api/v2/manipulation/signals?user_profile=${profile}`),
+    staleTime: 12_000,
     refetchInterval: 15_000,
   });
 }

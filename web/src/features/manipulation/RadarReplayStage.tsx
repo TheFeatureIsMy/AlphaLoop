@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
   Check,
@@ -154,11 +154,13 @@ export function RadarReplayStage({
   );
 
   const candlesQ = useQuery({
+    placeholderData: keepPreviousData,
     queryKey: ["radar", "candles", symbol, effectiveTimeframe, effectiveLimit],
     queryFn: () =>
       api.get<{ candles: DeskCandle[] }>(
         `/api/v2/trace/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(effectiveTimeframe)}&limit=${effectiveLimit}`
       ),
+    staleTime: 30_000,
     retry: false,
     enabled: Boolean(symbol) && (viewMode === "live" || Boolean(activeCase)),
     refetchInterval: viewMode === "live" ? 15_000 : false,
@@ -870,6 +872,44 @@ export function RadarReplayStage({
         <div className="mt-4 h-[clamp(270px,36vh,400px)] overflow-hidden rounded-xl border border-border bg-card">
           {candles.length > 0 ? (
             <DeskChart candles={candles} priceLines={priceLines} markers={markers} volume />
+          ) : candlesQ.isLoading ? (
+            <div
+              role="status"
+              aria-busy="true"
+              className="relative flex h-full flex-col justify-between bg-surface/30 p-5"
+            >
+              <div className="flex items-center justify-between">
+                <div className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent-soft/35 px-3 py-1 text-[12px] font-medium text-accent-text">
+                  <span className="size-2 animate-ping rounded-full bg-accent" />
+                  <span>正在拉取 {symbol} 实时 K 线与微观识庄特征…</span>
+                </div>
+                <div className="h-3.5 w-24 animate-pulse rounded bg-surface" />
+              </div>
+
+              {/* Animated Candlestick Silhouette Skeleton */}
+              <div className="my-auto flex h-[150px] items-end justify-between gap-1.5 px-2">
+                {[38, 52, 46, 68, 74, 58, 62, 85, 79, 64, 70, 92, 81, 66, 72, 88, 76, 61, 69, 82, 74, 56, 63, 78].map(
+                  (h, idx) => (
+                    <div
+                      key={idx}
+                      className="flex flex-1 flex-col items-center justify-end gap-1"
+                      style={{ height: "100%", animationDelay: `${idx * 45}ms` }}
+                    >
+                      <div
+                        className="w-full max-w-[14px] animate-pulse rounded-sm bg-surface"
+                        style={{ height: `${h}%`, opacity: 0.45 + (idx % 3) * 0.16 }}
+                      />
+                    </div>
+                  )
+                )}
+              </div>
+
+              <div className="flex items-center justify-between border-t border-border/50 pt-2.5">
+                {Array.from({ length: 5 }, (_, i) => (
+                  <div key={i} className="h-2.5 w-12 animate-pulse rounded bg-surface" />
+                ))}
+              </div>
+            </div>
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 bg-surface/40 px-6 text-center">
               <EmptyState
