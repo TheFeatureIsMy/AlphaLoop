@@ -64,12 +64,41 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if scope.get("method") == "OPTIONS" or is_public_path(scope.get("path", "")):
+        if scope.get("method") == "OPTIONS":
             await self.app(scope, receive, send)
             return
 
         token = _extract_bearer(scope)
         payload = decode_token(token) if token else None
+
+        if is_public_path(scope.get("path", "")):
+            # Public/auth paths (such as /auth/invites and /auth/members) may still
+            # carry a valid Bearer token; hydrate tenant_id + ContextVar so
+            # PostgreSQL RLS policies on tenant_audit_logs & tenant tables succeed.
+            if (
+                payload
+                and payload.get("type") == "access"
+                and "sub" in payload
+                and is_device_session_active(payload.get("sid"))
+            ):
+                state = scope.setdefault("state", {})
+                state["user_id"] = payload["sub"]
+                tenant_id = None
+                if payload.get("tid"):
+                    state["tenant_id"] = payload["tid"]
+                    try:
+                        tenant_id = int(payload["tid"])
+                    except (TypeError, ValueError):
+                        tenant_id = None
+                context_token = set_current_tenant(tenant_id)
+                try:
+                    await self.app(scope, receive, send)
+                finally:
+                    reset_current_tenant(context_token)
+                return
+            await self.app(scope, receive, send)
+            return
+
         if not payload or payload.get("type") != "access" or "sub" not in payload:
             response = JSONResponse(
                 _UNAUTHORIZED_BODY,

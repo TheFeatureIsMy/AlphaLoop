@@ -307,10 +307,10 @@ export default function App() {
     return (
       <InviteAcceptPage
         token={inviteToken}
-        onDone={() => {
+        onDone={(loggedIn) => {
           window.history.replaceState({}, "", "/");
           setLaunched(true);
-          setAuthed(false);
+          setAuthed(Boolean(loggedIn));
         }}
       />
     );

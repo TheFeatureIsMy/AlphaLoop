@@ -659,23 +659,40 @@ function MembersSection() {
   const [role, setRole] = useState<Member["role"]>("viewer");
   const [message, setMessage] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<Member["role"]>("viewer");
+  const [inviteRole, setInviteRole] = useState<Member["role"]>("trader");
+  const [inviteMode, setInviteMode] = useState<"new_tenant" | "join_tenant">("new_tenant");
   const [inviteLink, setInviteLink] = useState("");
+  const [inviteCopied, setInviteCopied] = useState(false);
   const [inviteMessage, setInviteMessage] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
 
   async function createInvite() {
     setInviteMessage("");
     setInviteLink("");
+    setInviteCopied(false);
+    setInviteBusy(true);
     try {
-      const res = await api.post<{ invite_link: string; email_sent: boolean }>("/auth/invites", {
-        email: inviteEmail,
-        role: inviteRole,
+      const res = await api.post<{ token?: string; invite_link: string; email_sent: boolean; invite_mode?: string }>("/auth/invites", {
+        email: inviteEmail.trim(),
+        role: inviteMode === "new_tenant" ? "owner" : inviteRole,
+        invite_mode: inviteMode,
       });
-      setInviteLink(res.invite_link);
+      const shareUrl = res.token
+        ? `${window.location.origin}/?invite_token=${encodeURIComponent(res.token)}`
+        : res.invite_link;
+      setInviteLink(shareUrl);
       setInviteEmail("");
-      setInviteMessage(res.email_sent ? "邀请已发送（链接仍可复制）。" : "邀请已创建，请把链接发给对方（仅显示一次）。");
+      setInviteMessage(
+        res.email_sent
+          ? "邀请邮件已发送，也可以直接复制下方链接发给对方。"
+          : inviteMode === "new_tenant"
+          ? "已生成一次性独立空间注册链接（对方注册后拥有完全隔离的个人数据与密钥），复制发给对方即可。"
+          : "已生成一次性团队邀请链接（仅显示一次），复制发给对方即可加入当前工作区。"
+      );
     } catch (err) {
       setInviteMessage(err instanceof Error ? err.message : "创建邀请失败");
+    } finally {
+      setInviteBusy(false);
     }
   }
 
@@ -798,36 +815,66 @@ function MembersSection() {
       {message && <p className="mt-3 text-[12px] text-accent-text">{message}</p>}
 
       <div className="mt-6 border-t border-border pt-4">
-        <div className="font-mono text-[11px] uppercase tracking-[0.06em] text-text-3">邀请链接</div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-mono text-[11px] uppercase tracking-[0.06em] text-text-3">生成一次性邀请注册链接</div>
+          <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => setInviteMode("new_tenant")}
+              className={cn(
+                "rounded-md px-2.5 py-1 font-medium transition",
+                inviteMode === "new_tenant" ? "bg-accent text-on-accent font-semibold" : "text-text-2 hover:text-text"
+              )}
+            >
+              独立个人空间（推荐 · 数据隔离）
+            </button>
+            <button
+              type="button"
+              onClick={() => setInviteMode("join_tenant")}
+              className={cn(
+                "rounded-md px-2.5 py-1 font-medium transition",
+                inviteMode === "join_tenant" ? "bg-accent text-on-accent font-semibold" : "text-text-2 hover:text-text"
+              )}
+            >
+              加入当前团队
+            </button>
+          </div>
+        </div>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <input
-            placeholder="对方邮箱"
+            placeholder="对方邮箱（可选，留空可直接生成通用注册链接）"
             value={inviteEmail}
             onChange={(e) => setInviteEmail(e.target.value)}
-            className="min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-text focus:border-accent/60"
+            className="min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-text placeholder:text-text-3 focus:border-accent/60"
           />
-          <div className="w-32">
-            <VoltSelect
-              label="邀请角色"
-              value={inviteRole}
-              onChange={(v) => setInviteRole(v as Member["role"])}
-              options={ROLES.map((r) => ({ value: r, label: r }))}
-            />
-          </div>
-          <VoltButton variant="secondary" onClick={createInvite} disabled={!inviteEmail}>
-            创建邀请
+          {inviteMode === "join_tenant" && (
+            <div className="w-32">
+              <VoltSelect
+                label="邀请角色"
+                value={inviteRole}
+                onChange={(v) => setInviteRole(v as Member["role"])}
+                options={ROLES.map((r) => ({ value: r, label: r }))}
+              />
+            </div>
+          )}
+          <VoltButton variant="primary" onClick={createInvite} disabled={inviteBusy}>
+            {inviteBusy ? "生成中…" : "生成邀请链接"}
           </VoltButton>
         </div>
         {inviteMessage && <p className="mt-2 text-[12px] text-text-2">{inviteMessage}</p>}
         {inviteLink && (
-          <div className="mt-2 flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2">
-            <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-2">{inviteLink}</code>
+          <div className="mt-2 flex items-center gap-2 rounded-lg border border-accent/35 bg-surface px-3 py-2">
+            <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-text">{inviteLink}</code>
             <button
               type="button"
-              onClick={() => navigator.clipboard?.writeText(inviteLink)}
-              className="text-[11px] text-accent-text hover:opacity-70"
+              onClick={() => {
+                void navigator.clipboard?.writeText(inviteLink);
+                setInviteCopied(true);
+                window.setTimeout(() => setInviteCopied(false), 2500);
+              }}
+              className="shrink-0 rounded-md bg-accent-soft px-2.5 py-1 font-mono text-[11px] font-semibold text-accent-text hover:opacity-85"
             >
-              复制链接
+              {inviteCopied ? "已复制 ✓" : "复制链接"}
             </button>
           </div>
         )}

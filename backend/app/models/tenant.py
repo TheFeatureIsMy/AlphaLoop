@@ -96,8 +96,9 @@ class TenantInvite(Base):
     tenant_id = Column(
         Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True,
     )
-    email = Column(String(320), nullable=False, index=True)
+    email = Column(String(320), nullable=False, default="", index=True)
     role = Column(String(20), nullable=False, default="viewer")
+    invite_mode = Column(String(24), nullable=False, default="join_tenant", server_default="join_tenant")  # join_tenant | new_tenant
     token_hash = Column(String(64), nullable=False, unique=True, index=True)
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=_utcnow, nullable=False)

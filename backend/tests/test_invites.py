@@ -111,3 +111,55 @@ def test_invite_email_sent_when_smtp_configured(client, session, monkeypatch):
     assert sent["host"] == "smtp.test"
     assert sent["to"] == "mail@example.com"
     assert "https://app.test/?invite_token=" in sent["body"]
+
+
+def test_open_independent_tenant_invite_link_creates_isolated_workspace(client, session, monkeypatch):
+    """Admin can generate an email-free invite link that creates an isolated tenant for a friend."""
+    monkeypatch.setattr(settings, "auth_required", True)
+    inviter_tenant, _owner, headers = _setup(session)
+
+    # 1. Generate open link without knowing recipient email beforehand
+    created = client.post(
+        "/auth/invites",
+        json={"email": "", "invite_mode": "new_tenant"},
+        headers={**headers, "Origin": "https://alphaloop.example.com"},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["invite_mode"] == "new_tenant"
+    assert body["email"] == ""
+    assert body["email_sent"] is False
+    assert body["invite_link"].startswith("https://alphaloop.example.com/?invite_token=")
+    token = body["token"]
+
+    # 2. Public preview tells frontend that email input is required & mode is new_tenant
+    prev = client.get(f"/auth/invites/preview?token={token}")
+    assert prev.status_code == 200, prev.text
+    p = prev.json()
+    assert p["valid"] is True
+    assert p["requires_email"] is True
+    assert p["invite_mode"] == "new_tenant"
+
+    # 3. Friend registers with their own email & gets their own isolated tenant (NOT inviter's tenant!)
+    accepted = client.post(
+        "/auth/invites/accept",
+        json={
+            "token": token,
+            "username": "friend_trader",
+            "email": "friend@qq.com",
+            "password": "strongpassword123",
+        },
+    )
+    assert accepted.status_code == 201, accepted.text
+    acc = accepted.json()
+    assert acc["invite_mode"] == "new_tenant"
+    assert acc["tenant_id"] != inviter_tenant.id
+
+    # 4. Friend logs in as owner of their own isolated tenant
+    login = client.post("/auth/login", data={"username": "friend_trader", "password": "strongpassword123"})
+    assert login.status_code == 200
+    t_resp = client.get("/auth/tenant", headers={"Authorization": f"Bearer {login.json()['access_token']}"})
+    assert t_resp.status_code == 200
+    assert t_resp.json()["id"] == acc["tenant_id"]
+    assert t_resp.json()["role"] == "owner"
+
