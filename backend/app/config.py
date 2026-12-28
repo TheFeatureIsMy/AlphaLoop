@@ -128,6 +128,11 @@ class Settings(BaseSettings):
     # the full safety gate chain approves the request.
     live_small_enabled: bool = False
 
+    # Pluggable NautilusTrader Sidecar Execution Engine (per-tenant isolated container)
+    nautilus_sidecar_url: str = ""
+    nautilus_sidecar_secret: str = ""
+    nautilus_sidecar_timeout_s: float = 8.0
+
     log_level: str = "INFO"
     log_format: str = "json"
 

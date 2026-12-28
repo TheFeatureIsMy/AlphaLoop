@@ -12,6 +12,8 @@ export interface StrategyDeploymentItem {
   timeframe: string;
   broker_provider: "paper" | "okx" | "alpaca" | "futu" | "longport" | "qmt_bridge";
   execution_mode: "paper" | "broker_demo" | "live";
+  engine_driver?: "native_oms" | "nautilus_sidecar";
+  sidecar_metadata?: Record<string, unknown>;
   status: "active" | "paused" | "stopped";
   capital_budget: number;
   risk_per_trade_pct: number;
@@ -46,6 +48,7 @@ export function useCreateDeployment() {
       timeframe: string;
       broker_provider: string;
       execution_mode: string;
+      engine_driver?: "native_oms" | "nautilus_sidecar";
       capital_budget: number;
       risk_per_trade_pct: number;
       max_open_positions: number;
@@ -62,7 +65,7 @@ export function useControlDeployment() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, action }: { id: number; action: "pause" | "resume" | "stop" | "run-now" }) =>
-      api.post<{ deployment: StrategyDeploymentItem; evaluation?: Record<string, unknown> }>(
+      api.post<{ deployment: StrategyDeploymentItem; evaluation?: Record<string, unknown>; synced?: boolean }>(
         `/api/v2/execution/deployments/${id}/${action}`
       ),
     onSuccess: () => {
@@ -81,6 +84,45 @@ export function useDeleteDeployment() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["execution", "deployments"] });
     },
+  });
+}
+
+export interface ExecutionDriverInfo {
+  driver: "native_oms" | "nautilus_sidecar";
+  label: string;
+  status: string;
+  healthy: boolean;
+  configured?: boolean;
+  detail?: string;
+  best_for?: string;
+}
+
+export function useExecutionDriversStatus() {
+  return useQuery({
+    queryKey: ["execution", "drivers"],
+    queryFn: () =>
+      api.get<{ default_driver: string; drivers: ExecutionDriverInfo[] }>("/api/v2/execution/drivers"),
+    refetchInterval: 30_000,
+  });
+}
+
+export interface NautilusBundleResponse {
+  deployment_id: number;
+  tenant_id: number;
+  engine_driver: string;
+  strategy_filename: string;
+  strategy_class: string;
+  venue: string;
+  instrument_id: string;
+  bar_type: string;
+  strategy_code: string;
+  launch_command: string;
+}
+
+export function useFetchNautilusBundle() {
+  return useMutation({
+    mutationFn: (deploymentId: number) =>
+      api.get<NautilusBundleResponse>(`/api/v2/execution/deployments/${deploymentId}/nautilus-bundle`),
   });
 }
 

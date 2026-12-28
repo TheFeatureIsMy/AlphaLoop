@@ -12,15 +12,22 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.models.v3_execution import PriceAlertRule, StrategyDeployment, TradeJournalEntry
 from app.security.deps import get_current_tenant_id, parse_tenant_int, require_trader_role
 from app.services.alert_engine_service import AlertEngineService
 from app.services.backtest_robustness_service import export_dsl_to_python, run_robustness_suite
+from app.services.execution_drivers import (
+    NautilusSidecarDriver,
+    execution_driver_registry,
+    ingest_sidecar_fill,
+    verify_sidecar_signature,
+)
 from app.services.live_dsl_runner import LiveDSLStrategyRunner
 from app.services.order_ticket_notifier import normalize_market_id
 from app.services.portfolio_journal_service import PortfolioJournalService
@@ -41,6 +48,7 @@ class DeploymentCreateRequest(BaseModel):
     timeframe: str = Field(default="1h", max_length=16)
     broker_provider: Literal["paper", "okx", "alpaca", "futu", "longport", "qmt_bridge"] = "paper"
     execution_mode: Literal["paper", "broker_demo", "live"] = "paper"
+    engine_driver: Literal["native_oms", "nautilus_sidecar"] = "native_oms"
     capital_budget: float = Field(default=10000.0, gt=0)
     risk_per_trade_pct: float = Field(default=1.0, gt=0, le=15.0)
     max_open_positions: int = Field(default=3, ge=1, le=20)
@@ -123,6 +131,19 @@ class ExportPythonRequest(BaseModel):
     dsl: dict[str, Any]
 
 
+class SidecarFillCallbackRequest(BaseModel):
+    tenant_id: int | None = None
+    deployment_id: int
+    order_id: str = Field(min_length=1, max_length=96)
+    symbol: str = Field(min_length=1, max_length=48)
+    side: Literal["buy", "sell", "long", "short"]
+    qty: float = Field(gt=0)
+    price: float = Field(gt=0)
+    realized_pnl: float = 0.0
+    exit_price: float | None = None
+    notes: str = ""
+
+
 def _serialize_deployment(d: StrategyDeployment) -> dict[str, Any]:
     return {
         "id": d.id,
@@ -133,6 +154,8 @@ def _serialize_deployment(d: StrategyDeployment) -> dict[str, Any]:
         "timeframe": d.timeframe,
         "broker_provider": d.broker_provider,
         "execution_mode": d.execution_mode,
+        "engine_driver": d.engine_driver or "native_oms",
+        "sidecar_metadata": d.sidecar_metadata or {},
         "status": d.status,
         "capital_budget": d.capital_budget,
         "risk_per_trade_pct": d.risk_per_trade_pct,
@@ -168,6 +191,14 @@ def _serialize_alert(r: PriceAlertRule) -> dict[str, Any]:
 
 # ── 1. Managed Multi-Asset Strategy Deployments ──────────────────────
 
+@router.get("/api/v2/execution/drivers")
+async def get_execution_drivers_status(
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    return await execution_driver_registry.status_overview(tenant_id=tid)
+
+
 @router.get("/api/v2/execution/deployments")
 def list_deployments(
     db: Session = Depends(get_db),
@@ -181,7 +212,7 @@ def list_deployments(
 
 
 @router.post("/api/v2/execution/deployments", status_code=201)
-def create_deployment(
+async def create_deployment(
     body: DeploymentCreateRequest,
     db: Session = Depends(get_db),
     _trader=Depends(require_trader_role),
@@ -212,6 +243,7 @@ def create_deployment(
         timeframe=body.timeframe or str(dsl_data.get("timeframe") or "1h"),
         broker_provider=body.broker_provider,
         execution_mode=body.execution_mode,
+        engine_driver=body.engine_driver,
         status="active",
         capital_budget=body.capital_budget,
         risk_per_trade_pct=body.risk_per_trade_pct,
@@ -220,9 +252,73 @@ def create_deployment(
         take_profit_pct=body.take_profit_pct,
     )
     db.add(dep)
+    db.flush()
+    driver = execution_driver_registry.get(dep.engine_driver)
+    await driver.deploy(db, dep)
     db.commit()
     db.refresh(dep)
     return _serialize_deployment(dep)
+
+
+@router.get("/api/v2/execution/deployments/{deployment_id}/nautilus-bundle")
+def get_deployment_nautilus_bundle(
+    deployment_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    dep = db.get(StrategyDeployment, deployment_id)
+    if dep is None or dep.tenant_id != tid:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    return NautilusSidecarDriver().build_bundle(dep)
+
+
+@router.post("/api/v2/execution/sidecar/fills")
+async def receive_sidecar_fill_webhook(
+    request: Request,
+    x_alphaloop_timestamp: str | None = Header(default=None),
+    x_alphaloop_signature: str | None = Header(default=None),
+    x_alphaloop_tenant_id: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """HMAC-SHA256 authenticated fill telemetry callback from per-tenant Nautilus Sidecar."""
+    raw_body = await request.body()
+    if not verify_sidecar_signature(
+        settings.nautilus_sidecar_secret,
+        x_alphaloop_timestamp,
+        x_alphaloop_signature,
+        raw_body,
+    ):
+        raise HTTPException(status_code=401, detail="Invalid or missing sidecar HMAC signature")
+
+    payload = SidecarFillCallbackRequest.model_validate_json(raw_body)
+    hdr_tid = parse_tenant_int(x_alphaloop_tenant_id)
+    effective_tid = hdr_tid if hdr_tid is not None else payload.tenant_id
+    if effective_tid is not None:
+        from sqlalchemy import text
+        try:
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                db.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(effective_tid)})
+        except Exception:
+            pass
+    try:
+        result = ingest_sidecar_fill(
+            db,
+            tenant_id=effective_tid,
+            deployment_id=payload.deployment_id,
+            order_id=payload.order_id,
+            symbol=payload.symbol,
+            side=payload.side,
+            qty=payload.qty,
+            price=payload.price,
+            realized_pnl=payload.realized_pnl,
+            exit_price=payload.exit_price,
+            notes=payload.notes,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Deployment not found for tenant")
+    db.commit()
+    return result
 
 
 @router.post("/api/v2/execution/deployments/{deployment_id}/{action}")
@@ -238,25 +334,16 @@ async def control_deployment(
     if dep is None or dep.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Deployment not found")
 
-    if action == "pause":
-        dep.status = "paused"
-        db.commit()
-        return {"deployment": _serialize_deployment(dep), "action": "paused"}
-    if action == "resume":
-        dep.status = "active"
-        dep.last_error = None
-        db.commit()
-        return {"deployment": _serialize_deployment(dep), "action": "resumed"}
-    if action == "stop":
-        dep.status = "stopped"
-        db.commit()
-        return {"deployment": _serialize_deployment(dep), "action": "stopped"}
-
-    # run-now: immediate evaluation cycle
-    res = await LiveDSLStrategyRunner().evaluate_deployment(db, dep, dry_evaluate=False)
+    driver = execution_driver_registry.get(dep.engine_driver)
+    driver_res = await driver.control(db, dep, action)
     db.commit()
     db.refresh(dep)
-    return {"deployment": _serialize_deployment(dep), "evaluation": res}
+    out: dict[str, Any] = {"deployment": _serialize_deployment(dep), "action": driver_res.get("action", action)}
+    if "evaluation" in driver_res:
+        out["evaluation"] = driver_res["evaluation"]
+    if "synced" in driver_res:
+        out["synced"] = driver_res["synced"]
+    return out
 
 
 @router.delete("/api/v2/execution/deployments/{deployment_id}")

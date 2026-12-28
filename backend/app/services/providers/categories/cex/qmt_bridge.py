@@ -154,9 +154,11 @@ class QMTBridgeProvider:
         order_type: str = "limit",
         limit_price: float | None = None,
         time_in_force: str = "day",
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
     ) -> dict[str, Any]:
         cfg = self.config_schema.model_validate(config or {})
-        body = {
+        body: dict[str, Any] = {
             "account_id": cfg.account_id,
             "symbol": symbol.strip().upper(),
             "side": side.lower(),
@@ -164,7 +166,12 @@ class QMTBridgeProvider:
             "order_type": order_type.lower(),
             "price": limit_price,
         }
+        if stop_loss is not None:
+            body["stop_loss"] = stop_loss
+        if take_profit is not None:
+            body["take_profit"] = take_profit
         raw = await self._call("POST", "/orders", credentials, config, payload=body)
+        has_bracket = bool(stop_loss or take_profit)
         return {
             "provider": self.provider_name,
             "order_id": str(raw.get("order_id") or ""),
@@ -172,6 +179,10 @@ class QMTBridgeProvider:
             "side": body["side"],
             "order_type": body["order_type"],
             "qty": float(qty),
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "bracket_attached": bool(raw.get("bracket_attached", has_bracket)),
+            "bracket_mode": str(raw.get("bracket_mode") or ("broker_bridge" if has_bracket else "none")),
             "status": str(raw.get("status") or "submitted"),
         }
 

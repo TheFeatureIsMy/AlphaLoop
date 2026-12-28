@@ -43,6 +43,7 @@ export function V3RobustnessAndDeployPanel({
   const [report, setReport] = useState<RobustnessResponse | null>(null);
   const [showDeploy, setShowDeploy] = useState(false);
   const [broker, setBroker] = useState("paper");
+  const [engineDriver, setEngineDriver] = useState<"native_oms" | "nautilus_sidecar">("native_oms");
   const [budget, setBudget] = useState(String(Math.max(1000, initialCapital || 10000)));
   const [riskPct, setRiskPct] = useState("1.0");
   const [slPct, setSlPct] = useState("3.0");
@@ -103,6 +104,7 @@ export function V3RobustnessAndDeployPanel({
         timeframe: timeframe || "1h",
         broker_provider: broker,
         execution_mode: broker === "paper" ? "paper" : "broker_demo",
+        engine_driver: engineDriver,
         capital_budget: Number(budget) || 10000,
         risk_per_trade_pct: Number(riskPct) || 1.0,
         max_open_positions: 3,
@@ -275,6 +277,17 @@ export function V3RobustnessAndDeployPanel({
           }
         >
           <div className="grid grid-cols-2 gap-3 font-mono text-[12px]">
+            <div className="col-span-2">
+              <label className="mb-1 block text-[11px] text-text-3">执行引擎驱动</label>
+              <select
+                value={engineDriver}
+                onChange={(e) => setEngineDriver(e.target.value as "native_oms" | "nautilus_sidecar")}
+                className="h-9 w-full rounded-xl border border-border bg-surface px-3 text-text"
+              >
+                <option value="native_oms">Native OMS 轻量多资产（自带交易所原生止盈止损挂单）</option>
+                <option value="nautilus_sidecar">NautilusTrader Sidecar（每租户独立容器 · 专业事件驱动实盘引擎）</option>
+              </select>
+            </div>
             <div className="col-span-2">
               <label className="mb-1 block text-[11px] text-text-3">目标执行通道</label>
               <select

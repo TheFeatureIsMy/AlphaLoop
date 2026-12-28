@@ -211,6 +211,8 @@ class LongPortProvider:
         order_type: str = "market",
         limit_price: float | None = None,
         time_in_force: str = "day",
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
     ) -> dict[str, Any]:
         lp_type = "LO" if order_type.lower() == "limit" else "MO"
         body: dict[str, Any] = {
@@ -230,6 +232,10 @@ class LongPortProvider:
             "side": side.lower(),
             "order_type": order_type.lower(),
             "qty": float(qty),
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "bracket_attached": False,
+            "bracket_mode": "control_plane_managed" if (stop_loss or take_profit) else "none",
             "status": "submitted",
         }
 

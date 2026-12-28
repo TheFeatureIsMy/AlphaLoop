@@ -178,6 +178,8 @@ async def submit_broker_order(
             pos_side=body.pos_side,
             tgt_ccy=body.tgt_ccy,
             reduce_only=body.reduce_only,
+            stop_loss=body.stop_loss,
+            take_profit=body.take_profit,
         )
     except BrokerRiskBlockedError as exc:
         raise HTTPException(status_code=423, detail=redact_secrets(str(exc)))

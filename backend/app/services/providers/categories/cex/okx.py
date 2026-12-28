@@ -602,6 +602,8 @@ class OKXProvider:
         pos_side: str | None = None,
         tgt_ccy: str | None = None,
         reduce_only: bool = False,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
     ) -> dict[str, Any]:
         """POST /api/v5/trade/order following official OKX v5 rules.
 
@@ -689,6 +691,45 @@ class OKXProvider:
                 if reduce_only:
                     body["reduceOnly"] = True
 
+        # Attach exchange-native OCO / TP-SL protection via OKX v5 attachAlgoOrds
+        bracket_attached = False
+        attached_sl: float | None = None
+        attached_tp: float | None = None
+        if not reduce_only and (stop_loss is not None or take_profit is not None):
+            if stop_loss is not None and take_profit is not None:
+                if side_l == "buy" and stop_loss >= take_profit:
+                    raise ValueError("做多订单止损价 (stop_loss) 必须低于止盈价 (take_profit)")
+                if side_l == "sell" and stop_loss <= take_profit:
+                    raise ValueError("做空订单止损价 (stop_loss) 必须高于止盈价 (take_profit)")
+            if limit_price is not None and limit_price > 0:
+                if side_l == "buy":
+                    if stop_loss is not None and stop_loss >= limit_price:
+                        raise ValueError("做多限价单止损价必须低于入场限价")
+                    if take_profit is not None and take_profit <= limit_price:
+                        raise ValueError("做多限价单止盈价必须高于入场限价")
+                else:
+                    if stop_loss is not None and stop_loss <= limit_price:
+                        raise ValueError("做空限价单止损价必须高于入场限价")
+                    if take_profit is not None and take_profit >= limit_price:
+                        raise ValueError("做空限价单止盈价必须低于入场限价")
+
+            algo_leg: dict[str, Any] = {}
+            if stop_loss is not None and stop_loss > 0:
+                sl_q = _quantize_step(stop_loss, tick_sz)
+                algo_leg["slTriggerPx"] = sl_q
+                algo_leg["slOrdPx"] = "-1"  # Market execution on stop trigger
+                algo_leg["slTriggerPxType"] = "last"
+                attached_sl = float(sl_q)
+            if take_profit is not None and take_profit > 0:
+                tp_q = _quantize_step(take_profit, tick_sz)
+                algo_leg["tpTriggerPx"] = tp_q
+                algo_leg["tpOrdPx"] = "-1"  # Market execution on take-profit trigger
+                algo_leg["tpTriggerPxType"] = "last"
+                attached_tp = float(tp_q)
+            if algo_leg:
+                body["attachAlgoOrds"] = [algo_leg]
+                bracket_attached = True
+
         raw = await self._request("POST", "/api/v5/trade/order", credentials, config, payload=body)
         row = (raw.get("data") or [{}])[0]
         s_code = str(row.get("sCode") or "0")
@@ -706,6 +747,10 @@ class OKXProvider:
             "order_type": okx_ord_type,
             "qty": float(sz_str),
             "limit_price": float(body["px"]) if "px" in body else None,
+            "stop_loss": attached_sl,
+            "take_profit": attached_tp,
+            "bracket_attached": bracket_attached,
+            "bracket_mode": "exchange_native" if bracket_attached else "none",
             "status": "submitted",
         }
 

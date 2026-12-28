@@ -211,6 +211,8 @@ class LiveDSLStrategyRunner:
             order_type="market",
             provider_name=deployment.broker_provider,
             reduce_only=reduce_only,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
         )
 
     async def run_cycle(self) -> int:
@@ -218,7 +220,10 @@ class LiveDSLStrategyRunner:
         try:
             active = (
                 db.query(StrategyDeployment)
-                .filter(StrategyDeployment.status == "active")
+                .filter(
+                    StrategyDeployment.status == "active",
+                    (StrategyDeployment.engine_driver == "native_oms") | (StrategyDeployment.engine_driver.is_(None)),
+                )
                 .order_by(StrategyDeployment.id.asc())
                 .limit(50)
                 .all()

@@ -476,6 +476,8 @@ class FutuProvider:
         order_type: str = "market",
         limit_price: float | None = None,
         time_in_force: str = "day",
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
     ) -> dict[str, Any]:
         cfg = self.config_schema.model_validate(config or {})
         futu_code = normalize_futu_code(symbol)
@@ -514,6 +516,10 @@ class FutuProvider:
                         "side": side.lower(),
                         "order_type": order_type.lower(),
                         "qty": float(qty),
+                        "stop_loss": stop_loss,
+                        "take_profit": take_profit,
+                        "bracket_attached": False,
+                        "bracket_mode": "control_plane_managed" if (stop_loss or take_profit) else "none",
                         "status": str(row.get("order_status") or "submitted"),
                     }
                 finally:
@@ -534,8 +540,11 @@ class FutuProvider:
                     "qty": qty,
                     "order_type": order_type.lower(),
                     "limit_price": limit_price,
+                    "stop_loss": stop_loss,
+                    "take_profit": take_profit,
                 },
             )
+            has_bracket = bool(stop_loss or take_profit)
             return {
                 "provider": self.provider_name,
                 "order_id": str(raw.get("order_id") or ""),
@@ -543,6 +552,10 @@ class FutuProvider:
                 "side": side.lower(),
                 "order_type": order_type.lower(),
                 "qty": float(qty),
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "bracket_attached": bool(raw.get("bracket_attached", has_bracket)),
+                "bracket_mode": str(raw.get("bracket_mode") or ("broker_bridge" if has_bracket else "none")),
                 "status": str(raw.get("status") or "submitted"),
             }
 

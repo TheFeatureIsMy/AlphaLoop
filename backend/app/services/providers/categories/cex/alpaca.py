@@ -189,16 +189,45 @@ class AlpacaProvider:
         order_type: str = "market",
         limit_price: float | None = None,
         time_in_force: str = "day",
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
     ) -> dict[str, Any]:
+        side_l = side.lower()
+        tif_l = time_in_force.lower()
+        if tif_l not in ("day", "gtc", "ioc", "fok"):
+            tif_l = "day"
+
         body: dict[str, Any] = {
             "symbol": _normalize_alpaca_symbol(symbol),
             "qty": str(qty),
-            "side": side.lower(),
+            "side": side_l,
             "type": order_type.lower(),
-            "time_in_force": time_in_force.lower(),
+            "time_in_force": tif_l,
         }
         if order_type.lower() == "limit" and limit_price is not None:
-            body["limit_price"] = str(limit_price)
+            body["limit_price"] = str(round(float(limit_price), 4))
+
+        bracket_attached = False
+        order_class = "simple"
+        if stop_loss is not None or take_profit is not None:
+            if stop_loss is not None and take_profit is not None:
+                if side_l == "buy" and stop_loss >= take_profit:
+                    raise ValueError("做多订单止损价 (stop_loss) 必须低于止盈价 (take_profit)")
+                if side_l == "sell" and stop_loss <= take_profit:
+                    raise ValueError("做空订单止损价 (stop_loss) 必须高于止盈价 (take_profit)")
+                order_class = "bracket"
+            else:
+                order_class = "oto"
+            # Alpaca bracket/oto orders only allow day or gtc time_in_force
+            if body["time_in_force"] not in ("day", "gtc"):
+                body["time_in_force"] = "gtc"
+            body["order_class"] = order_class
+            if stop_loss is not None and stop_loss > 0:
+                body["stop_loss"] = {"stop_price": str(round(float(stop_loss), 4))}
+            if take_profit is not None and take_profit > 0:
+                body["take_profit"] = {"limit_price": str(round(float(take_profit), 4))}
+            bracket_attached = True
+
         raw = await self._request_json("POST", "/v2/orders", credentials, config, payload=body)
         return {
             "provider": self.provider_name,
@@ -206,7 +235,12 @@ class AlpacaProvider:
             "symbol": str(raw.get("symbol") or body["symbol"]),
             "side": str(raw.get("side") or body["side"]),
             "order_type": str(raw.get("type") or body["type"]),
+            "order_class": str(raw.get("order_class") or order_class),
             "qty": float(raw.get("qty") or qty),
+            "stop_loss": float(stop_loss) if (bracket_attached and stop_loss) else None,
+            "take_profit": float(take_profit) if (bracket_attached and take_profit) else None,
+            "bracket_attached": bracket_attached,
+            "bracket_mode": "exchange_native" if bracket_attached else "none",
             "status": str(raw.get("status") or "accepted"),
         }
 

@@ -38,6 +38,8 @@ class StrategyDeployment(Base):
     timeframe = Column(String(16), nullable=False, default="1h")
     broker_provider = Column(String(32), nullable=False, default="paper")  # paper | okx | alpaca | futu | longport | qmt_bridge
     execution_mode = Column(String(24), nullable=False, default="paper")  # paper | broker_demo | live
+    engine_driver = Column(String(32), nullable=False, default="native_oms", server_default="native_oms")  # native_oms | nautilus_sidecar
+    sidecar_metadata = Column(JSON, nullable=False, default=dict)
     status = Column(String(24), nullable=False, default="active", index=True)  # active | paused | stopped
     capital_budget = Column(Float, nullable=False, default=10000.0)
     risk_per_trade_pct = Column(Float, nullable=False, default=1.0)

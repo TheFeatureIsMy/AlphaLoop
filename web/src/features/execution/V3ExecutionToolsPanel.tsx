@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AlertTriangle, Calculator, Cpu, Pause, Play, Rocket, Square, Trash2 } from "lucide-react";
+import { AlertTriangle, Calculator, Cpu, Download, Pause, Play, Rocket, ShieldCheck, Square, Trash2 } from "lucide-react";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
@@ -10,6 +10,8 @@ import { useToast } from "@/lib/toast";
 import {
   useControlDeployment,
   useDeleteDeployment,
+  useExecutionDriversStatus,
+  useFetchNautilusBundle,
   usePaperBrokerAccount,
   usePositionSizer,
   useStrategyDeployments,
@@ -29,6 +31,8 @@ export function V3ExecutionToolsPanel() {
 
   const { data: paperAccount } = usePaperBrokerAccount();
   const { data: depData } = useStrategyDeployments();
+  const { data: driversData } = useExecutionDriversStatus();
+  const fetchNautilusBundle = useFetchNautilusBundle();
   const controlDep = useControlDeployment();
   const deleteDep = useDeleteDeployment();
   const sizer = usePositionSizer();
@@ -99,16 +103,21 @@ export function V3ExecutionToolsPanel() {
         order_type: "limit",
         limit_price: sizeRes.entry_price,
         provider_name: provider === "auto" ? undefined : provider,
-        ...(provider === "paper"
-          ? { stop_loss: sizeRes.stop_loss, take_profit: sizeRes.take_profit ?? undefined }
-          : {}),
+        stop_loss: sizeRes.stop_loss,
+        take_profit: sizeRes.take_profit ?? undefined,
       } as Parameters<typeof submitOrder.mutate>[0],
       {
         onSuccess: (res) => {
-          const r = (res ?? {}) as { provider?: string; order_id?: string };
+          const r = (res ?? {}) as { provider?: string; order_id?: string; bracket_mode?: string };
+          const bracketNote =
+            r.bracket_mode === "exchange_native"
+              ? " · 已挂交易所端原生止盈止损单"
+              : r.bracket_mode === "broker_bridge"
+              ? " · 已透传至券商网关止损"
+              : "";
           notify(
-            "风控定仓委托已提交",
-            `${(r.provider || provider).toUpperCase()} · ${sizeRes.symbol} × ${sizeRes.recommended_qty} (#${r.order_id ?? "ok"})`,
+            "风控定仓联动单已提交",
+            `${(r.provider || provider).toUpperCase()} · ${sizeRes.symbol} × ${sizeRes.recommended_qty} (#${r.order_id ?? "ok"})${bracketNote}`,
             "bull"
           );
         },
@@ -118,6 +127,27 @@ export function V3ExecutionToolsPanel() {
   };
 
   const deployments = depData?.deployments ?? [];
+  const nautilusDriver = driversData?.drivers?.find((d) => d.driver === "nautilus_sidecar");
+
+  const handleDownloadNautilus = (depId: number) => {
+    fetchNautilusBundle.mutate(depId, {
+      onSuccess: (bundle) => {
+        const blob = new Blob([bundle.strategy_code], { type: "text/x-python;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = bundle.strategy_filename;
+        a.click();
+        URL.revokeObjectURL(url);
+        notify(
+          "NautilusTrader 策略包已导出",
+          `${bundle.strategy_filename}（启动命令：${bundle.launch_command}）`,
+          "bull"
+        );
+      },
+      onError: (e) => notify("导出 Nautilus 策略失败", e instanceof Error ? e.message : "请重试", "bear"),
+    });
+  };
 
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -303,7 +333,7 @@ export function V3ExecutionToolsPanel() {
 
       {/* Right: Managed Multi-Asset Automated DSL Strategy Deployments */}
       <VoltCard className="p-5 xl:col-span-6">
-        <div className="mb-3 flex items-center justify-between border-b border-border pb-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
           <div className="flex items-center gap-2">
             <Cpu className="size-4 text-accent-text" />
             <div>
@@ -311,9 +341,25 @@ export function V3ExecutionToolsPanel() {
                 统一多资产自动策略托管 ({deployments.length})
               </div>
               <div className="text-[11.5px] text-text-3">
-                原生 LiveDSLRunner 驱动，摆脱 Freqtrade 限制，直接托管运行至 OKX / Alpaca / 富途 / 模拟盘
+                支持 Native OMS（带交易所原生止盈止损）与 NautilusTrader Sidecar 专业实盘引擎双驱动
               </div>
             </div>
+          </div>
+          <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
+            <span className="inline-flex items-center gap-1 rounded-md border border-ok/35 bg-ok-soft px-2 py-0.5 text-ok">
+              <ShieldCheck className="size-3" /> Bracket SL/TP
+            </span>
+            <span
+              title={nautilusDriver?.detail || "NautilusTrader Sidecar 状态"}
+              className={cn(
+                "rounded-md border px-2 py-0.5",
+                nautilusDriver?.healthy
+                  ? "border-ok/35 bg-ok-soft text-ok"
+                  : "border-border bg-surface text-text-3"
+              )}
+            >
+              Nautilus: {nautilusDriver?.healthy ? "ONLINE" : "STANDBY"}
+            </span>
           </div>
         </div>
 
@@ -352,6 +398,16 @@ export function V3ExecutionToolsPanel() {
                       <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[10px] text-accent-text">
                         {dep.broker_provider.toUpperCase()} · {dep.timeframe}
                       </span>
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase",
+                          dep.engine_driver === "nautilus_sidecar"
+                            ? "bg-violet/15 text-violet"
+                            : "bg-surface-2 text-text-2"
+                        )}
+                      >
+                        {dep.engine_driver === "nautilus_sidecar" ? "NAUTILUS" : "NATIVE"}
+                      </span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-3">
                       <span>{dep.symbols.join(", ")}</span>
@@ -375,8 +431,14 @@ export function V3ExecutionToolsPanel() {
                           {
                             onSuccess: (res) =>
                               notify(
-                                "立即评估完成",
-                                `${dep.name} · 信号 ${String(res.evaluation?.signal ?? "hold")}`,
+                                dep.engine_driver === "nautilus_sidecar" ? "Sidecar 同步完成" : "立即评估完成",
+                                `${dep.name} · ${
+                                  dep.engine_driver === "nautilus_sidecar"
+                                    ? res.synced
+                                      ? "已推送至 Nautilus 容器"
+                                      : "Sidecar 离线（可点击右侧下载策略包）"
+                                    : `信号 ${String(res.evaluation?.signal ?? "hold")}`
+                                }`,
                                 "bull"
                               ),
                             onError: (e) => notify("评估失败", e instanceof Error ? e.message : "请重试", "bear"),
@@ -384,8 +446,16 @@ export function V3ExecutionToolsPanel() {
                         )
                       }
                     >
-                      立即评估
+                      {dep.engine_driver === "nautilus_sidecar" ? "同步容器" : "立即评估"}
                     </VoltButton>
+                    <button
+                      type="button"
+                      title="导出 NautilusTrader 专业实盘策略文件"
+                      onClick={() => handleDownloadNautilus(dep.id)}
+                      className="inline-flex size-7 items-center justify-center rounded-lg border border-border bg-card text-text-2 hover:text-accent-text"
+                    >
+                      <Download className="size-3.5" />
+                    </button>
                     <button
                       type="button"
                       title={running ? "暂停" : "恢复"}

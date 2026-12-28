@@ -1,0 +1,40 @@
+# Per-Tenant Isolated NautilusTrader Sidecar Overlay
+# Usage:
+#   TENANT_ID=1 NAUTILUS_SIDECAR_SECRET=<32-byte-hex> \
+#   ALPHALOOP_CONTROL_PLANE_URL=https://api.alphaloop.example.com \
+#   docker compose -f docker-compose.nautilus.yml up -d --build
+
+services:
+  nautilus-sidecar:
+    build:
+      context: ./sidecar/nautilus
+      dockerfile: Dockerfile
+    container_name: alphaloop-nautilus-t${TENANT_ID:-1}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    environment:
+      TENANT_ID: "${TENANT_ID:-1}"
+      NAUTILUS_SIDECAR_SECRET: "${NAUTILUS_SIDECAR_SECRET:?NAUTILUS_SIDECAR_SECRET is required}"
+      ALPHALOOP_CONTROL_PLANE_URL: "${ALPHALOOP_CONTROL_PLANE_URL:-http://api:8000}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      # Exchange credentials for this single isolated tenant ONLY (trade-only, IP-whitelisted, no withdraw)
+      OKX_API_KEY: "${OKX_API_KEY:-}"
+      OKX_API_SECRET: "${OKX_API_SECRET:-}"
+      OKX_API_PASSPHRASE: "${OKX_API_PASSPHRASE:-}"
+      BINANCE_API_KEY: "${BINANCE_API_KEY:-}"
+      BINANCE_API_SECRET: "${BINANCE_API_SECRET:-}"
+    ports:
+      - "127.0.0.1:${NAUTILUS_PORT:-8900}:8900"
+    volumes:
+      - nautilus_tenant_data:/var/lib/nautilus/strategies
+
+volumes:
+  nautilus_tenant_data:

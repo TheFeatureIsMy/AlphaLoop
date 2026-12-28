@@ -170,6 +170,8 @@ class BrokerExecutionService:
         pos_side: str | None = None,
         tgt_ccy: str | None = None,
         reduce_only: bool = False,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
     ) -> dict[str, Any]:
         fw = AccountRiskFirewall()
         state = await fw.check("default", tenant_id=tenant_id)
@@ -203,6 +205,11 @@ class BrokerExecutionService:
             "limit_price": limit_price,
             "time_in_force": time_in_force,
         }
+        if not reduce_only:
+            if stop_loss is not None and stop_loss > 0:
+                order_kwargs["stop_loss"] = stop_loss
+            if take_profit is not None and take_profit > 0:
+                order_kwargs["take_profit"] = take_profit
         if row.provider_name == "okx":
             order_kwargs["td_mode"] = td_mode
             order_kwargs["pos_side"] = pos_side

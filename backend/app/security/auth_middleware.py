@@ -28,6 +28,7 @@ PUBLIC_PATHS = {
     "/favicon.ico",
     "/api/v1/billing/plans",
     "/api/v1/billing/webhook",
+    "/api/v2/execution/sidecar/fills",
 }
 PUBLIC_PREFIXES = ("/auth/",)
 
