@@ -1305,6 +1305,7 @@ export interface QlibAlpha158RankResponse {
 export interface RagDocument {
   id: number | string;
   filename: string;
+  folder?: string;
   content_type?: string;
   preview?: string;
   source?: string;

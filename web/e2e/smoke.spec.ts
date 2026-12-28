@@ -20,7 +20,7 @@ test("login, combat terminal, settings and member creation/removal", async ({ pa
   await page.goto(`/?e2e_token=${token}`);
   await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
 
-  await page.getByRole("link", { name: /连接与引擎/ }).click();
+  await page.getByRole("link", { name: /连接与设置/ }).click();
   await page.getByRole("tab", { name: /工作站偏好 & 告警/ }).click();
   await page.getByRole("button", { name: "显示平台 SaaS 管理" }).click();
   await expect(page.getByText("租户", { exact: true })).toBeVisible();

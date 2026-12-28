@@ -44,6 +44,12 @@ const JournalWorkbenchPage = lazy(() =>
 const SettingsHubPage = lazy(() =>
   import("@/features/workbenches").then((m) => ({ default: m.SettingsHubPage }))
 );
+const AIEnginePage = lazy(() =>
+  import("@/features/workbenches").then((m) => ({ default: m.AIEnginePage }))
+);
+const KnowledgeVaultPage = lazy(() =>
+  import("@/features/knowledge").then((m) => ({ default: m.KnowledgeVaultPage }))
+);
 const ManipulationRadarPage = lazy(() =>
   import("@/features/manipulation").then((m) => ({ default: m.ManipulationRadarPage }))
 );
@@ -80,7 +86,8 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
   ["/circuit-breakers", "/trade?tab=risk&sub=breakers"],
   ["/signals", "/journal?tab=signals"],
   ["/ai-research", "/research?tab=ai"],
-  ["/agent-platform", "/settings?tab=ai-engine&sub=agents"],
+  ["/agent-platform", "/ai-engine"],
+  ["/rag", "/knowledge"],
   ["/sentiment", "/research?tab=sentiment"],
   ["/alerts", "/journal?tab=alerts"],
 ];
@@ -91,6 +98,8 @@ const EXTRA_ROUTES: Record<string, ComponentType> = {
   tradeRisk: TradeRiskPage,
   researchStats: ResearchStatsPage,
   journal: JournalWorkbenchPage,
+  aiEngine: AIEnginePage,
+  knowledgeVault: KnowledgeVaultPage,
   settingsHub: SettingsHubPage,
 };
 
@@ -131,6 +140,8 @@ function ShellFrame({
     pathname.startsWith("/research") ||
     pathname.startsWith("/trade") ||
     pathname.startsWith("/journal") ||
+    pathname.startsWith("/ai-engine") ||
+    pathname.startsWith("/knowledge") ||
     pathname.startsWith("/settings");
 
   const shellBody = (

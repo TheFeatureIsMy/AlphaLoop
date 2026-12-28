@@ -1,5 +1,7 @@
 import {
+  BookOpen,
   BookOpenCheck,
+  Bot,
   Brain,
   Cpu,
   LayoutGrid,
@@ -36,9 +38,16 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    label: "AI 与知识",
+    routes: [
+      { id: "aiEngine", path: "/ai-engine", label: "AI 引擎", icon: Bot, shortcut: 7, implemented: true },
+      { id: "knowledgeVault", path: "/knowledge", label: "知识库", icon: BookOpen, shortcut: 8, implemented: true },
+    ],
+  },
+  {
     label: "平台与配置",
     routes: [
-      { id: "settingsHub", path: "/settings", label: "连接与引擎", icon: Settings, shortcut: 7, implemented: true },
+      { id: "settingsHub", path: "/settings", label: "连接与设置", icon: Settings, shortcut: 9, implemented: true },
     ],
   },
 ];

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
@@ -130,6 +130,7 @@ const MARKET_BADGE_CN: Record<string, string> = {
 };
 
 export default function AIResearchRoomPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { notify } = useToast();
   const { zenMode } = useZenMode();
@@ -1009,7 +1010,7 @@ export default function AIResearchRoomPage() {
                   onCancelRun={handleCancelRun}
                   cancelling={cancelRun.isPending}
                   onDeleteRun={handleDeleteRun}
-                  onOpenRag={() => setWorkspaceTab("rag")}
+                  onOpenRag={() => navigate("/knowledge")}
                 />
               )}
             </div>

@@ -2094,9 +2094,36 @@ export function useSyncRagReflections() {
   });
 }
 
+export function useUpdateRagDocument() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      docId,
+      title,
+      content,
+      folder,
+    }: {
+      docId: number | string;
+      title?: string;
+      content: string;
+      folder?: string;
+    }) =>
+      api.put<{ updated: boolean; id: number; filename: string; folder: string; chunk_count: number }>(
+        `/api/rag/knowledge/${docId}`,
+        { title, content, folder }
+      ),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: ["rag", "knowledge"] });
+      qc.invalidateQueries({ queryKey: ["rag", "doc", vars.docId] });
+      qc.invalidateQueries({ queryKey: ["rag", "graph"] });
+    },
+  });
+}
+
 export interface RagDocumentDetail {
   id: number;
   filename: string;
+  folder?: string;
   content_type?: string | null;
   chunk_count: number;
   created_at?: string | null;
@@ -2106,6 +2133,15 @@ export interface RagDocumentDetail {
   is_research_report?: boolean;
   source_run_id?: number | null;
   formats?: string[];
+  outline?: Array<{ level: number; text: string }>;
+  wikilinks?: Array<{ target: string; doc_id: number | null; filename: string | null }>;
+  backlinks?: Array<{
+    id: number;
+    filename: string;
+    folder?: string;
+    link_text: string;
+    excerpt: string;
+  }>;
   symbols: string[];
   top_keywords: string[];
   related_documents: Array<{
@@ -2128,6 +2164,8 @@ export interface RagGraphResponse {
     id: string;
     type: "document" | "symbol" | "concept";
     doc_id?: number;
+    folder?: string;
+    filename?: string;
     label: string;
     meta?: string;
     symbols?: string[];

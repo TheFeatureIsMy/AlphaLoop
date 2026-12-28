@@ -532,7 +532,7 @@ export function AIStrategyBuilderModal({
                                   Agent 编排上下文（{orch.mode === "agent_copilot" ? "多 Agent 协同" : "极速模式"} · {orch.market}）
                                 </span>
                                 <Link
-                                  to="/settings?tab=ai-engine&sub=agents"
+                                  to="/ai-engine"
                                   onClick={onClose}
                                   className="text-[10.5px] text-accent-text hover:underline"
                                 >

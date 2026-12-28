@@ -86,12 +86,12 @@ export default function ResearchStatsPage() {
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
   const { market } = useMarketScope();
 
-  // Seamless redirect for legacy AI Engine / RAG bookmarks moved into Settings -> AI Engine
+  // Seamless redirect for legacy AI Engine / RAG bookmarks promoted to top-level sidebar
   useEffect(() => {
     if (tab === "agents") {
-      navigate("/settings?tab=ai-engine&sub=agents", { replace: true });
+      navigate("/ai-engine", { replace: true });
     } else if (tab === "rag") {
-      navigate("/settings?tab=ai-engine&sub=rag", { replace: true });
+      navigate("/knowledge", { replace: true });
     }
   }, [tab, navigate]);
   const { data: stats } = useSignalSourceStats();
