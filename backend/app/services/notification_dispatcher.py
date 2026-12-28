@@ -7,6 +7,7 @@ from typing import Any
 import aiohttp
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.services.providers.base import ProviderCategory
 from app.services.providers.config_service import ProviderConfigService
 from app.services.providers.registry import registry
@@ -14,6 +15,17 @@ from app.services.system_trust import client_ssl_context
 from app.services.telegram_notifier import send_telegram_notification
 
 logger = logging.getLogger(__name__)
+
+
+def build_app_url(path: str = "") -> str | None:
+    """Build an absolute deep-link URL to the AlphaLoop web terminal when public_base_url is configured."""
+    base = (settings.public_base_url or "").strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        return None
+    if not path:
+        return base
+    suffix = path if path.startswith("/") else f"/{path}"
+    return f"{base}{suffix}"
 
 
 async def dispatch_notification(
@@ -24,11 +36,16 @@ async def dispatch_notification(
     message: str,
     level: str = "info",
     channels: list[str] | None = None,
+    action_url: str | None = None,
+    action_title: str | None = None,
+    buttons: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Send an alert across enabled notification providers configured for the tenant.
 
     When ``channels`` is a non-empty list of provider names (e.g. ``["wecom", "telegram"]``),
     only matching enabled providers are dispatched to.
+    Optional ``action_url`` / ``buttons`` upgrade DingTalk custom webhooks to clickable ActionCards
+    and attach deep links to WxPusher / custom webhooks without breaking existing channel configs.
     """
     cfg_svc = ProviderConfigService()
     rows = cfg_svc.list(
@@ -48,12 +65,43 @@ async def dispatch_notification(
             creds = {}
         cfg = row.config or {}
 
-        if row.provider_name in ("dingtalk", "wecom", "wxpusher"):
-            adapter = registry.get(ProviderCategory.NOTIFICATION, row.provider_name)
+        if row.provider_name == "dingtalk":
+            adapter = registry.get(ProviderCategory.NOTIFICATION, "dingtalk")
+            send_fn = getattr(adapter, "send_message", None)
+            if send_fn is not None:
+                ok, latency, err = await send_fn(
+                    creds,
+                    cfg,
+                    title=title,
+                    markdown_text=message,
+                    action_url=action_url,
+                    action_title=action_title or "打开 AlphaLoop 查看",
+                    buttons=buttons,
+                )
+                results.append({"provider": "dingtalk", "ok": ok, "latency_ms": latency, "error": err})
+            continue
+
+        if row.provider_name == "wxpusher":
+            adapter = registry.get(ProviderCategory.NOTIFICATION, "wxpusher")
+            send_fn = getattr(adapter, "send_message", None)
+            if send_fn is not None:
+                fallback_url = action_url or (buttons[0]["actionURL"] if buttons else None)
+                ok, latency, err = await send_fn(
+                    creds,
+                    cfg,
+                    title=title,
+                    markdown_text=message,
+                    url=fallback_url,
+                )
+                results.append({"provider": "wxpusher", "ok": ok, "latency_ms": latency, "error": err})
+            continue
+
+        if row.provider_name == "wecom":
+            adapter = registry.get(ProviderCategory.NOTIFICATION, "wecom")
             send_fn = getattr(adapter, "send_message", None)
             if send_fn is not None:
                 ok, latency, err = await send_fn(creds, cfg, title=title, markdown_text=message)
-                results.append({"provider": row.provider_name, "ok": ok, "latency_ms": latency, "error": err})
+                results.append({"provider": "wecom", "ok": ok, "latency_ms": latency, "error": err})
             continue
 
         if row.provider_name == "telegram":
@@ -86,16 +134,17 @@ async def dispatch_notification(
                 headers = {"Content-Type": "application/json"}
                 if creds.get("auth_header"):
                     headers["Authorization"] = str(creds["auth_header"])
+                payload: dict[str, Any] = {"title": title, "message": message, "level": level}
+                if action_url:
+                    payload["action_url"] = action_url
+                if buttons:
+                    payload["buttons"] = buttons
                 try:
                     async with aiohttp.ClientSession(
                         timeout=aiohttp.ClientTimeout(total=float(cfg.get("timeout_s") or 5)),
                         connector=aiohttp.TCPConnector(ssl=client_ssl_context()),
                     ) as session:
-                        async with session.post(
-                            url,
-                            json={"title": title, "message": message, "level": level},
-                            headers=headers,
-                        ) as resp:
+                        async with session.post(url, json=payload, headers=headers) as resp:
                             results.append({"provider": "webhook", "ok": 200 <= resp.status < 300})
                 except Exception as exc:
                     results.append({"provider": "webhook", "ok": False, "error": str(exc)[:120]})

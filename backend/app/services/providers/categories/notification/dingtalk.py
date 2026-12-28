@@ -11,6 +11,7 @@ from typing import Any
 import aiohttp
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.services.providers.base import (
     HealthCheckResult, ProviderCategory, ProviderStatus, RateLimitInfo,
 )
@@ -33,6 +34,63 @@ def sign_dingtalk_url(webhook_url: str, secret: str | None = None, ts_ms: int | 
     return f"{webhook_url}{sep}timestamp={timestamp}&sign={sign}"
 
 
+def build_dingtalk_payload(
+    *,
+    title: str,
+    markdown_text: str,
+    msg_type: str = "markdown",
+    action_url: str | None = None,
+    action_title: str = "打开 AlphaLoop 查看",
+    buttons: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Build a DingTalk custom robot payload (text, markdown, or clickable ActionCard)."""
+    if msg_type == "text":
+        suffix = f"\n{action_url.strip()}" if action_url and action_url.strip() else ""
+        return {"msgtype": "text", "text": {"content": f"{title}\n{markdown_text}{suffix}"}}
+
+    valid_btns = [
+        {"title": str(b["title"]).strip()[:40], "actionURL": str(b["actionURL"]).strip()}
+        for b in (buttons or [])
+        if isinstance(b, dict) and str(b.get("title") or "").strip() and str(b.get("actionURL") or "").strip()
+    ]
+    full_md = f"### {title}\n\n{markdown_text}"
+
+    if len(valid_btns) >= 2:
+        return {
+            "msgtype": "actionCard",
+            "actionCard": {
+                "title": title,
+                "text": full_md,
+                "btnOrientation": "1",
+                "btns": valid_btns[:4],
+            },
+        }
+    if len(valid_btns) == 1:
+        return {
+            "msgtype": "actionCard",
+            "actionCard": {
+                "title": title,
+                "text": full_md,
+                "singleTitle": valid_btns[0]["title"],
+                "singleURL": valid_btns[0]["actionURL"],
+            },
+        }
+    if action_url and action_url.strip():
+        return {
+            "msgtype": "actionCard",
+            "actionCard": {
+                "title": title,
+                "text": full_md,
+                "singleTitle": (action_title or "打开 AlphaLoop 查看").strip()[:40],
+                "singleURL": action_url.strip(),
+            },
+        }
+    return {
+        "msgtype": "markdown",
+        "markdown": {"title": title, "text": full_md},
+    }
+
+
 class DingTalkConfig(BaseModel):
     msg_type: str = Field(default="markdown")
     timeout_s: float = Field(default=6.0)
@@ -53,6 +111,9 @@ class DingTalkProvider:
         *,
         title: str,
         markdown_text: str,
+        action_url: str | None = None,
+        action_title: str = "打开 AlphaLoop 查看",
+        buttons: list[dict[str, str]] | None = None,
     ) -> tuple[bool, int | None, str | None]:
         webhook_url = str(credentials.get("webhook_url") or "").strip()
         if not webhook_url:
@@ -60,13 +121,14 @@ class DingTalkProvider:
         secret = str(credentials.get("secret") or "").strip() or None
         cfg = self.config_schema.model_validate(config or {})
         signed_url = sign_dingtalk_url(webhook_url, secret)
-        if cfg.msg_type == "text":
-            payload: dict[str, Any] = {"msgtype": "text", "text": {"content": f"{title}\n{markdown_text}"}}
-        else:
-            payload = {
-                "msgtype": "markdown",
-                "markdown": {"title": title, "text": f"### {title}\n\n{markdown_text}"},
-            }
+        payload = build_dingtalk_payload(
+            title=title,
+            markdown_text=markdown_text,
+            msg_type=cfg.msg_type,
+            action_url=action_url,
+            action_title=action_title,
+            buttons=buttons,
+        )
         timeout = aiohttp.ClientTimeout(total=cfg.timeout_s)
         connector = aiohttp.TCPConnector(ssl=client_ssl_context())
         start = time.monotonic()
@@ -102,11 +164,15 @@ class DingTalkProvider:
         )
 
     async def test_connection(self, credentials: dict, config: dict) -> HealthCheckResult:
+        base_url = (settings.public_base_url or "").strip().rstrip("/")
+        test_url = base_url if base_url.startswith(("http://", "https://")) else None
         ok, latency, err = await self.send_message(
             credentials,
             config,
             title="AlphaLoop 钉钉通知测试",
-            markdown_text="AlphaLoop 量化终端已成功连通钉钉机器人告警通道。",
+            markdown_text="AlphaLoop 量化终端已成功连通钉钉机器人告警通道，点击下方按钮可直达终端。",
+            action_url=test_url,
+            action_title="打开 AlphaLoop 终端",
         )
         return HealthCheckResult(
             success=ok,

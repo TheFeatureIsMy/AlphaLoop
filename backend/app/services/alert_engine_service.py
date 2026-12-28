@@ -91,7 +91,14 @@ class AlertEngineService:
             f"当前观测值：{rule.last_observed_value}\n"
             f"备注：{rule.note or '无'}"
         )
-        deliveries = await self._dispatch(db, tenant_id=rule.tenant_id, channels=list(rule.channels or ["inbox"]), title=title, body=body)
+        deliveries = await self._dispatch(
+            db,
+            tenant_id=rule.tenant_id,
+            channels=list(rule.channels or ["inbox"]),
+            title=title,
+            body=body,
+            symbol=rule.symbol,
+        )
         return {
             "rule_id": rule.id,
             "triggered": True,
@@ -107,11 +114,30 @@ class AlertEngineService:
         channels: list[str],
         title: str,
         body: str,
+        symbol: str | None = None,
     ) -> list[dict[str, Any]]:
+        import urllib.parse
+
+        from app.services.notification_dispatcher import build_app_url
+
         results: list[dict[str, Any]] = []
         cfg_svc = ProviderConfigService()
         rows = cfg_svc.list(db, category="notification", enabled_only=True, tenant_id=tenant_id)
         by_name = {r.provider_name: r for r in rows}
+
+        buttons: list[dict[str, str]] = []
+        if symbol:
+            encoded = urllib.parse.quote(symbol, safe="")
+            trade_url = build_app_url(f"/trade?symbol={encoded}")
+            research_url = build_app_url(f"/research?tab=ai&symbol={encoded}")
+            if trade_url:
+                buttons.append({"title": "打开实战终端", "actionURL": trade_url})
+            if research_url:
+                buttons.append({"title": "看 AI 研报", "actionURL": research_url})
+        else:
+            alerts_url = build_app_url("/journal?tab=alerts")
+            if alerts_url:
+                buttons.append({"title": "查看告警中心", "actionURL": alerts_url})
 
         for ch in channels:
             ch_low = str(ch).strip().lower()
@@ -128,8 +154,30 @@ class AlertEngineService:
                 continue
             try:
                 creds = cfg_svc.decrypt_credentials(row) or {}
-                await adapter.send_message(creds, row.config or {}, title=title, body=body)
-                results.append({"channel": ch_low, "ok": True})
+                if ch_low == "dingtalk":
+                    ok, _, err = await adapter.send_message(
+                        creds,
+                        row.config or {},
+                        title=title,
+                        markdown_text=body,
+                        buttons=buttons or None,
+                    )
+                elif ch_low == "wxpusher":
+                    ok, _, err = await adapter.send_message(
+                        creds,
+                        row.config or {},
+                        title=title,
+                        markdown_text=body,
+                        url=buttons[0]["actionURL"] if buttons else None,
+                    )
+                else:
+                    ok, _, err = await adapter.send_message(
+                        creds,
+                        row.config or {},
+                        title=title,
+                        markdown_text=body,
+                    )
+                results.append({"channel": ch_low, "ok": bool(ok), **({"error": err} if err else {})})
             except Exception as exc:
                 results.append({"channel": ch_low, "ok": False, "error": str(exc)[:160]})
         return results

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.domain.signal import Signal, SignalPayload
 from app.models.strategy import NotificationRecord
 from app.services.equity_market_data import infer_equity_market
-from app.services.notification_dispatcher import dispatch_notification
+from app.services.notification_dispatcher import build_app_url, dispatch_notification
 from app.services.providers.base import ProviderCategory
 from app.services.providers.config_service import ProviderConfigService
 from app.services.system_settings import SystemSettingsService
@@ -567,6 +567,17 @@ async def push_signal_order_ticket(
     title, md = format_order_ticket_markdown(ticket)
     target_channels = channels if channels is not None else (cfg["channels"] or None)
     _record_inbox(db, title, md)
+    import urllib.parse
+
+    encoded_sym = urllib.parse.quote(str(sig.symbol or ""), safe="")
+    btns: list[dict[str, str]] = []
+    if encoded_sym:
+        trade_url = build_app_url(f"/trade?symbol={encoded_sym}")
+        research_url = build_app_url(f"/research?tab=ai&symbol={encoded_sym}")
+        if trade_url:
+            btns.append({"title": "打开实战终端", "actionURL": trade_url})
+        if research_url:
+            btns.append({"title": "看 AI 研报", "actionURL": research_url})
     deliveries = await dispatch_notification(
         db,
         tenant_id,
@@ -574,6 +585,7 @@ async def push_signal_order_ticket(
         message=md,
         level="warning" if market_id == "a_share" else "info",
         channels=target_channels,
+        buttons=btns or None,
     )
     return {
         "sent": any(d.get("ok") for d in deliveries),
@@ -684,6 +696,8 @@ def trigger_scanner_batch_order_push_sync(
                 message=md,
                 level="info",
                 channels=cfg["channels"] or None,
+                action_url=build_app_url("/journal?tab=signals"),
+                action_title="查看信号与复盘",
             )
         )
         return {"sent": any(d.get("ok") for d in deliveries), "ticket_count": len(tickets), "deliveries": deliveries}
@@ -754,6 +768,8 @@ async def send_daily_order_digest(
         message=md,
         level="info",
         channels=target_channels,
+        action_url=build_app_url("/journal?tab=signals"),
+        action_title="打开每日信号单",
     )
     if mark_sent:
         save_signal_push_config(
