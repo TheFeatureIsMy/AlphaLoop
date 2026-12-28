@@ -255,3 +255,19 @@ def test_nautilus_deployment_driver_endpoints_and_signed_fill_webhook(client, mo
 
     # Cleanup
     assert client.delete(f"/api/v2/execution/deployments/{dep_id}").status_code == 200
+
+
+def test_system_services_excludes_legacy_freqtrade_and_unconfigured_env_spam(client):
+    resp = client.get("/api/system/services")
+    assert resp.status_code == 200
+    body = resp.json()
+    svcs = body["services"]
+    # Legacy unused items must no longer pollute the service monitor
+    for legacy in ("freqtrade", "ollama", "openai", "anthropic", "deepseek", "telegram"):
+        assert legacy not in svcs
+    # Real V3 core & optional items are present
+    assert svcs["backend"]["status"] == "connected"
+    assert svcs["execution_engine"]["status"] == "connected"
+    assert svcs["broker_channels"]["status"] == "connected"
+    assert svcs["nautilus_sidecar"]["tier"] == "optional"
+

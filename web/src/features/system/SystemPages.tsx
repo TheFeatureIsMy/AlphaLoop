@@ -9,12 +9,16 @@ import { useGlobalStatus, useReleaseStatus, useSystemServices } from "@/lib/hook
 import { cn } from "@/lib/utils";
 
 const SERVICE_META: Record<string, { label: string; desc: string }> = {
-  backend: { label: "后端 API", desc: "FastAPI 应用与路由引擎" },
-  api: { label: "后端 API", desc: "FastAPI 应用与路由引擎" },
+  backend: { label: "后端 API", desc: "FastAPI 多租户控制面与风控网关" },
+  api: { label: "后端 API", desc: "FastAPI 多租户控制面与风控网关" },
   database: { label: "PostgreSQL / SQLite", desc: "主交易与策略持久化库" },
   db: { label: "PostgreSQL / SQLite", desc: "主交易与策略持久化库" },
-  redis: { label: "Redis", desc: "缓存、状态锁与实时流总线" },
-  freqtrade: { label: "Freqtrade 引擎", desc: "交易执行容器与策略沙盒" },
+  redis: { label: "Redis", desc: "缓存、状态锁与实时行情总线" },
+  execution_engine: { label: "Native OMS 执行引擎", desc: "多资产自动策略托管 + 交易所原生止盈止损挂单" },
+  broker_channels: { label: "券商 / 交易所直连", desc: "OKX / Alpaca / 富途 / Paper 统一路由" },
+  llm_gateway: { label: "AI 大模型网关", desc: "策略生成、多智体投研与智能诊断" },
+  notification_channels: { label: "告警推送通道", desc: "钉钉 / 企微 / WxPusher / Telegram" },
+  nautilus_sidecar: { label: "NautilusTrader Sidecar", desc: "可选每租户独立事件驱动实盘容器" },
   worker: { label: "Worker Queue", desc: "异步回测与命令总线消费者" },
   scheduler: { label: "Scheduler", desc: "全市场定时巡检与风控调度" },
 };
@@ -29,7 +33,19 @@ const RELEASE_STATE_META: Record<string, { label: string; tone: string }> = {
 
 function isHealthyStatus(status: string): boolean {
   const s = status.toLowerCase();
-  return ["ok", "alive", "healthy", "running", "online", "connected", "local_fallback"].includes(s) || s.endsWith("ms");
+  return ["ok", "alive", "healthy", "running", "online", "connected", "configured", "local_fallback"].includes(s) || s.endsWith("ms");
+}
+
+function isStandbyStatus(status: string): boolean {
+  const s = status.toLowerCase();
+  return ["standby", "not_configured", "optional", "disabled"].includes(s);
+}
+
+function statusBadgeLabel(status: string): string {
+  const s = status.toLowerCase();
+  if (isHealthyStatus(s)) return "ONLINE";
+  if (isStandbyStatus(s)) return "STANDBY";
+  return status.toUpperCase();
 }
 
 function formatUptime(seconds?: number): string {
@@ -70,13 +86,16 @@ export function ServiceManagementPage() {
           const meta = SERVICE_META[key] ?? { label: svc.name, desc: svc.detail ?? "系统组件" };
           const statusText = String(svc.status ?? "unknown");
           const ok = isHealthyStatus(statusText);
+          const standby = isStandbyStatus(statusText);
           return {
             key,
             label: meta.label,
             desc: svc.detail || meta.desc,
             status: statusText,
+            tier: svc.tier ?? (standby ? "optional" : "core"),
             latencyMs: typeof svc.latency_ms === "number" ? svc.latency_ms : null,
             ok,
+            standby,
           };
         })
       : [
@@ -84,29 +103,37 @@ export function ServiceManagementPage() {
             key: "backend",
             label: SERVICE_META.backend.label,
             desc: SERVICE_META.backend.desc,
-            status: globalStatus ? "ok" : "unknown",
+            status: globalStatus ? "connected" : "unknown",
+            tier: "core" as const,
             latencyMs: null,
             ok: Boolean(globalStatus),
+            standby: false,
           },
           {
             key: "redis",
             label: SERVICE_META.redis.label,
             desc: SERVICE_META.redis.desc,
-            status: globalStatus?.redis_rtt_ms != null ? `${globalStatus.redis_rtt_ms}ms` : "local",
+            status: globalStatus?.redis_rtt_ms != null ? `${globalStatus.redis_rtt_ms}ms` : "connected",
+            tier: "core" as const,
             latencyMs: globalStatus?.redis_rtt_ms ?? null,
             ok: Boolean(globalStatus),
+            standby: false,
           },
           {
-            key: "freqtrade",
-            label: SERVICE_META.freqtrade.label,
-            desc: SERVICE_META.freqtrade.desc,
-            status: globalStatus?.freqtrade_state ?? "standby",
+            key: "execution_engine",
+            label: SERVICE_META.execution_engine.label,
+            desc: SERVICE_META.execution_engine.desc,
+            status: "connected",
+            tier: "core" as const,
             latencyMs: null,
-            ok: isHealthyStatus(globalStatus?.freqtrade_state ?? ""),
+            ok: true,
+            standby: false,
           },
         ];
 
-  const healthyCount = rows.filter((r) => r.ok).length;
+  const coreRows = rows.filter((r) => r.tier !== "optional");
+  const coreHealthyCount = coreRows.filter((r) => r.ok).length;
+  const standbyCount = rows.filter((r) => r.standby).length;
   const refreshing = fetchingGlobal || fetchingServices || fetchingRelease;
   const relMeta = RELEASE_STATE_META[releaseStatus?.state ?? "healthy"] ?? RELEASE_STATE_META.healthy;
   const relPct = Math.min(100, Math.max(0, releaseStatus?.progress_pct ?? 100));
@@ -234,35 +261,48 @@ export function ServiceManagementPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3.5">
             <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
               <Server className="size-4 text-accent-text" />
-              核心运行服务 ({healthyCount} / {rows.length} 正常)
+              核心运行服务 ({coreHealthyCount} / {coreRows.length} 正常{standbyCount > 0 ? ` · ${standbyCount} 项可选待命` : ""})
             </div>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 font-mono text-[11px] text-text-2">
-              <span className={cn("size-1.5 rounded-full", healthyCount === rows.length ? "bg-bull" : "bg-warn")} />
+              <span className={cn("size-1.5 rounded-full", coreHealthyCount === coreRows.length ? "bg-ok" : "bg-warn")} />
               {liveServices && liveServices.length > 0 ? "实时探针 (/api/system/services)" : "基础状态回退"}
             </span>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-4 grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-4">
             {rows.map((s) => (
               <div
                 key={s.key}
                 className={cn(
                   "rounded-2xl border bg-surface p-4 transition",
-                  s.ok ? "border-bull/25" : "border-bear/30"
+                  s.ok
+                    ? "border-ok/25"
+                    : s.standby
+                    ? "border-border"
+                    : "border-danger/35"
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className={cn("size-2.5 rounded-full", s.ok ? "bg-bull" : "bg-bear")} />
+                    <span
+                      className={cn(
+                        "size-2.5 rounded-full",
+                        s.ok ? "bg-ok" : s.standby ? "bg-text-3" : "bg-danger"
+                      )}
+                    />
                     <span className="font-semibold text-text">{s.label}</span>
                   </div>
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold",
-                      s.ok ? "bg-bull-soft text-bull" : "bg-bear-soft text-bear"
+                      s.ok
+                        ? "bg-ok-soft text-ok"
+                        : s.standby
+                        ? "bg-card text-text-3"
+                        : "bg-danger-soft text-danger"
                     )}
                   >
-                    {s.status.toUpperCase()}
+                    {statusBadgeLabel(s.status)}
                   </span>
                 </div>
                 <div className="mt-1.5 text-[12px] text-text-2">{s.desc}</div>

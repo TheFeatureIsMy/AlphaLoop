@@ -2293,8 +2293,9 @@ export function useSystemServices() {
   return useQuery({
     queryKey: ["system", "services"],
     queryFn: async () => {
+      type ServiceEntry = SystemServiceStatus & { tier?: "core" | "optional" };
       const res = await api.get<
-        { services?: SystemServiceStatus[] | Record<string, Omit<SystemServiceStatus, "name"> & { name?: string }> } | SystemServiceStatus[]
+        { services?: ServiceEntry[] | Record<string, Omit<ServiceEntry, "name"> & { name?: string }> } | ServiceEntry[]
       >("/api/system/services");
       if (Array.isArray(res)) return res;
       if (Array.isArray(res?.services)) return res.services;
@@ -2302,6 +2303,7 @@ export function useSystemServices() {
         return Object.entries(res.services).map(([name, info]) => ({
           name: info?.name || name,
           status: info?.status || "unknown",
+          tier: info?.tier,
           latency_ms: info?.latency_ms ?? null,
           detail: info?.detail ?? null,
           url: info?.url ?? null,

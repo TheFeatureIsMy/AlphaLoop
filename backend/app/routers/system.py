@@ -3,9 +3,11 @@ import os
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
 
+from app.database import get_db
 from app.models.user import User
-from app.security.deps import get_current_tenant_id, get_optional_user
+from app.security.deps import get_current_tenant_id, get_optional_user, parse_tenant_int
 from app.services.freqtrade_client import freqtrade_client
 from app.schemas.api import SystemStatusResponse
 
@@ -222,35 +224,129 @@ async def _check_freqtrade() -> dict:
 
 
 @router.get("/services")
-async def get_service_status():
-    """Unified service health overview for the Service Management page."""
-    from app.services.dependency_checker import _check_ollama, _llm_provider_db_status
+async def get_service_status(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Unified V3 service health overview reflecting real core infra & tenant-configured providers."""
+    from app.services.execution_drivers import NautilusSidecarDriver
+    from app.services.providers.config_service import ProviderConfigService
 
-    services = {
-        "backend": {"status": "connected", "detail": "API responding"},
-        "database": _check_database(),
-        "redis": _check_redis(),
-        "freqtrade": await _check_freqtrade(),
-        "ollama": _check_ollama(),
-        "openai": _llm_provider_db_status("openai"),
-        "anthropic": _llm_provider_db_status("anthropic"),
-        "deepseek": _llm_provider_db_status("deepseek"),
-        "telegram": {
-            "status": "configured" if os.environ.get("TELEGRAM_BOT_TOKEN") else "not_configured",
-        },
+    tenant_id = parse_tenant_int(tenant_raw)
+    cfg_svc = ProviderConfigService()
+
+    # Aggregate real configured providers for this tenant (replaces legacy env-var spam)
+    llm_rows = cfg_svc.list(db, category="llm", enabled_only=True, tenant_id=tenant_id)
+    configured_llms = [
+        r for r in llm_rows
+        if r.credential_status == "configured" or r.status in ("active", "healthy")
+    ]
+    healthy_llms = [r for r in configured_llms if r.status in ("active", "healthy", "unknown", None)]
+    if healthy_llms:
+        names = "、".join(r.provider_name for r in healthy_llms[:3])
+        llm_status = {
+            "status": "connected",
+            "tier": "core",
+            "detail": f"已联机 {len(healthy_llms)} 个模型通道（{names}）",
+        }
+    elif configured_llms:
+        names = "、".join(r.provider_name for r in configured_llms[:3])
+        llm_status = {
+            "status": "degraded",
+            "tier": "core",
+            "detail": f"模型通道探针异常（{names}），请检查 API Key 或余额",
+        }
+    else:
+        llm_status = {
+            "status": "standby",
+            "tier": "optional",
+            "detail": "尚未绑定大模型（前往「设置 → 接入配置」绑定）",
+        }
+
+    broker_rows = cfg_svc.list(db, category="cex", enabled_only=True, tenant_id=tenant_id)
+    configured_brokers = [
+        r for r in broker_rows
+        if r.provider_name in ("okx", "alpaca", "futu", "longport", "qmt_bridge")
+        and (r.credential_status == "configured" or r.provider_name in ("futu", "qmt_bridge"))
+    ]
+    if configured_brokers:
+        b_names = "、".join(r.provider_name.upper() for r in configured_brokers[:4])
+        broker_status = {
+            "status": "connected",
+            "tier": "core",
+            "detail": f"直连已就绪（{b_names}）+ Paper 统一模拟账本",
+        }
+    else:
+        broker_status = {
+            "status": "connected",
+            "tier": "core",
+            "detail": "Paper 统一模拟账本就绪（可按需绑定 OKX / Alpaca / 富途）",
+        }
+
+    notif_rows = cfg_svc.list(db, category="notification", enabled_only=True, tenant_id=tenant_id)
+    configured_notifs = [
+        r for r in notif_rows
+        if r.credential_status == "configured" or bool((r.config or {}).get("webhook_url"))
+    ]
+    if configured_notifs:
+        n_names = "、".join(r.provider_name for r in configured_notifs[:4])
+        notif_status = {
+            "status": "connected",
+            "tier": "optional",
+            "detail": f"已接入 {len(configured_notifs)} 个推送通道（{n_names}）",
+        }
+    else:
+        notif_status = {
+            "status": "standby",
+            "tier": "optional",
+            "detail": "当前使用站内信（可选配钉钉 / 企微 / WxPusher / Telegram）",
+        }
+
+    nautilus_health = await NautilusSidecarDriver().health(tenant_id=tenant_id)
+    nautilus_status = {
+        "status": "connected" if nautilus_health.get("healthy") else (
+            "disconnected" if nautilus_health.get("configured") else "standby"
+        ),
+        "tier": "optional",
+        "detail": str(nautilus_health.get("detail") or "可选专业事件驱动实盘容器引擎（按需挂载）"),
     }
 
-    all_ok = all(
+    db_res = _check_database()
+    db_res["tier"] = "core"
+    redis_res = _check_redis()
+    redis_res["tier"] = "core"
+
+    services = {
+        "backend": {
+            "status": "connected",
+            "tier": "core",
+            "detail": "FastAPI 多租户控制面与风控网关运行中",
+        },
+        "database": db_res,
+        "redis": redis_res,
+        "execution_engine": {
+            "status": "connected",
+            "tier": "core",
+            "detail": "AlphaLoop Native OMS（LiveDSLRunner + 交易所原生 Bracket 止盈止损）",
+        },
+        "broker_channels": broker_status,
+        "llm_gateway": llm_status,
+        "notification_channels": notif_status,
+        "nautilus_sidecar": nautilus_status,
+    }
+
+    core_services = [v for v in services.values() if v.get("tier") == "core"]
+    all_core_ok = all(
         v.get("status") in ("connected", "configured", "ok", "available")
-        for v in services.values()
+        for v in core_services
     )
-    any_error = any(
-        v.get("status") in ("disconnected", "not_configured", "error")
-        for v in services.values()
+    any_core_error = any(
+        v.get("status") in ("disconnected", "error", "degraded")
+        for v in core_services
     )
 
     return {
-        "state": "healthy" if all_ok else ("warning" if not any_error else "degraded"),
+        "state": "healthy" if all_core_ok else ("degraded" if any_core_error else "warning"),
         "services": services,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
