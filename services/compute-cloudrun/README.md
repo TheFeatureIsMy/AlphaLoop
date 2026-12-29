@@ -49,3 +49,21 @@ COMPUTE_CLOUDRUN_TIMEOUT_S=120
 
 When `COMPUTE_CLOUDRUN_URL` is unset or temporarily unavailable, AlphaLoop's ECS
 backend automatically falls back to lightweight local computation.
+
+## Endpoints
+
+- `GET /health` — Readiness & active engine flags (`lightgbm`, `timesfm`, `chronos`).
+- `POST /v1/factors/qlib-rank` — Qlib Alpha158 + LightGBM/Ridge cross-sectional ranking.
+- `POST /v1/robustness` — IS/OOS Walk-Forward + 2D Stop-Loss/Take-Profit Grid + Monte Carlo bootstrap.
+- `POST /v1/forecast` — Time-series forecasting (uses TimesFM/Chronos on `Dockerfile.ml`, or damped Holt + empirical bootstrap on the lean 2 GiB image).
+
+## Standalone Bilingual User Guide Preview
+
+`docs/user-guide/` includes its own `Dockerfile` ready for Antigravity Starter Tier or Cloud Run:
+
+```bash
+gcloud run deploy alphaloop-docs \
+  --source docs/user-guide \
+  --region asia-southeast1 \
+  --allow-unauthenticated
+```

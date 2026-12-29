@@ -189,5 +189,42 @@ class ComputeCloudRunClient:
                 return None
         return None
 
+    async def run_forecast(
+        self,
+        *,
+        history: list[float],
+        horizon: int = 7,
+        model: str = "auto",
+    ) -> dict[str, Any] | None:
+        if not self.is_enabled:
+            return None
+        payload = {
+            "history": [float(x) for x in history[-2000:]],
+            "horizon": int(horizon),
+            "model": model,
+        }
+        url = f"{self.base_url}/v1/forecast"
+        for attempt in range(2):
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout_s) as client:
+                    resp = await client.post(url, json=payload, headers=self._headers())
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict) and data.get("status") == "ok":
+                        return data
+                    return None
+                if resp.status_code in _TRANSIENT_STATUSES and attempt == 0:
+                    logger.warning("Cloud Run forecast got HTTP %s; retrying once", resp.status_code)
+                    continue
+                logger.warning("Cloud Run forecast failed (HTTP %s)", resp.status_code)
+                return None
+            except Exception as exc:
+                if attempt == 0:
+                    logger.warning("Cloud Run forecast error (%s); retrying once", exc)
+                    continue
+                logger.warning("Cloud Run forecast unreachable (%s)", exc)
+                return None
+        return None
+
 
 compute_client = ComputeCloudRunClient()

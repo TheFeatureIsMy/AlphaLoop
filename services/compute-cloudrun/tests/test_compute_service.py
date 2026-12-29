@@ -120,3 +120,20 @@ def test_robustness_endpoint_with_monte_carlo(client):
     assert data["verdict"] in {"ROBUST", "CAUTION", "OVERFIT_RISK", "INSUFFICIENT_OOS_TRADES"}
     if data["monte_carlo"] is not None:
         assert data["monte_carlo"]["runs"] == 100
+
+
+def test_forecast_endpoint(client):
+    history = [100.0 + i * 0.8 + 1.5 * math.sin(i / 3.0) for i in range(40)]
+    r = client.post(
+        "/v1/forecast",
+        headers={"Authorization": "Bearer test-compute-secret"},
+        json={"history": history, "horizon": 7, "model": "auto"},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["status"] == "ok"
+    assert data["compute_backend"] == "cloud_run"
+    assert len(data["points"]) == 7
+    assert 0.0 < data["confidence"] <= 0.99
+    first_pt = data["points"][0]
+    assert first_pt["p10"] <= first_pt["value"] <= first_pt["p90"]

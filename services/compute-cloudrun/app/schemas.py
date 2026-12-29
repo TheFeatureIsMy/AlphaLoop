@@ -65,3 +65,9 @@ class RobustnessRequest(BaseModel):
         if len(v) > 8:
             raise ValueError("Grid axis cannot exceed 8 values")
         return v
+
+
+class ForecastRequest(BaseModel):
+    history: list[float] = Field(..., min_length=4, max_length=2000)
+    horizon: int = Field(default=7, ge=1, le=90)
+    model: str = Field(default="auto", max_length=32)

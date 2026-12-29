@@ -143,3 +143,31 @@ def test_qlib_rank_uses_cloud_run_and_falls_back_locally():
     res_local = asyncio.run(_run_fallback())
     assert res_local["status"] == "ok"
     assert len(res_local["rankings"]) == 5
+
+
+def test_forecast_adapters_offload_to_cloud_run_when_local_ml_missing():
+    from app.services.forecast_adapters import ChronosAdapter, TimesFMAdapter
+
+    remote_fc = {
+        "status": "ok",
+        "model": "damped_holt_bootstrap",
+        "compute_backend": "cloud_run",
+        "confidence": 0.82,
+        "points": [{"date": "2026-12-30T00:00:00+00:00", "value": 105.2}],
+    }
+    history = [100.0, 101.0, 102.5, 103.2, 104.0]
+
+    async def _run():
+        with (
+            patch("app.services.forecast_adapters.compute_client", ComputeCloudRunClient(base_url="https://compute.run.app", secret="s")),
+            patch.object(ComputeCloudRunClient, "run_forecast", new=AsyncMock(return_value=remote_fc)),
+        ):
+            r_tfm = await TimesFMAdapter().forecast(history, horizon=1)
+            r_chr = await ChronosAdapter().forecast(history, horizon=1)
+        return r_tfm, r_chr
+
+    r_tfm, r_chr = asyncio.run(_run())
+    assert r_tfm["status"] == "ok"
+    assert r_tfm["compute_backend"] == "cloud_run"
+    assert r_chr["status"] == "ok"
+    assert r_chr["compute_backend"] == "cloud_run"
