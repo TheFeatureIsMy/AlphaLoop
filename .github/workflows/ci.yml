@@ -181,13 +181,24 @@ jobs:
             PROVIDER_HEALTH_INTERVAL_S=0 \
             nohup /tmp/alphaloop-ci-venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 \
               > /tmp/ios_backend.log 2>&1 &
+          ready=0
           for _ in $(seq 1 40); do
-            curl -sf http://127.0.0.1:8000/health >/dev/null && break
+            if curl -sf http://127.0.0.1:8000/health >/dev/null; then
+              ready=1
+              break
+            fi
             sleep 1
           done
-          curl -s -X POST http://127.0.0.1:8000/auth/register \
+          if [[ "$ready" != 1 ]]; then
+            echo "::error::iOS UI backend did not listen on :8000"
+            cat /tmp/ios_backend.log >&2 || true
+            exit 1
+          fi
+          curl -sf -X POST http://127.0.0.1:8000/auth/register \
             -H 'Content-Type: application/json' \
-            -d '{"username":"iosuser","email":"ios@example.com","password":"secret123"}'
+            -d '{"username":"iosuser","email":"ios@example.com","password":"secret123"}' \
+            -o /tmp/ios_register.json
+          cat /tmp/ios_register.json
 
       - name: Run iOS UI tests
         run: |

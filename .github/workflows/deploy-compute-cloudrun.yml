@@ -63,6 +63,15 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
+      - name: Require compute shared secret
+        env:
+          COMPUTE_CLOUDRUN_SECRET: ${{ secrets.COMPUTE_CLOUDRUN_SECRET }}
+        run: |
+          if [ -z "$COMPUTE_CLOUDRUN_SECRET" ]; then
+            echo "Actions secret COMPUTE_CLOUDRUN_SECRET is empty. Generate one with: openssl rand -hex 32" >&2
+            exit 1
+          fi
+
       - name: Deploy alphaloop-compute to Cloud Run
         id: deploy
         uses: google-github-actions/deploy-cloudrun@v2
@@ -84,3 +93,52 @@ jobs:
       - name: Verify /health
         run: |
           curl -fsS --retry 5 --retry-delay 2 "${{ steps.deploy.outputs.url }}/health"
+
+      - name: Point ECS api and worker at Cloud Run
+        env:
+          COMPUTE_URL: ${{ steps.deploy.outputs.url }}
+          COMPUTE_SECRET: ${{ secrets.COMPUTE_CLOUDRUN_SECRET }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.ECS_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ vars.ECS_SSH_PORT || '22' }}" -H "${{ secrets.ECS_HOST }}" >> ~/.ssh/known_hosts
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
+          # Send a Python program over SSH stdin. Values stay out of argv and out of the step log.
+          python3 - <<'PY' | ssh $SSH_OPTS "$TARGET" python3 -
+          import json, os, textwrap
+          data = json.dumps({
+              "url": os.environ["COMPUTE_URL"].rstrip("/"),
+              "secret": os.environ["COMPUTE_SECRET"],
+          })
+          body = textwrap.dedent('''
+          path = Path("/opt/alphaloop/.env")
+          lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+          updates = {
+              "COMPUTE_CLOUDRUN_URL": data["url"],
+              "COMPUTE_CLOUDRUN_SECRET": data["secret"],
+              "COMPUTE_CLOUDRUN_TIMEOUT_S": "120",
+          }
+          seen = set()
+          out = []
+          for line in lines:
+              key = line.split("=", 1)[0] if "=" in line and not line.startswith("#") else None
+              if key in updates:
+                  out.append(f"{key}={updates[key]}")
+                  seen.add(key)
+              else:
+                  out.append(line)
+          for key, value in updates.items():
+              if key not in seen:
+                  out.append(f"{key}={value}")
+          path.write_text("\\n".join(out).rstrip() + "\\n", encoding="utf-8")
+          print("updated " + ", ".join(updates))
+          ''')
+          print("import json")
+          print("from pathlib import Path")
+          print(f"data = json.loads({json.dumps(data)})")
+          print(body)
+          PY
+          ssh $SSH_OPTS "$TARGET" "cd /opt/alphaloop && docker compose -f docker-compose.cloud.yml up -d api worker && curl -fsS --retry 10 --retry-delay 3 http://127.0.0.1:8000/readiness"
