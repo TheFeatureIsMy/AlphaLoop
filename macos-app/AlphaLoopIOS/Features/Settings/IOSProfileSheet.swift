@@ -18,7 +18,9 @@ struct IOSProfileSheet: View {
                 Section("账户与租户") {
                     if let user = authState.user {
                         LabeledContent("用户", value: user.name)
-                        LabeledContent("邮箱", value: user.email)
+                        if let email = user.email, !email.isEmpty {
+                            LabeledContent("邮箱", value: email)
+                        }
                     }
                     if let tenant {
                         LabeledContent("租户", value: tenant.name)
