@@ -14,6 +14,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "macos-app/AlphaLoop/**"
       - "macos-app/AlphaLoopIOS/**"
       - "macos-app/project.yml"
       - ".github/workflows/build-ios-ipa.yml"

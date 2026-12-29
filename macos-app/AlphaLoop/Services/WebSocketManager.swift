@@ -27,7 +27,7 @@ extension Notification.Name {
 }
 
 @Observable
-final class WebSocketManager: NSObject, URLSessionWebSocketDelegate {
+final class WebSocketManager: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private var webSocket: URLSessionWebSocketTask?
     private var session: URLSession?
     private var isConnected = false

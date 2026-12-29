@@ -139,7 +139,7 @@ jobs:
 
   macos-app:
     name: macOS App
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
