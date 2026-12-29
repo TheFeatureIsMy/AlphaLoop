@@ -12,14 +12,31 @@ from app.workers.worker_loop import CommandWorkerLoop
 
 logger = logging.getLogger(__name__)
 
-_LEADER_KEY = "alphaloop:worker:singleton_leader"
+_LEADER_KEY_PREFIX = "alphaloop:worker:singleton_leader"
 _LEADER_TTL_S = 60
 _RENEW_INTERVAL_S = 20
 
+VALID_WORKER_ROLES = frozenset({"all", "exec", "data", "compute", "realtime", "background"})
+
+
+def resolve_worker_role(raw_role: str | None = None) -> str:
+    role = (raw_role if raw_role is not None else getattr(settings, "worker_role", "all") or "all").strip().lower()
+    return role if role in VALID_WORKER_ROLES else "all"
+
+
+def leader_key_for_role(role: str) -> str:
+    """Return role-scoped Redis leader key so split SLA workers elect independently."""
+    normalized = resolve_worker_role(role)
+    if normalized == "all":
+        return _LEADER_KEY_PREFIX
+    return f"{_LEADER_KEY_PREFIX}:{normalized}"
+
 
 class BackgroundLoops:
-    def __init__(self) -> None:
+    def __init__(self, role: str | None = None) -> None:
         self._instance_id = str(uuid.uuid4())
+        self._role = resolve_worker_role(role)
+        self._leader_key = leader_key_for_role(self._role)
         self._redis = None
         self._sched = None
         self._runtime_health = None
@@ -53,13 +70,13 @@ class BackgroundLoops:
 
                 self._redis = redis.Redis.from_url(settings.redis_url, decode_responses=True)
             acquired = self._redis.set(
-                _LEADER_KEY, self._instance_id, nx=True, ex=_LEADER_TTL_S,
+                self._leader_key, self._instance_id, nx=True, ex=_LEADER_TTL_S,
             )
             if acquired:
                 return True
-            current = self._redis.get(_LEADER_KEY)
+            current = self._redis.get(self._leader_key)
             if current == self._instance_id:
-                self._redis.expire(_LEADER_KEY, _LEADER_TTL_S)
+                self._redis.expire(self._leader_key, _LEADER_TTL_S)
                 return True
             return False
         except Exception as exc:
@@ -70,8 +87,8 @@ class BackgroundLoops:
         if self._redis is None or not self._is_leader:
             return
         try:
-            if self._redis.get(_LEADER_KEY) == self._instance_id:
-                self._redis.delete(_LEADER_KEY)
+            if self._redis.get(self._leader_key) == self._instance_id:
+                self._redis.delete(self._leader_key)
         except Exception:
             pass
 
@@ -92,12 +109,13 @@ class BackgroundLoops:
             ScheduledAgentRunner,
         )
 
-        role = (getattr(settings, "worker_role", "all") or "all").strip().lower()
-        run_exec = role in ("all", "exec")
-        run_data = role in ("all", "data")
-        run_compute = role in ("all", "compute")
+        role = self._role
+        run_exec = role in ("all", "exec", "realtime")
+        run_ticker = role in ("all", "data", "realtime")
+        run_data_scanners = role in ("all", "data", "background")
+        run_compute = role in ("all", "compute", "background")
 
-        if run_data:
+        if run_data_scanners:
             self._sched = ProviderHealthScheduler()
             await self._sched.start()
             self._runtime_health = TenantRuntimeHealthScheduler()
@@ -106,6 +124,8 @@ class BackgroundLoops:
             await self._manip_watcher.start()
             self._market_scanner = MarketScannerScheduler()
             await self._market_scanner.start()
+
+        if run_ticker:
             self._ticker_task = asyncio.create_task(run_binance_ticker_stream())
 
         if run_compute:

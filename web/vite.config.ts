@@ -80,13 +80,46 @@ export default defineConfig(({ command }) => ({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          "react-vendor": ["react", "react-dom", "react-router-dom"],
-          "query-vendor": ["@tanstack/react-query"],
-          "motion-vendor": ["motion", "gsap"],
-          "charts-vendor": ["lightweight-charts"],
-          "flow-vendor": ["@xyflow/react", "dagre"],
-          "icons-vendor": ["lucide-react", "@hugeicons/react", "@hugeicons/core-free-icons"],
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (
+            id.includes("/react-dom/") ||
+            id.includes("/react/") ||
+            id.includes("/scheduler/") ||
+            id.includes("/react-router")
+          ) {
+            return "react-vendor";
+          }
+          if (id.includes("/@tanstack/")) return "query-vendor";
+          if (
+            id.includes("/motion/") ||
+            id.includes("/motion-dom/") ||
+            id.includes("/motion-utils/") ||
+            id.includes("/framer-motion/") ||
+            id.includes("/gsap/") ||
+            id.includes("/@gsap/") ||
+            id.includes("/ogl/")
+          ) {
+            return "motion-vendor";
+          }
+          if (id.includes("/lightweight-charts/") || id.includes("/fancy-canvas/")) {
+            return "charts-vendor";
+          }
+          if (
+            id.includes("/@xyflow/") ||
+            id.includes("/dagre/") ||
+            id.includes("/graphlib/") ||
+            id.includes("/d3-")
+          ) {
+            return "flow-vendor";
+          }
+          if (id.includes("/lucide-react/") || id.includes("/@hugeicons/")) {
+            return "icons-vendor";
+          }
+          if (id.includes("/cmdk/") || id.includes("/@radix-ui/")) {
+            return "ui-vendor";
+          }
+          return undefined;
         },
       },
     },

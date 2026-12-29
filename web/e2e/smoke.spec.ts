@@ -21,7 +21,7 @@ test("login, combat terminal, settings and member creation/removal", async ({ pa
   await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
 
   await page.getByRole("link", { name: /连接与设置/ }).click();
-  await page.getByRole("tab", { name: /工作站偏好 & 告警/ }).click();
+  await page.getByRole("tab", { name: /工作站偏好/ }).click();
   await page.getByRole("button", { name: "显示平台 SaaS 管理" }).click();
   await expect(page.getByText("租户", { exact: true })).toBeVisible();
 
@@ -71,13 +71,8 @@ test("accept invite and login as the new user", async ({ browser, request }) => 
   await page.goto(`/?invite_token=${inviteToken}`);
   await page.locator("#invite-username").fill(`invitee-${suffix}`);
   await page.locator("#invite-password").fill("secret123");
-  await page.getByRole("button", { name: "接受邀请" }).click();
-  await expect(page.getByText("账号已创建", { exact: false })).toBeVisible();
-
-  await page.getByRole("button", { name: "去登录" }).click();
-  await page.getByLabel("用户名").fill(`invite-${suffix}@example.com`);
-  await page.getByLabel("密码").fill("secret123");
-  await page.getByRole("button", { name: "登录" }).click();
+  await page.getByRole("button", { name: /接受邀请|完成注册/ }).click();
+  // InviteAcceptPage auto-logs in immediately and enters the workspace
   await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
   await context.close();
 });
@@ -94,6 +89,6 @@ test("whole-market radar, 24/7 scanner bootstrap, and journal & expectancy workb
   await expect(page.getByRole("heading", { name: "全景反操纵雷达控制室" })).toBeVisible();
 
   await page.getByRole("link", { name: /交易中心/ }).click();
-  await page.getByRole("button", { name: /绩效与复盘/ }).click();
+  await page.getByRole("tab", { name: /绩效与复盘/ }).click();
   await expect(page.getByText("信号源期望值榜", { exact: false })).toBeVisible();
 });
