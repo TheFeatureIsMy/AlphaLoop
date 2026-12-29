@@ -11,6 +11,10 @@ on:
         description: "CFBundleShortVersionString (e.g. 3.0.0)"
         required: false
         default: "3.0.0"
+      macos_runner:
+        description: "GitHub Actions macOS runner (macos-15-intel avoids arm64 queue)"
+        required: false
+        default: "macos-15-intel"
   workflow_run:
     workflows: ["CI"]
     types: [completed]
@@ -56,7 +60,7 @@ jobs:
     name: Build & Sign arm64 Release IPA
     needs: [check-changes]
     if: ${{ needs.check-changes.outputs.should_run == 'true' }}
-    runs-on: macos-14
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     environment: production
     outputs:
       signed: ${{ steps.sign.outputs.signed }}
