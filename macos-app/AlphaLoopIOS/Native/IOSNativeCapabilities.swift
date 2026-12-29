@@ -1,7 +1,7 @@
 import BackgroundTasks
 import SwiftUI
 import UIKit
-import UserNotifications
+@preconcurrency import UserNotifications
 
 // MARK: - 1. Native Tactile Haptics Engine
 
@@ -53,8 +53,15 @@ final class IOSNotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func refreshStatus() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        authorizationStatus = settings.authorizationStatus
+        authorizationStatus = await Self.fetchAuthorizationStatus()
+    }
+
+    nonisolated private static func fetchAuthorizationStatus() async -> UNAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                continuation.resume(returning: settings.authorizationStatus)
+            }
+        }
     }
 
     func requestAuthorization() async -> Bool {

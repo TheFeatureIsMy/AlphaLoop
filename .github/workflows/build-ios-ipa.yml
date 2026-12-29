@@ -245,6 +245,7 @@ jobs:
               else
                 echo "::notice::Main provisioning profile ($RAW_APP_ID) is a single explicit App ID and IOS_WIDGET_PROVISION_PROFILE_BASE64 is unset; removing AlphaLoopLiveActivity.appex so IPA installs cleanly. Supply a wildcard profile or IOS_WIDGET_PROVISION_PROFILE_BASE64 to enable system Dynamic Island."
                 rm -rf "$APPEX_DIR"
+                rmdir "$APP_DIR/PlugIns" 2>/dev/null || true
               fi
             fi
 

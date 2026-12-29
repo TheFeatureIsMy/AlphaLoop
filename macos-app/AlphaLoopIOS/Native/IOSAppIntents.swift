@@ -4,9 +4,9 @@ import Foundation
 // MARK: - Siri & iOS Shortcuts Intents (Zero Extra Entitlements Required)
 
 struct CheckPortfolioPulseIntent: AppIntent {
-    static var title: LocalizedStringResource = "查看 AlphaLoop 账户态势"
-    static var description = IntentDescription("通过 Siri 或快捷指令立即查询当前总权益、浮动盈亏与风控状态。")
-    static var openAppWhenRun: Bool = false
+    static let title: LocalizedStringResource = "查看 AlphaLoop 账户态势"
+    static let description = IntentDescription("通过 Siri 或快捷指令立即查询当前总权益、浮动盈亏与风控状态。")
+    static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard KeychainService.accessToken != nil else {
@@ -31,9 +31,9 @@ struct CheckPortfolioPulseIntent: AppIntent {
 }
 
 struct LockTradingEntriesIntent: AppIntent {
-    static var title: LocalizedStringResource = "AlphaLoop 禁止新开仓"
-    static var description = IntentDescription("通过 Siri 或 iPhone 操作按钮一键启用持久化风控锁仓，拦截所有新开仓。")
-    static var openAppWhenRun: Bool = false
+    static let title: LocalizedStringResource = "AlphaLoop 禁止新开仓"
+    static let description = IntentDescription("通过 Siri 或 iPhone 操作按钮一键启用持久化风控锁仓，拦截所有新开仓。")
+    static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard KeychainService.accessToken != nil else {
@@ -50,9 +50,9 @@ struct LockTradingEntriesIntent: AppIntent {
 }
 
 struct OpenQuickOrderIntent: AppIntent {
-    static var title: LocalizedStringResource = "打开 AlphaLoop 快捷下单"
-    static var description = IntentDescription("直接打开 AlphaLoop 并弹出 R-Multiple 快捷下单面板。")
-    static var openAppWhenRun: Bool = true
+    static let title: LocalizedStringResource = "打开 AlphaLoop 快捷下单"
+    static let description = IntentDescription("直接打开 AlphaLoop 并弹出 R-Multiple 快捷下单面板。")
+    static let openAppWhenRun: Bool = true
 
     @MainActor
     func perform() async throws -> some IntentResult {
