@@ -35,7 +35,7 @@ final class DockerEnvironmentService: ObservableObject {
     // 真实打包时，docker-compose.yml 随 app bundle 分发到 Resources
     private let projectRoot: String = {
         let bundleURL = URL(fileURLWithPath: Bundle.main.bundlePath)
-        // 向上 4 层: .build/xxx/debug/AlphaLoop.app → .build/xxx/debug → .build/xxx → .build → macos-app → phosphor-terminal
+        // 向上 4 层: .build/xxx/debug/AlphaLoop.app → .build/xxx/debug → .build/xxx → .build → macos-app → alphaloop
         var root = bundleURL
         for _ in 0..<4 { root = root.deletingLastPathComponent() }
         return root.path

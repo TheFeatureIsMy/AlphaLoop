@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run PulseDesk tests with Swift Testing framework
+# Run AlphaLoop tests with Swift Testing framework
 # Required because Command Line Tools needs explicit framework paths for the Testing module.
 
 set -e

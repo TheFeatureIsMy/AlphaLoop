@@ -53,7 +53,7 @@ def _fake_result_json() -> dict:
     """Return a minimal freqtrade-style backtest result JSON."""
     return {
         "strategy": {
-            "PulseDeskUniversalStrategy": {
+            "AlphaLoopUniversalStrategy": {
                 "profit_total": 0.125,
                 "sharpe": 1.45,
                 "max_drawdown": 0.08,
@@ -142,7 +142,7 @@ class TestRunSuccess:
 
         # Trades list should be populated
         assert len(result.trades) == 2
-        assert result.raw_result["strategy"]["PulseDeskUniversalStrategy"]["trade_count"] == 20
+        assert result.raw_result["strategy"]["AlphaLoopUniversalStrategy"]["trade_count"] == 20
 
 
 class TestRunIsolation:

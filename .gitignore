@@ -41,7 +41,7 @@ backend/*.spec
 
 # macOS / Swift
 macos-app/.build/
-macos-app/PulseDesk.app/
+macos-app/AlphaLoop.app/
 .build/
 DerivedData/
 *.xcodeproj/

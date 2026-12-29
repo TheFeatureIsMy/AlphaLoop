@@ -1,4 +1,4 @@
-"""Reconciliation between PulseDesk local state and Freqtrade runtime."""
+"""Reconciliation between AlphaLoop local state and Freqtrade runtime."""
 import uuid
 import logging
 from datetime import datetime, timezone
@@ -37,13 +37,13 @@ class ReconciliationService:
     ) -> ExecutionLedgerEvent:
         now = self._now()
         event_hash = LedgerRepository.compute_event_hash(
-            "pulsedesk", None, event_type, normalized_payload, now,
+            "alphaloop", None, event_type, normalized_payload, now,
         )
         ledger_event = ExecutionLedgerEvent(
             id=uuid.uuid4(),
             event_time=now,
             event_type=event_type,
-            source_system="pulsedesk",
+            source_system="alphaloop",
             event_hash=event_hash,
             strategy_run_id=strategy_run_id,
             freqtrade_run_id=freqtrade_run_id,
@@ -93,7 +93,7 @@ class ReconciliationService:
 
         # Write ledger event
         self._write_ledger(
-            event_type="PULSEDESK_RECONCILIATION_STARTED",
+            event_type="ALPHALOOP_RECONCILIATION_STARTED",
             strategy_run_id=strategy_run_id,
             freqtrade_run_id=freqtrade_run_id,
             normalized_payload={"reconciliation_event_id": str(event.id)},
@@ -208,7 +208,7 @@ class ReconciliationService:
             drift_count = len(event.drift_summary.get("drifts", []))
 
         self._write_ledger(
-            event_type="PULSEDESK_RECONCILIATION_COMPLETED",
+            event_type="ALPHALOOP_RECONCILIATION_COMPLETED",
             strategy_run_id=event.strategy_run_id,
             freqtrade_run_id=event.freqtrade_run_id,
             normalized_payload={

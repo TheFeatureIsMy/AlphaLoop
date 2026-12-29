@@ -8,15 +8,15 @@ from fastapi.testclient import TestClient
 class TestPostEvent:
     def test_create_event(self, client: TestClient):
         body = {
-            "event_type": "PULSEDESK_COMMAND_STARTED",
-            "source_system": "pulsedesk",
+            "event_type": "ALPHALOOP_COMMAND_STARTED",
+            "source_system": "alphaloop",
             "normalized_payload": {"cmd": "deploy_rules"},
         }
         resp = client.post("/api/v2/ledger/events", json=body)
         assert resp.status_code == 201
         data = resp.json()
-        assert data["event_type"] == "PULSEDESK_COMMAND_STARTED"
-        assert data["source_system"] == "pulsedesk"
+        assert data["event_type"] == "ALPHALOOP_COMMAND_STARTED"
+        assert data["source_system"] == "alphaloop"
         assert data["schema_version"] == "2.5"
         assert len(data["event_hash"]) == 64
         assert data["normalized_payload"] == {"cmd": "deploy_rules"}
@@ -52,8 +52,8 @@ class TestPostEvent:
     def test_idempotent_post(self, client: TestClient):
         now = datetime.now(timezone.utc).isoformat()
         body = {
-            "event_type": "PULSEDESK_COMMAND_SUCCEEDED",
-            "source_system": "pulsedesk",
+            "event_type": "ALPHALOOP_COMMAND_SUCCEEDED",
+            "source_system": "alphaloop",
             "source_event_id": "cmd-dedup",
             "normalized_payload": {"done": True},
             "event_time": now,
@@ -68,7 +68,7 @@ class TestPostEvent:
 
     def test_validation_error(self, client: TestClient):
         resp = client.post("/api/v2/ledger/events", json={
-            "source_system": "pulsedesk",
+            "source_system": "alphaloop",
             "normalized_payload": {"x": 1},
         })
         assert resp.status_code == 422
@@ -102,8 +102,8 @@ class TestListEvents:
                 "strategy_run_id": run_id,
             })
         client.post("/api/v2/ledger/events", json={
-            "event_type": "PULSEDESK_COMMAND_STARTED",
-            "source_system": "pulsedesk",
+            "event_type": "ALPHALOOP_COMMAND_STARTED",
+            "source_system": "alphaloop",
             "normalized_payload": {"noise": True},
         })
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ensure an env file has SECRET_KEY and PULSEDESK_ENCRYPTION_KEY.
+# Ensure an env file has SECRET_KEY and ALPHALOOP_ENCRYPTION_KEY.
 # Usage: scripts/gen-secrets.sh [path-to-env] [allowed-hosts-json]
 set -euo pipefail
 
@@ -22,7 +22,7 @@ need() {
 
 need SECRET_KEY "$(openssl rand -base64 48 | tr -d '\n')"
 # Fernet key = urlsafe base64 of 32 random bytes.
-need PULSEDESK_ENCRYPTION_KEY "$(openssl rand -base64 32 | tr '+/' '-_')"
+need ALPHALOOP_ENCRYPTION_KEY "$(openssl rand -base64 32 | tr '+/' '-_')"
 
 if [[ -n "$ALLOWED_HOSTS_VALUE" ]] && ! grep -q '^ALLOWED_HOSTS=' "$ENV_FILE"; then
   printf 'ALLOWED_HOSTS=%s\n' "$ALLOWED_HOSTS_VALUE" >> "$ENV_FILE"

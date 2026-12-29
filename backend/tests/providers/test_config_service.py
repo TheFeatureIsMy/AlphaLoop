@@ -29,7 +29,7 @@ def db_session():
 @pytest.fixture
 def crypto(monkeypatch):
     from cryptography.fernet import Fernet
-    monkeypatch.setenv("PULSEDESK_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("ALPHALOOP_ENCRYPTION_KEY", Fernet.generate_key().decode())
     from app.services import crypto_service
     import importlib
     importlib.reload(crypto_service)

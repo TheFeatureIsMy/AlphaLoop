@@ -35,7 +35,7 @@ from app.services.strategy_binding_service import StrategyBindingService
 
 logger = logging.getLogger(__name__)
 
-CACHE_PREFIX = "pulsedesk:workspace:"
+CACHE_PREFIX = "alphaloop:workspace:"
 CACHE_TTL = 5
 
 
@@ -144,7 +144,7 @@ class StrategyWorkspaceAggregator:
     ) -> WorkspaceSnapshotResponse:
         """Return a fully assembled WorkspaceSnapshotResponse.
 
-        Cache key: pulsedesk:workspace:{strategy_id}, TTL 5s.
+        Cache key: alphaloop:workspace:{strategy_id}, TTL 5s.
         Cache write failures are logged and do not fail the request.
         """
         # ── Check cache ────────────────────────────────────────────

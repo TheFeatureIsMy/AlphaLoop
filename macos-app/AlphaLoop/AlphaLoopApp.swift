@@ -27,7 +27,7 @@ struct AlphaLoopApp: App {
         let env  = ProcessInfo.processInfo.environment
         if args.contains("--live")  { return "live" }
         if args.contains("--mock")  { return "mock" }
-        if env["PULSEDESK_LIVE"] == "1" { return "live" }
+        if env["ALPHALOOP_LIVE"] == "1" { return "live" }
         return nil
     }
 
@@ -303,7 +303,7 @@ struct LoginPlaceholderView: View {
                     .foregroundStyle(colors.textSecondary)
 
                 VStack(spacing: PulseSpacing.md) {
-                    PulseTextField(label: L10n.Settings.email, text: $email, placeholder: "trader@pulsedesk.io")
+                    PulseTextField(label: L10n.Settings.email, text: $email, placeholder: "trader@alphaloop.io")
                     PulseSecureField(label: L10n.zh("密码", en: "Password"), text: $password, placeholder: L10n.zh("输入密码", en: "Enter password"))
 
                     if let error = authState.errorMessage {

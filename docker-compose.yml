@@ -1,4 +1,4 @@
-version: "3.8"
+name: alphaloop
 
 services:
   postgres:
@@ -6,17 +6,17 @@ services:
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_USER: pulsedesk
-      POSTGRES_PASSWORD: pulsedesk
-      POSTGRES_DB: pulsedesk
+      POSTGRES_USER: alphaloop
+      POSTGRES_PASSWORD: alphaloop
+      POSTGRES_DB: alphaloop
       # Consumed by deploy/postgres/init-tenant-roles.sh on a fresh volume.
-      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-pulsedesk_app}
-      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-pulsedesk_worker}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-alphaloop_app}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-alphaloop_worker}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/postgres/init-tenant-roles.sh:/docker-entrypoint-initdb.d/10-tenant-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pulsedesk"]
+      test: ["CMD-SHELL", "pg_isready -U alphaloop"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -59,9 +59,9 @@ services:
     environment:
       # Defaults to the owner for compatibility; set to alphaloop_app after the
       # migration + role steps in docs/operations/multi-tenant-upgrade.md.
-      DATABASE_URL: ${DATABASE_URL:-postgresql://pulsedesk:pulsedesk@postgres:5432/pulsedesk}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://alphaloop:alphaloop@postgres:5432/alphaloop}
       # Optional BYPASSRLS role for workers (created by the postgres init script).
-      DATABASE_URL_WORKER: ${DATABASE_URL_WORKER:-postgresql://pulsedesk:pulsedesk@postgres:5432/pulsedesk}
+      DATABASE_URL_WORKER: ${DATABASE_URL_WORKER:-postgresql://alphaloop:alphaloop@postgres:5432/alphaloop}
       REDIS_URL: redis://redis:6379/0
       FREQTRADE_URL: http://freqtrade:8080
       FREQTRADE_DB_PATH: /freqtrade/user_data/tradesv3.sqlite
@@ -75,7 +75,7 @@ services:
       SERVER_HOST: 0.0.0.0
       ALLOWED_HOSTS: '${ALLOWED_HOSTS:-["localhost","127.0.0.1"]}'
       SECRET_KEY: ${SECRET_KEY:-}
-      PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:-}
+      ALPHALOOP_ENCRYPTION_KEY: ${ALPHALOOP_ENCRYPTION_KEY:-${PULSEDESK_ENCRYPTION_KEY:-}}
       AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/readiness', timeout=3)"]
@@ -100,11 +100,11 @@ services:
     ports:
       - "8080:8080"
     environment:
-      - PULSEDESK_REDIS_URL=redis://redis:6379/0
+      - ALPHALOOP_REDIS_URL=redis://redis:6379/0
       - PYTHONPATH=/backend
     command: >
       trade
-      --strategy PulseDeskUniversalStrategy
+      --strategy AlphaLoopUniversalStrategy
       --logfile /freqtrade/user_data/logs/freqtrade.log
       --config /freqtrade/user_data/config.json
       --dry-run

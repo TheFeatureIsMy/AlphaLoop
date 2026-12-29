@@ -236,13 +236,13 @@ class TradeSyncLoop:
                 "consecutive_losses": cb_result["consecutive_losses"],
             }
             event_hash = LedgerRepository.compute_event_hash(
-                "pulsedesk", idemp_key, "CIRCUIT_BREAKER_TRIPPED", payload, now,
+                "alphaloop", idemp_key, "CIRCUIT_BREAKER_TRIPPED", payload, now,
             )
             evt = ExecutionLedgerEvent(
                 id=uuid.uuid4(),
                 event_time=now,
                 event_type="CIRCUIT_BREAKER_TRIPPED",
-                source_system="pulsedesk",
+                source_system="alphaloop",
                 source_event_id=idemp_key,
                 event_hash=event_hash,
                 strategy_run_id=ft_run.strategy_run_id,
@@ -274,13 +274,13 @@ class TradeSyncLoop:
             "stale_threshold_s": self._heartbeat_stale_s,
         }
         event_hash = LedgerRepository.compute_event_hash(
-            "pulsedesk", f"degraded-{ft_run.id}", "FREQTRADE_RUN_DEGRADED", payload, now,
+            "alphaloop", f"degraded-{ft_run.id}", "FREQTRADE_RUN_DEGRADED", payload, now,
         )
         evt = ExecutionLedgerEvent(
             id=uuid.uuid4(),
             event_time=now,
             event_type="FREQTRADE_RUN_DEGRADED",
-            source_system="pulsedesk",
+            source_system="alphaloop",
             source_event_id=f"degraded-{ft_run.id}",
             event_hash=event_hash,
             strategy_run_id=ft_run.strategy_run_id,

@@ -16,7 +16,7 @@ os.environ.setdefault("REDIS_URL", "")
 os.environ.setdefault("AUTH_REQUIRED", "0")
 # Deterministic test-only Fernet key so credential paths use real encryption.
 os.environ.setdefault(
-    "PULSEDESK_ENCRYPTION_KEY", "b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18="
+    "ALPHALOOP_ENCRYPTION_KEY", "b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18="
 )
 
 import pytest

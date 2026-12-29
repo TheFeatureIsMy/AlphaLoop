@@ -182,7 +182,7 @@ class FreqtradeBacktestRunner:
             str(self._start_py),
             "backtesting",
             "--config", config_path,
-            "--strategy", "PulseDeskUniversalStrategy",
+            "--strategy", "AlphaLoopUniversalStrategy",
             "--timeframe", timeframe,
             "--timerange", timerange,
             "--cache", "none",
@@ -221,7 +221,7 @@ class FreqtradeBacktestRunner:
             library_path = os.pathsep.join([str(ta_lib), library_path]).rstrip(os.pathsep)
         env = {
             **os.environ,
-            "PULSEDESK_RULES_PATH": rules_path,
+            "ALPHALOOP_RULES_PATH": rules_path,
             "PYTHONPATH": os.pathsep.join(
                 [str(backend_dir), os.environ.get("PYTHONPATH", "")]
             ).rstrip(os.pathsep),

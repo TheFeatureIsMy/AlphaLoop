@@ -111,7 +111,7 @@ class TradeIntentService:
         self._db.flush()
 
         self._write_event(
-            "PULSEDESK_RISK_DECISION_CREATED",
+            "ALPHALOOP_RISK_DECISION_CREATED",
             strategy_run_id=strategy_run_id,
             trade_intent_id=intent.id,
             payload={
@@ -265,7 +265,7 @@ class TradeIntentService:
             latest_ledger_event_id=uuid.uuid4(),
             strategy_run_id=intent.strategy_run_id,
             freqtrade_run_id=ft_run.id,
-            source_system="pulsedesk",
+            source_system="alphaloop",
             source_order_id=f"intent-{intent.id}",
             exchange="binance",
             symbol=intent.symbol,
@@ -282,7 +282,7 @@ class TradeIntentService:
         self._db.flush()
 
         self._write_event(
-            "PULSEDESK_ORDER_CREATED",
+            "ALPHALOOP_ORDER_CREATED",
             strategy_run_id=intent.strategy_run_id,
             trade_intent_id=intent.id,
             payload={
@@ -305,13 +305,13 @@ class TradeIntentService:
         now = _utcnow()
         source_event_id = f"{event_type.lower()}-{trade_intent_id}"
         event_hash = LedgerRepository.compute_event_hash(
-            "pulsedesk", source_event_id, event_type, payload, now,
+            "alphaloop", source_event_id, event_type, payload, now,
         )
         evt = ExecutionLedgerEvent(
             id=uuid.uuid4(),
             event_time=now,
             event_type=event_type,
-            source_system="pulsedesk",
+            source_system="alphaloop",
             source_event_id=source_event_id,
             event_hash=event_hash,
             strategy_run_id=strategy_run_id,

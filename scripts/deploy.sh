@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# One entry for the PulseDesk backend.
+# One entry for the AlphaLoop backend.
 #
 #   scripts/deploy.sh local              this machine (Docker if present, otherwise Homebrew Postgres + Redis)
 #   scripts/deploy.sh remote user@host   same compose file on a Linux server
 #   scripts/deploy.sh status
 #   scripts/deploy.sh down
 #
-# Remote optional env: DEPLOY_DIR (default /opt/phosphor-terminal)
+# Remote optional env: DEPLOY_DIR (default /opt/alphaloop)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,11 +17,11 @@ PID_FILE="$RUN_DIR/api.pid"
 API_LOG="$LOG_DIR/api.log"
 VENV="$ROOT/.venv"
 
-DB_USER="${PULSEDESK_DB_USER:-pulsedesk}"
-DB_PASSWORD="${PULSEDESK_DB_PASSWORD:-pulsedesk}"
-DB_NAME="${PULSEDESK_DB_NAME:-pulsedesk}"
-DB_HOST="${PULSEDESK_DB_HOST:-127.0.0.1}"
-DB_PORT="${PULSEDESK_DB_PORT:-5432}"
+DB_USER="${ALPHALOOP_DB_USER:-alphaloop}"
+DB_PASSWORD="${ALPHALOOP_DB_PASSWORD:-alphaloop}"
+DB_NAME="${ALPHALOOP_DB_NAME:-alphaloop}"
+DB_HOST="${ALPHALOOP_DB_HOST:-127.0.0.1}"
+DB_PORT="${ALPHALOOP_DB_PORT:-5432}"
 REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379/0}"
 DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
 
@@ -31,7 +31,7 @@ log() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 ensure_secrets() {
-  # Compose reads the project-root .env for ${SECRET_KEY} / ${PULSEDESK_ENCRYPTION_KEY}.
+  # Compose reads the project-root .env for ${SECRET_KEY} / ${ALPHALOOP_ENCRYPTION_KEY}.
   bash "$ROOT/scripts/gen-secrets.sh" "$ROOT/.env" '["localhost","127.0.0.1"]'
 }
 
@@ -257,7 +257,7 @@ start_freqtrade() {
       DYLD_LIBRARY_PATH="$TA_PREFIX/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
       nohup "$VENV/bin/python" start.py trade \
         --config user_data/config.json \
-        --strategy PulseDeskUniversalStrategy \
+        --strategy AlphaLoopUniversalStrategy \
         --user-data-dir user_data \
         >>"$FT_LOG" 2>&1 &
     echo $! >"$FT_PID_FILE"
@@ -341,7 +341,7 @@ deploy_local() {
 deploy_remote() {
   local target="${1:-}"
   [[ -n "$target" ]] || die "usage: scripts/deploy.sh remote user@host"
-  local dest="${DEPLOY_DIR:-/opt/phosphor-terminal}"
+  local dest="${DEPLOY_DIR:-/opt/alphaloop}"
   command -v rsync >/dev/null 2>&1 || die "rsync is required"
   log "syncing to ${target}:${dest}"
   ssh "$target" "mkdir -p '$dest'"

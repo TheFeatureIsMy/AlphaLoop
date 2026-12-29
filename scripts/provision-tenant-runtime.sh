@@ -8,7 +8,7 @@
 # Environment:
 #   DATA_ROOT   default /data/tenants
 #   FT_IMAGE    default freqtradeorg/freqtrade:stable
-#   FT_NETWORK  default phosphor-terminal_default
+#   FT_NETWORK  default alphaloop_default
 #   FT_CPUS     default 1.0
 #   FT_MEMORY   default 1g
 set -euo pipefail
@@ -37,7 +37,7 @@ fi
 
 DATA_ROOT="${DATA_ROOT:-/data/tenants}"
 FT_IMAGE="${FT_IMAGE:-freqtradeorg/freqtrade:stable}"
-FT_NETWORK="${FT_NETWORK:-phosphor-terminal_default}"
+FT_NETWORK="${FT_NETWORK:-alphaloop_default}"
 FT_CPUS="${FT_CPUS:-1.0}"
 FT_MEMORY="${FT_MEMORY:-1g}"
 PORT=$((19000 + TENANT_ID))

@@ -3,8 +3,8 @@
 # The API still connects as the owner until RLS is enabled table by table.
 set -eu
 
-APP_PASSWORD="${APP_DB_PASSWORD:-pulsedesk_app}"
-WORKER_PASSWORD="${WORKER_DB_PASSWORD:-pulsedesk_worker}"
+APP_PASSWORD="${APP_DB_PASSWORD:-alphaloop_app}"
+WORKER_PASSWORD="${WORKER_DB_PASSWORD:-alphaloop_worker}"
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<SQL
 DO \$\$

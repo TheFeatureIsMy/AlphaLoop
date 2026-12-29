@@ -9,10 +9,10 @@ Requirements: Docker Compose **>= 2.24.4** (uses `!override`).
 ## Environment
 
 ```bash
-export DATABASE_URL='postgresql://alphaloop_app:...@postgres:5432/pulsedesk'
-export DATABASE_URL_WORKER='postgresql://alphaloop_worker:...@postgres:5432/pulsedesk'
+export DATABASE_URL='postgresql://alphaloop_app:...@postgres:5432/alphaloop'
+export DATABASE_URL_WORKER='postgresql://alphaloop_worker:...@postgres:5432/alphaloop'
 export SECRET_KEY='<64 hex chars>'
-export PULSEDESK_ENCRYPTION_KEY='<fernet key>'
+export ALPHALOOP_ENCRYPTION_KEY='<fernet key>'
 export CORS_ORIGINS='["https://app.example.com"]'
 export PUBLIC_BASE_URL='https://app.example.com'
 ```
@@ -54,7 +54,7 @@ Security notes:
 
 - Docker socket access is equivalent to host root. Use a dedicated host.
 - Set `TENANT_RUNTIME_NETWORK` to the compose network name (default
-  `phosphor-terminal_default`).
+  `alphaloop_default`).
 - Tenant containers are started without published ports; the API reaches them
   by container name on that network.
 - Disable the override (`TENANT_RUNTIME_PROVISIONING_ENABLED=false`) on

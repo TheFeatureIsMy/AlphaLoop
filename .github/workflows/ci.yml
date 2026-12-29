@@ -94,7 +94,7 @@ jobs:
           AUTH_REQUIRED: '1'
           ALLOW_PUBLIC_REGISTRATION: 'true'
           SECRET_KEY: web-ci-secret
-          PULSEDESK_ENCRYPTION_KEY: b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18=
+          ALPHALOOP_ENCRYPTION_KEY: b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18=
           PROVIDER_HEALTH_INTERVAL_S: '0'
         run: |
           nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/web_backend.log 2>&1 &
@@ -177,7 +177,7 @@ jobs:
           DATABASE_URL=sqlite:////tmp/ios_e2e.db \
             AUTH_REQUIRED=1 \
             SECRET_KEY=ios-ci-secret \
-            PULSEDESK_ENCRYPTION_KEY=b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18= \
+            ALPHALOOP_ENCRYPTION_KEY=b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18= \
             PROVIDER_HEALTH_INTERVAL_S=0 \
             nohup /tmp/alphaloop-ci-venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 \
               > /tmp/ios_backend.log 2>&1 &

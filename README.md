@@ -45,7 +45,7 @@ curl -X POST http://127.0.0.1:8000/auth/register \
 
 除 `/health`、`/docs`、`/auth/*` 外，所有 API 都需要 `Authorization: Bearer <token>`。
 桌面端与 Web 端登录后会自动携带；远程部署请在 `.env` 设置随机 `SECRET_KEY` 与
-`PULSEDESK_ENCRYPTION_KEY`（`APP_ENV=production` 时缺失会拒绝启动）。
+`ALPHALOOP_ENCRYPTION_KEY`（`APP_ENV=production` 时缺失会拒绝启动）。
 
 ### macOS App
 ```bash
@@ -78,7 +78,7 @@ npm install && npm run dev              # Vite dev server on :5173
 
 ```bash
 scripts/deploy.sh local                  # 本机
-scripts/deploy.sh remote user@host       # 服务器，目录默认 /opt/phosphor-terminal
+scripts/deploy.sh remote user@host       # 服务器，目录默认 /opt/alphaloop
 scripts/deploy.sh status
 scripts/deploy.sh down
 ```
@@ -87,7 +87,7 @@ Docker 部署会以 `APP_ENV=production` 启动，必须先在项目根目录 `.
 
 ```bash
 SECRET_KEY=$(python3 -c "import secrets;print(secrets.token_urlsafe(48))")
-PULSEDESK_ENCRYPTION_KEY=$(python3 -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())")
+ALPHALOOP_ENCRYPTION_KEY=$(python3 -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())")
 ```
 
 Docker 可用时，跑一次完整栈 smoke（构建 → readiness → 注册/登录 → dashboard）：
@@ -142,7 +142,7 @@ scripts/verify-migrations-postgres.sh
 ## 仓库布局
 
 ```
-phosphor-terminal/
+alphaloop/
 ├── backend/              FastAPI 多租户后端
 ├── web/                  React 19 Web 客户端（主线）
 ├── macos-app/            SwiftUI 工程（含 AlphaLoopIOS 与暂停的 macOS 壳）

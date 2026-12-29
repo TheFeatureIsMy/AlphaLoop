@@ -38,10 +38,10 @@ final class LocalEnvironmentService: ObservableObject {
         // .app 模式: executable 在 AlphaLoop.app/Contents/MacOS/AlphaLoop
         let execPath = CommandLine.arguments.first ?? Bundle.main.bundlePath
         var root = URL(fileURLWithPath: execPath)
-        // 向上查找直到找到包含 phosphor-terminal 的路径
+        // 向上查找直到找到包含 backend/run.py 的项目根目录
         for _ in 0..<10 {
             root = root.deletingLastPathComponent()
-            let candidate = root.appendingPathComponent("phosphor-terminal")
+            let candidate = root.appendingPathComponent("backend/run.py")
             if FileManager.default.fileExists(atPath: candidate.path) {
                 backendProjectRoot = root.path
                 return
@@ -217,7 +217,7 @@ final class LocalEnvironmentService: ObservableObject {
         _ = try? await shell("lsof -ti:8000 | xargs kill -9 2>/dev/null")
         try? await Task.sleep(for: .seconds(1))
 
-        let backendDir = "\(backendProjectRoot)/phosphor-terminal/backend"
+        let backendDir = "\(backendProjectRoot)/backend"
         guard FileManager.default.fileExists(atPath: backendDir) else {
             apiStatus = .failed("backend dir not found: \(backendDir)")
             return
@@ -241,7 +241,7 @@ final class LocalEnvironmentService: ObservableObject {
 
         // 环境变量
         var env = ProcessInfo.processInfo.environment
-        env["DATABASE_URL"] = "postgresql://pulsedesk:pulsedesk@localhost:5432/pulsedesk"
+        env["DATABASE_URL"] = "postgresql://alphaloop:alphaloop@localhost:5432/alphaloop"
         env["REDIS_URL"] = "redis://localhost:6379/0"
         task.environment = env
 

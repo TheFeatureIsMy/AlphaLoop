@@ -10,9 +10,9 @@ regex = '''\bLTAI[A-Za-z0-9]{12,28}\b'''
 tags = ["key", "aliyun"]
 
 [[rules]]
-id = "pulsedesk-fernet-key"
-description = "Hardcoded PULSEDESK_ENCRYPTION_KEY assignment"
-regex = '''(?i)PULSEDESK_ENCRYPTION_KEY\s*[:=]\s*["']?[A-Za-z0-9_-]{40,}={0,2}["']?'''
+id = "alphaloop-fernet-key"
+description = "Hardcoded ALPHALOOP_ENCRYPTION_KEY / legacy PULSEDESK_ENCRYPTION_KEY assignment"
+regex = '''(?i)(?:ALPHALOOP|PULSEDESK)_ENCRYPTION_KEY\s*[:=]\s*["']?[A-Za-z0-9_-]{40,}={0,2}["']?'''
 tags = ["key", "encryption"]
 
 [allowlist]

@@ -4,12 +4,12 @@ from pydantic_settings import BaseSettings
 PROJECT_ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
-DEFAULT_DEV_SECRET = "pulsedesk-dev-secret-change-in-production"
+DEFAULT_DEV_SECRET = "alphaloop-dev-secret-change-in-production"
 
 
 class Settings(BaseSettings):
     app_env: str = "development"
-    database_url: str = "postgresql://pulsedesk:pulsedesk@localhost:5432/pulsedesk"
+    database_url: str = "postgresql://alphaloop:alphaloop@localhost:5432/alphaloop"
     # Optional BYPASSRLS role for command workers / schedulers. Falls back to
     # database_url when unset (single-role development and tests).
     database_url_worker: str | None = None
@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     tenant_runtime_kubectl_bin: str = "kubectl"
     tenant_runtime_docker_bin: str = "docker"
     tenant_runtime_image: str = "freqtradeorg/freqtrade:stable"
-    tenant_runtime_network: str = "phosphor-terminal_default"
+    tenant_runtime_network: str = "alphaloop_default"
     tenant_runtime_cpus: str = "1.0"
     tenant_runtime_memory: str = "1g"
 
@@ -96,7 +96,9 @@ class Settings(BaseSettings):
 
     # Fernet key for provider credentials. Required to persist secrets; without
     # it CryptoService refuses to encrypt (fail closed) instead of writing
-    # plaintext.
+    # plaintext. Legacy PULSEDESK_ENCRYPTION_KEY is still accepted as fallback
+    # so existing deployments migrate without downtime.
+    alphaloop_encryption_key: str | None = None
     pulsedesk_encryption_key: str | None = None
 
     rate_limit_per_minute: int = 600
@@ -140,6 +142,10 @@ class Settings(BaseSettings):
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 
+    @property
+    def effective_encryption_key(self) -> str | None:
+        return self.alphaloop_encryption_key or self.pulsedesk_encryption_key
+
     def security_problems(self) -> list[str]:
         """Return configuration problems that make remote deployment unsafe."""
         problems: list[str] = []
@@ -147,9 +153,9 @@ class Settings(BaseSettings):
             problems.append(
                 "SECRET_KEY is the public development default; set a random value"
             )
-        if not self.pulsedesk_encryption_key:
+        if not self.effective_encryption_key:
             problems.append(
-                "PULSEDESK_ENCRYPTION_KEY is not set; provider credentials cannot be encrypted"
+                "ALPHALOOP_ENCRYPTION_KEY is not set; provider credentials cannot be encrypted"
             )
         return problems
 

@@ -38,13 +38,13 @@ class EmergencyStopService:
     ) -> ExecutionLedgerEvent:
         now = self._now()
         event_hash = LedgerRepository.compute_event_hash(
-            "pulsedesk", None, event_type, normalized_payload, now,
+            "alphaloop", None, event_type, normalized_payload, now,
         )
         ledger_event = ExecutionLedgerEvent(
             id=uuid.uuid4(),
             event_time=now,
             event_type=event_type,
-            source_system="pulsedesk",
+            source_system="alphaloop",
             event_hash=event_hash,
             strategy_run_id=strategy_run_id,
             freqtrade_run_id=freqtrade_run_id,
@@ -111,7 +111,7 @@ class EmergencyStopService:
 
             # Write ledger event
             ledger_event = self._write_ledger(
-                event_type="PULSEDESK_EMERGENCY_STOP_REQUESTED",
+                event_type="ALPHALOOP_EMERGENCY_STOP_REQUESTED",
                 strategy_run_id=run.id,
                 normalized_payload={
                     "reason": reason,
@@ -162,7 +162,7 @@ class EmergencyStopService:
             ft_run.status = "running"
 
         self._write_ledger(
-            event_type="PULSEDESK_EMERGENCY_STOP_REQUESTED",
+            event_type="ALPHALOOP_EMERGENCY_STOP_REQUESTED",
             strategy_run_id=strategy_run_id,
             normalized_payload={
                 "reason": reason or "manual_resume",

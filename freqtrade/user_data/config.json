@@ -57,7 +57,7 @@
         "username": "freqtrade",
         "password": "freqtrade"
     },
-    "bot_name": "PulseDesk",
+    "bot_name": "AlphaLoop",
     "initial_state": "running",
     "force_entry_enable": true,
     "internals": {

@@ -630,7 +630,7 @@ class TestGoldenTests:
         assert any("schema_version" in r for r in result.safe_hold_reasons)
 
         # Verify the ledger event type exists for safe hold
-        assert LedgerEventType.PULSEDESK_SAFE_HOLD_ENTERED.value == "PULSEDESK_SAFE_HOLD_ENTERED"
+        assert LedgerEventType.ALPHALOOP_SAFE_HOLD_ENTERED.value == "ALPHALOOP_SAFE_HOLD_ENTERED"
 
 
 # ── Backward Compat ─────────────────────────────────────────────────

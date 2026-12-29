@@ -46,7 +46,7 @@ register_all()
 @pytest.fixture(autouse=True)
 def fernet_key(monkeypatch):
     key = Fernet.generate_key().decode()
-    monkeypatch.setenv("PULSEDESK_ENCRYPTION_KEY", key)
+    monkeypatch.setenv("ALPHALOOP_ENCRYPTION_KEY", key)
     import importlib
     from app.services import crypto_service
     importlib.reload(crypto_service)

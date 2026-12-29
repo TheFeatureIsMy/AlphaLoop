@@ -26,7 +26,7 @@ class TestPrivacyRedactor:
         assert "[WALLET_REDACTED]" in result["note"]
 
     def test_redacts_local_paths(self):
-        payload = {"file": "/Users/mr_csx/workspace/phosphor-terminal/data.csv"}
+        payload = {"file": "/Users/mr_csx/workspace/alphaloop/data.csv"}
         result, _ = self.redactor.redact(payload)
         assert "/Users/" not in result["file"]
         assert "[PATH_REDACTED]" in result["file"]

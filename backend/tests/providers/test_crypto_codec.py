@@ -10,7 +10,7 @@ import pytest
 def fernet_key(monkeypatch):
     from cryptography.fernet import Fernet
     key = Fernet.generate_key().decode()
-    monkeypatch.setenv("PULSEDESK_ENCRYPTION_KEY", key)
+    monkeypatch.setenv("ALPHALOOP_ENCRYPTION_KEY", key)
     yield key
 
 

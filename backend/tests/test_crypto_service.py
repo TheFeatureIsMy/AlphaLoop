@@ -21,7 +21,7 @@ class TestCryptoService:
     def test_encrypt_decrypt_roundtrip(self):
         """With valid key, encrypt then decrypt returns original."""
         key = Fernet.generate_key().decode()
-        with patch.dict(os.environ, {"PULSEDESK_ENCRYPTION_KEY": key}):
+        with patch.dict(os.environ, {"ALPHALOOP_ENCRYPTION_KEY": key}):
             svc = CryptoService()
             plaintext = "sk-my-secret-api-key-12345"
             encrypted = svc.encrypt(plaintext)
@@ -32,8 +32,20 @@ class TestCryptoService:
     def test_decrypt_legacy_plaintext(self):
         """Decrypting a non-encrypted value returns it as-is (legacy support)."""
         key = Fernet.generate_key().decode()
-        with patch.dict(os.environ, {"PULSEDESK_ENCRYPTION_KEY": key}):
+        with patch.dict(os.environ, {"ALPHALOOP_ENCRYPTION_KEY": key}):
             svc = CryptoService()
             # A plaintext value that's not valid Fernet
             legacy = "old-plaintext-key"
             assert svc.decrypt(legacy) == legacy
+
+    def test_legacy_pulsedesk_env_key_fallback(self):
+        """Existing deployments using PULSEDESK_ENCRYPTION_KEY keep working."""
+        key = Fernet.generate_key().decode()
+        with patch.dict(
+            os.environ,
+            {"ALPHALOOP_ENCRYPTION_KEY": "", "PULSEDESK_ENCRYPTION_KEY": key},
+        ):
+            svc = CryptoService()
+            assert svc.is_encrypted is True
+            token = svc.encrypt("secret-value")
+            assert svc.decrypt(token) == "secret-value"

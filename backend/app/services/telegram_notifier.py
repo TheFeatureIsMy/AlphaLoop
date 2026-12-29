@@ -17,7 +17,7 @@ def build_risk_message(event: dict[str, Any]) -> str:
     event_type = event.get("event_type", "risk_event")
     description = event.get("description") or "Risk event generated."
     action = event.get("action_taken") or "review_required"
-    return f"[PulseDesk][{severity}] {event_type}: {description} Action: {action}"
+    return f"[AlphaLoop][{severity}] {event_type}: {description} Action: {action}"
 
 
 async def send_telegram_notification(

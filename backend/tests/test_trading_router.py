@@ -392,8 +392,8 @@ class TestRunLifecycle:
 
         evt = ExecutionLedgerEvent(
             id=uuid.uuid4(), event_time=now, event_type="ORDER_OPENED",
-            source_system="pulsedesk", source_event_id="e1",
-            event_hash=LedgerRepository.compute_event_hash("pulsedesk", "e1", "ORDER_OPENED", {}, now),
+            source_system="alphaloop", source_event_id="e1",
+            event_hash=LedgerRepository.compute_event_hash("alphaloop", "e1", "ORDER_OPENED", {}, now),
             strategy_run_id=run.id, normalized_payload={},
         )
         session.add(evt)
@@ -401,12 +401,12 @@ class TestRunLifecycle:
 
         session.add(ExecutionOrder(
             latest_ledger_event_id=evt.id, strategy_run_id=run.id,
-            source_system="pulsedesk", source_order_id="o1",
+            source_system="alphaloop", source_order_id="o1",
             exchange="binance", symbol="BTC/USDT", side="buy", status="open",
         ))
         session.add(ExecutionOrder(
             latest_ledger_event_id=evt.id, strategy_run_id=run.id,
-            source_system="pulsedesk", source_order_id="o2",
+            source_system="alphaloop", source_order_id="o2",
             exchange="binance", symbol="ETH/USDT", side="buy", status="pending",
         ))
         session.add(ExecutionPosition(
@@ -473,7 +473,7 @@ class _DemoFreqtrade:
     async def get_show_config(self):
         return {
             "state": "running",
-            "strategy": "PulseDeskUniversalStrategy",
+            "strategy": "AlphaLoopUniversalStrategy",
             "timeframe": "15m",
             "trading_mode": "spot",
             "dry_run": False,
@@ -508,7 +508,7 @@ class TestDemoProcess:
         body = response.json()
         assert body["reachable"] is True
         assert body["state"] == "running"
-        assert body["strategy"] == "PulseDeskUniversalStrategy"
+        assert body["strategy"] == "AlphaLoopUniversalStrategy"
         assert body["timeframe"] == "15m"
         assert body["open_trades"] == 0
         assert body["closed_trades"] == 0

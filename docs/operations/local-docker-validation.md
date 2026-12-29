@@ -7,15 +7,15 @@ Docker was installed without Homebrew via Colima + Lima binaries under
 
 Running containers:
 
-- `phosphor-terminal-postgres-1` (postgres:16-alpine, healthy)
-- `phosphor-terminal-redis-1` (redis:7-alpine, healthy)
+- `alphaloop-postgres-1` (postgres:16-alpine, healthy)
+- `alphaloop-redis-1` (redis:7-alpine, healthy)
 - `alphaloop-api-test` (API image, port 8000)
 - `alphaloop-web-test` (Nginx production build, port 3000)
 
 Migrations applied against the container DB through the host:
 
 ```bash
-DATABASE_URL=postgresql://pulsedesk:pulsedesk@127.0.0.1:5432/pulsedesk \
+DATABASE_URL=postgresql://alphaloop:alphaloop@127.0.0.1:5432/alphaloop \
   alembic upgrade head
 ```
 

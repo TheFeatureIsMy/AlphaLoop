@@ -12,7 +12,7 @@ class RedisSnapshotClient:
     def __init__(self):
         self._redis = None
         self._available = False
-        redis_url = os.environ.get("PULSEDESK_REDIS_URL")
+        redis_url = os.environ.get("ALPHALOOP_REDIS_URL") or os.environ.get("PULSEDESK_REDIS_URL")
         if redis_url:
             try:
                 import redis

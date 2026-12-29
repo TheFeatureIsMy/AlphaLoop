@@ -14,7 +14,7 @@ def _freqtrade_raw():
     """A minimal freqtrade backtest export with 3 trades."""
     return {
         "strategy": {
-            "PulseDeskUniversalStrategy": {
+            "AlphaLoopUniversalStrategy": {
                 "total_trades": 3,
                 "trades": [
                     {

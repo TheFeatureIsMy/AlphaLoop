@@ -28,7 +28,7 @@ _main_mod.init_db = lambda: None  # type: ignore[method-assign]
 
 @pytest.fixture(autouse=True)
 def fernet_key(monkeypatch):
-    monkeypatch.setenv("PULSEDESK_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("ALPHALOOP_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 
 @pytest.fixture

@@ -155,12 +155,12 @@ class TestStrategyPromotionService:
         now = _utcnow()
         payload = {"reason": "daily_loss"}
         event_hash = LedgerRepository.compute_event_hash(
-            "pulsedesk", f"cb-{run.id}", "CIRCUIT_BREAKER_TRIPPED", payload, now,
+            "alphaloop", f"cb-{run.id}", "CIRCUIT_BREAKER_TRIPPED", payload, now,
         )
         evt = ExecutionLedgerEvent(
             id=uuid.uuid4(), event_time=now,
             event_type="CIRCUIT_BREAKER_TRIPPED",
-            source_system="pulsedesk",
+            source_system="alphaloop",
             source_event_id=f"cb-{run.id}",
             event_hash=event_hash,
             strategy_run_id=run.id,
@@ -190,7 +190,7 @@ class TestStrategyPromotionService:
         from sqlalchemy import select
         events = list(session.scalars(
             select(ExecutionLedgerEvent).where(
-                ExecutionLedgerEvent.event_type == "PULSEDESK_STRATEGY_PROMOTED"
+                ExecutionLedgerEvent.event_type == "ALPHALOOP_STRATEGY_PROMOTED"
             )
         ).all())
         assert len(events) == 1

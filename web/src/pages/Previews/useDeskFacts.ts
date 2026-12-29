@@ -84,7 +84,7 @@ export function useDeskFacts(): DeskFacts {
     candles: bars,
     candleError: candles.isError,
     running: Boolean(process.data?.reachable),
-    strategy: process.data?.strategy ?? "PulseDeskUniversalStrategy",
+    strategy: process.data?.strategy ?? "AlphaLoopUniversalStrategy",
     timeframe: process.data?.timeframe ?? "15m",
     venue: process.data?.venue === "binance_demo" ? "币安 Demo" : "模拟",
     openTrades: process.data?.open_trades ?? 0,

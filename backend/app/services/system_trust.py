@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-_BUNDLE = Path.home() / ".local" / "share" / "pulsedesk" / "system-trust.pem"
+_BUNDLE = Path.home() / ".local" / "share" / "alphaloop" / "system-trust.pem"
 
 
 def ensure_system_trust() -> None:

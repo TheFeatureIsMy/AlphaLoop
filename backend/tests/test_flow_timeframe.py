@@ -43,7 +43,7 @@ def test_zip_result_exposes_closed_trades_win_rate_and_absolute_profit(tmp_path)
     results.mkdir(parents=True)
     payload = {
         "strategy": {
-            "PulseDeskUniversalStrategy": {
+            "AlphaLoopUniversalStrategy": {
                 "total_trades": 56,
                 "wins": 40,
                 "profit_total_abs": 3.95714062,

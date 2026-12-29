@@ -98,7 +98,7 @@
 </ol>
 
 <h2>幕后</h2>
-<p>对账总线由 <code>ReconciliationService</code>（<code>reconciliation_service.py</code>）驱动。对账流程分三步：首先 <code>start_reconciliation</code> 创建对账事件并将 FreqtradeRun 标记为 "reconciliating"；然后 <code>execute</code> 对比本地 <code>ExecutionPosition</code> 与 Freqtrade REST API 返回的持仓数据，逐交易对检查存在性和数量一致性；最后 <code>complete</code> 标记对账完成并将 FreqtradeRun 恢复为 "running"。每次对账的每一步都通过 <code>ExecutionLedgerEvent</code> 写入账本（事件类型 PULSEDESK_RECONCILIATION_STARTED / COMPLETED）。后端 BFF 端点 <code>/api/reconciliation/bus</code> 和 <code>/api/reconciliation/runs</code> 提供前端数据，查询最近 20 条 Command Bus 命令和最近 50 条对账记录。</p>
+<p>对账总线由 <code>ReconciliationService</code>（<code>reconciliation_service.py</code>）驱动。对账流程分三步：首先 <code>start_reconciliation</code> 创建对账事件并将 FreqtradeRun 标记为 "reconciliating"；然后 <code>execute</code> 对比本地 <code>ExecutionPosition</code> 与 Freqtrade REST API 返回的持仓数据，逐交易对检查存在性和数量一致性；最后 <code>complete</code> 标记对账完成并将 FreqtradeRun 恢复为 "running"。每次对账的每一步都通过 <code>ExecutionLedgerEvent</code> 写入账本（事件类型 ALPHALOOP_RECONCILIATION_STARTED / COMPLETED）。后端 BFF 端点 <code>/api/reconciliation/bus</code> 和 <code>/api/reconciliation/runs</code> 提供前端数据，查询最近 20 条 Command Bus 命令和最近 50 条对账记录。</p>
 
 <h2>相关</h2>
 <ul>

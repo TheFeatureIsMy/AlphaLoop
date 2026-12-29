@@ -211,8 +211,8 @@ class TestTradeIntentService:
             )
         ).all())
         event_types = {e.event_type for e in events}
-        assert "PULSEDESK_RISK_DECISION_CREATED" in event_types
-        assert "PULSEDESK_ORDER_CREATED" in event_types
+        assert "ALPHALOOP_RISK_DECISION_CREATED" in event_types
+        assert "ALPHALOOP_ORDER_CREATED" in event_types
 
     def test_signal_snapshots_saved(self, session: Session):
         from app.domain.trade_intent import TradeIntentSignalSnapshot

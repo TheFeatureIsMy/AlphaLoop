@@ -47,7 +47,7 @@ export DATABASE_URL="postgresql://alphaloop_app:$APP_PASSWORD@127.0.0.1:$PORT/$D
 export DATABASE_URL_WORKER="postgresql://alphaloop_worker:$WORKER_PASSWORD@127.0.0.1:$PORT/$DB_NAME"
 export AUTH_REQUIRED=1
 export SECRET_KEY="tenant-isolation-check"
-export PULSEDESK_ENCRYPTION_KEY="b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18="
+export ALPHALOOP_ENCRYPTION_KEY="b2BPUaboInk_FQ-v5cTmO0SJ0uH9jXeMzfGzpsCzM18="
 export ALLOWED_HOSTS='["testserver","localhost","127.0.0.1","test"]'
 
 cd "$ROOT/backend"

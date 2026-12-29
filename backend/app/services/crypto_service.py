@@ -22,19 +22,27 @@ class CryptoService:
 
     def __init__(self, key: str | None = None) -> None:
         if key is None:
-            key_file = os.environ.get("PULSEDESK_ENCRYPTION_KEY_FILE", "").strip()
+            key_file = (
+                os.environ.get("ALPHALOOP_ENCRYPTION_KEY_FILE")
+                or os.environ.get("PULSEDESK_ENCRYPTION_KEY_FILE")
+                or ""
+            ).strip()
             if key_file and os.path.isfile(key_file):
                 with open(key_file, "r", encoding="utf-8") as fh:
                     key = fh.read().strip()
             else:
-                key = os.environ.get("PULSEDESK_ENCRYPTION_KEY") or settings.pulsedesk_encryption_key
+                key = (
+                    os.environ.get("ALPHALOOP_ENCRYPTION_KEY")
+                    or os.environ.get("PULSEDESK_ENCRYPTION_KEY")
+                    or settings.effective_encryption_key
+                )
         key = (key or "").strip()
         self._fernet = None
         self._master_key: bytes | None = None
         self._tenant_fernets: dict[int, object] = {}
         if not key:
             logger.error(
-                "PULSEDESK_ENCRYPTION_KEY is not set — credential writes will be rejected"
+                "ALPHALOOP_ENCRYPTION_KEY is not set — credential writes will be rejected"
             )
             return
         try:
@@ -45,7 +53,7 @@ class CryptoService:
             logger.info("CryptoService initialized with Fernet encryption")
         except Exception as exc:
             raise RuntimeError(
-                "PULSEDESK_ENCRYPTION_KEY is invalid; refusing to start with broken encryption"
+                "ALPHALOOP_ENCRYPTION_KEY is invalid; refusing to start with broken encryption"
             ) from exc
 
     @property
@@ -78,7 +86,7 @@ class CryptoService:
         fernet = self._fernet_for(tenant_id)
         if not fernet:
             raise RuntimeError(
-                "Encryption is not configured: set PULSEDESK_ENCRYPTION_KEY before "
+                "Encryption is not configured: set ALPHALOOP_ENCRYPTION_KEY before "
                 "storing credentials"
             )
         return fernet.encrypt(plaintext.encode()).decode()

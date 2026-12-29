@@ -23,7 +23,7 @@ Use the owner/superuser URL, not `alphaloop_app`:
 
 ```bash
 cd backend
-DATABASE_URL='postgresql://pulsedesk:pulsedesk@HOST:5432/pulsedesk' \
+DATABASE_URL='postgresql://alphaloop:alphaloop@HOST:5432/alphaloop' \
   alembic upgrade head
 ```
 
@@ -36,7 +36,7 @@ On a **fresh** Docker volume the init script runs automatically. For an existing
 database, run it manually:
 
 ```bash
-PGHOST=HOST PGPORT=5432 POSTGRES_USER=pulsedesk POSTGRES_DB=pulsedesk \
+PGHOST=HOST PGPORT=5432 POSTGRES_USER=alphaloop POSTGRES_DB=alphaloop \
 APP_DB_PASSWORD='<strong-app-password>' \
 WORKER_DB_PASSWORD='<strong-worker-password>' \
 ./deploy/postgres/init-tenant-roles.sh
@@ -60,8 +60,8 @@ select rolname, rolbypassrls from pg_roles where rolname like 'alphaloop_%';
 Set in `.env` / compose environment:
 
 ```bash
-DATABASE_URL=postgresql://alphaloop_app:<app-password>@HOST:5432/pulsedesk
-DATABASE_URL_WORKER=postgresql://alphaloop_worker:<worker-password>@HOST:5432/pulsedesk
+DATABASE_URL=postgresql://alphaloop_app:<app-password>@HOST:5432/alphaloop
+DATABASE_URL_WORKER=postgresql://alphaloop_worker:<worker-password>@HOST:5432/alphaloop
 ```
 
 `DATABASE_URL_WORKER` is optional; if omitted, workers share the API URL and

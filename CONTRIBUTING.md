@@ -1,6 +1,6 @@
 # Contributing & Team Collaboration Guide
 
-Welcome to **AlphaLoop (`phosphor-terminal`)**! This guide explains how collaborators develop, preview, test, and submit Pull Requests safely without risking production data or secrets.
+Welcome to **AlphaLoop**! This guide explains how collaborators develop, preview, test, and submit Pull Requests safely without risking production data or secrets.
 
 ## 1. Branch & Review Model
 

@@ -158,7 +158,7 @@ class CommandWorker:
             self._mark_cancelled(cmd)
             return
 
-        self._write_ledger_event(cmd, "PULSEDESK_COMMAND_STARTED")
+        self._write_ledger_event(cmd, "ALPHALOOP_COMMAND_STARTED")
 
         handler = get_handler(cmd.command_type)
         if handler is None:
@@ -221,7 +221,7 @@ class CommandWorker:
                 cmd.locked_by = None
                 cmd.locked_at = None
             self._write_ledger_event(
-                cmd, "PULSEDESK_COMMAND_FAILED",
+                cmd, "ALPHALOOP_COMMAND_FAILED",
                 extra={
                     "error_code": "WORKER_TIMEOUT",
                     "retry_scheduled": can_retry,
@@ -237,7 +237,7 @@ class CommandWorker:
         cmd.status = CommandStatus.SUCCEEDED.value
         cmd.completed_at = _utcnow()
         self._s.flush()
-        self._write_ledger_event(cmd, "PULSEDESK_COMMAND_SUCCEEDED", extra=result)
+        self._write_ledger_event(cmd, "ALPHALOOP_COMMAND_SUCCEEDED", extra=result)
 
     @staticmethod
     def _retry_delay(retry_count: int) -> int:
@@ -257,7 +257,7 @@ class CommandWorker:
             cmd.status = CommandStatus.FAILED.value
             cmd.completed_at = _utcnow()
         self._s.flush()
-        self._write_ledger_event(cmd, "PULSEDESK_COMMAND_FAILED",
+        self._write_ledger_event(cmd, "ALPHALOOP_COMMAND_FAILED",
                                  extra={"error_code": error_code, "error_message": error_message})
 
     def _mark_cancelled(self, cmd: CommandBusCommand) -> None:
@@ -266,7 +266,7 @@ class CommandWorker:
         cmd.locked_by = None
         cmd.locked_at = None
         self._s.flush()
-        self._write_ledger_event(cmd, "PULSEDESK_COMMAND_FAILED",
+        self._write_ledger_event(cmd, "ALPHALOOP_COMMAND_FAILED",
                                  extra={"error_code": "CANCELLED"})
 
     def _write_ledger_event(self, cmd: CommandBusCommand, event_type: str,
@@ -280,11 +280,11 @@ class CommandWorker:
             **(extra or {}),
         }
         event_hash = LedgerRepository.compute_event_hash(
-            "pulsedesk", str(cmd.id), event_type, payload, now,
+            "alphaloop", str(cmd.id), event_type, payload, now,
         )
         evt = ExecutionLedgerEvent(
             id=uuid.uuid4(), event_time=now,
-            event_type=event_type, source_system="pulsedesk",
+            event_type=event_type, source_system="alphaloop",
             source_event_id=str(cmd.id), event_hash=event_hash,
             command_id=cmd.id, strategy_run_id=cmd.aggregate_id,
             correlation_id=cmd.correlation_id, causation_id=cmd.id,

@@ -15,7 +15,7 @@ def test_redact_secrets_scrubs_ak_tokens_and_dsn():
         "ak=LTAI5tAbCdEfGhIjKlMnOpQr "
         "openai=sk-1234567890abcdef1234567890 "
         "Authorization: Bearer supersecrettokenvalue123456 "
-        "dsn=postgresql://pulsedesk:UltraSecretPass@postgres:5432/pulsedesk "
+        "dsn=postgresql://alphaloop:UltraSecretPass@postgres:5432/alphaloop "
         '{"api_secret": "myexchange_secret_999", "private_key": "0xdeadbeef123456"}'
     )
     scrubbed = redact_secrets(raw)
