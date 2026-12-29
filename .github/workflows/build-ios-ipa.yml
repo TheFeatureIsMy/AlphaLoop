@@ -8,13 +8,13 @@ on:
         required: false
         default: "https://api.novspaceai.xyz"
       marketing_version:
-        description: "CFBundleShortVersionString (e.g. 3.2.0)"
+        description: "CFBundleShortVersionString (e.g. 4.0.0)"
         required: false
-        default: "3.2.0"
+        default: "4.0.0"
       macos_runner:
-        description: "GitHub Actions macOS runner (macos-15-intel avoids arm64 queue)"
+        description: "GitHub Actions macOS 26 / Xcode 26 runner (macos-26-intel avoids arm64 queue)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-26-intel"
   workflow_run:
     workflows: ["CI"]
     types: [completed]
@@ -60,7 +60,7 @@ jobs:
     name: Build & Sign arm64 Release IPA
     needs: [check-changes]
     if: ${{ needs.check-changes.outputs.should_run == 'true' }}
-    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     environment: production
     outputs:
       signed: ${{ steps.sign.outputs.signed }}
@@ -84,8 +84,10 @@ jobs:
         working-directory: macos-app
         env:
           API_BASE_URL: ${{ inputs.api_base_url || 'https://api.novspaceai.xyz' }}
-          MARKETING_VERSION: ${{ inputs.marketing_version || '3.2.0' }}
+          MARKETING_VERSION: ${{ inputs.marketing_version || '4.0.0' }}
         run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos || true
           xcodebuild -project AlphaLoopIOS.xcodeproj \
             -scheme AlphaLoopIOS \
             -configuration Release \
@@ -110,7 +112,7 @@ jobs:
           IOS_WIDGET_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROVISION_PROFILE_BASE64 }}
           IOS_BUNDLE_ID_OVERRIDE: ${{ vars.IOS_BUNDLE_ID || '' }}
           OTA_BASE_URL: ${{ vars.IOS_OTA_BASE_URL || 'https://api.novspaceai.xyz/ios-ota' }}
-          MARKETING_VERSION: ${{ inputs.marketing_version || '3.2.0' }}
+          MARKETING_VERSION: ${{ inputs.marketing_version || '4.0.0' }}
         run: |
           set -euo pipefail
           APP_SRC="macos-app/.ios-release/Build/Products/Release-iphoneos/AlphaLoopIOS.app"

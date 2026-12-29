@@ -6,6 +6,7 @@ struct IOSShieldView: View {
     @State private var overview: RiskOverviewBFFResponse?
     @State private var rules: RiskRulesResponse?
     @State private var journal: IOSJournalOverviewResponse?
+    @State private var marketCaps: [IOSMarketCapabilityItem] = []
     @State private var selectedTradeForTag: IOSJournalTradeItem?
 
     @State private var isLoading = false
@@ -52,6 +53,10 @@ struct IOSShieldView: View {
 
                         if let rules {
                             rulesCompactCard(rules)
+                        }
+
+                        if !marketCaps.isEmpty {
+                            marketCapabilitiesCard
                         }
 
                         journalSection
@@ -228,6 +233,31 @@ struct IOSShieldView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    private var marketCapabilitiesCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            IOSSectionLabel(text: "Multi-Market Execution & Margin Matrix")
+            ForEach(marketCaps) { cap in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cap.label)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(IOSTheme.text)
+                        Text(cap.modeLabel)
+                            .font(IOSTheme.captionText)
+                            .foregroundStyle(IOSTheme.textSecondary)
+                    }
+                    Spacer()
+                    ObsidianPill(
+                        text: cap.activeMode == "auto_broker" ? "API 自动" : (cap.marketId == "a_share" ? "挂单闭环" : "信号推送"),
+                        color: cap.activeMode == "auto_broker" ? IOSTheme.bull : IOSTheme.accent
+                    )
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .iosCard(padding: 13)
+    }
+
     // MARK: - Compact Trading Journal & Calendar Heatmap
 
     private var journalSection: some View {
@@ -335,10 +365,12 @@ struct IOSShieldView: View {
         async let ovTask = try? riskAPI.getOverview()
         async let rulesTask = try? riskAPI.getRiskRules()
         async let journalTask = try? mobileAPI.getJournalOverview(accountMode: env.accountMode.rawValue)
+        async let brokerTask = try? mobileAPI.getBrokerStatus()
 
         if let ov = await ovTask { overview = ov }
         if let rl = await rulesTask { rules = rl }
         if let jr = await journalTask { journal = jr }
+        if let br = await brokerTask, let caps = br.marketCapabilities { marketCaps = caps }
         isLoading = false
     }
 

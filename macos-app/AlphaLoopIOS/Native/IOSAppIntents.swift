@@ -50,13 +50,13 @@ struct LockTradingEntriesIntent: AppIntent {
 }
 
 struct OpenQuickOrderIntent: AppIntent {
-    static let title: LocalizedStringResource = "打开 AlphaLoop 快捷下单"
-    static let description = IntentDescription("直接打开 AlphaLoop 并弹出 R-Multiple 快捷下单面板。")
+    static let title: LocalizedStringResource = "查看 AlphaLoop 策略与机会"
+    static let description = IntentDescription("直接打开 AlphaLoop 并跳转至最新量化机会流。")
     static let openAppWhenRun: Bool = true
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if let url = URL(string: "alphaloop://order?symbol=BTC/USDT&side=buy") {
+        if let url = URL(string: "alphaloop://opportunities") {
             IOSQuickActionsDelegate.pendingDeepLink = url
             IOSQuickActionsDelegate.onShortcutURL?(url)
         }

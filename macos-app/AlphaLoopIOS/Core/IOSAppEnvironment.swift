@@ -1,21 +1,19 @@
 import LocalAuthentication
 import SwiftUI
 
-// MARK: - Navigation Tabs (5 Mobile Quant Pillars)
+// MARK: - Navigation Tabs (4 Pure Quant Pillars — Zero Retail Order Tab)
 
 enum IOSTab: Int, Hashable, CaseIterable {
     case pulse = 0
-    case markets = 1
-    case signals = 2
-    case trade = 3
-    case shield = 4
+    case strategies = 1
+    case opportunities = 2
+    case shield = 3
 
     var title: String {
         switch self {
         case .pulse: return "态势"
-        case .markets: return "行情"
-        case .signals: return "情报"
-        case .trade: return "交易"
+        case .strategies: return "策略实况"
+        case .opportunities: return "机会"
         case .shield: return "风控"
         }
     }
@@ -23,43 +21,54 @@ enum IOSTab: Int, Hashable, CaseIterable {
     var systemImage: String {
         switch self {
         case .pulse: return "waveform.path.ecg"
-        case .markets: return "chart.bar.xaxis"
-        case .signals: return "sparkles"
-        case .trade: return "arrow.left.arrow.right"
+        case .strategies: return "scope"
+        case .opportunities: return "sparkle.magnifyingglass"
         case .shield: return "shield.lefthalf.filled"
         }
     }
 }
 
-// MARK: - Unified V3 Account Mode
+// MARK: - OKX / Binance Dual Account Mode (Paper <-> Live ONLY)
 
 enum IOSAccountMode: String, CaseIterable, Identifiable, Codable {
     case paper = "paper"
-    case brokerDemo = "broker_demo"
     case live = "live"
 
     var id: String { rawValue }
 
     var shortLabel: String {
         switch self {
+        case .paper: return "模拟盘"
+        case .live: return "实盘"
+        }
+    }
+
+    var codeLabel: String {
+        switch self {
         case .paper: return "PAPER"
-        case .brokerDemo: return "DEMO"
         case .live: return "LIVE"
         }
     }
 
     var displayName: String {
         switch self {
-        case .paper: return "模拟账本"
-        case .brokerDemo: return "券商模拟"
-        case .live: return "实盘"
+        case .paper: return "模拟量化盘"
+        case .live: return "实盘量化引擎"
+        }
+    }
+
+    var switchSubtitle: String {
+        switch self {
+        case .paper:
+            return "全市场零风险演练 · 支持模拟合约杠杆、美股融资与策略验证"
+        case .live:
+            return "Face ID 保护已启用 · Crypto/美港股直连 API · A 股走挂单指令闭环"
         }
     }
 
     var accentColor: Color {
         switch self {
         case .paper: return IOSTheme.accent
-        case .brokerDemo: return IOSTheme.info
         case .live: return IOSTheme.bull
         }
     }
@@ -112,6 +121,23 @@ struct IOSSymbolInspection: Identifiable, Equatable {
     }
 }
 
+/// Opportunity payload passed into the Unified Smart Copy-Execution Sheet.
+struct IOSFollowDraft: Identifiable, Equatable {
+    let id = UUID()
+    let signalId: String?
+    let symbol: String
+    let side: String
+    let market: String // crypto | us_stock | hk_stock | a_share
+    let sourceTag: String
+    let confidencePct: Int
+    let thesis: String
+    let evidenceTags: [String]
+    let invalidationNote: String
+    let referencePrice: Double?
+    let stopLoss: Double?
+    let takeProfit: Double?
+}
+
 // MARK: - Global Observable App Environment
 
 @MainActor
@@ -120,14 +146,18 @@ final class IOSAppEnvironment {
     var apiBaseURL: URL
     var client: LiveNetworkClient
     var selectedTab: IOSTab = .pulse
+    var opportunitiesSegment: Int = 0 // 0 = Follow Opportunities, 1 = AI News Timeline
     var showProfileSheet: Bool = false
     var unreadSignalsCount: Int = 0 {
         didSet {
             notificationManager.updateBadgeCount(unreadSignalsCount)
         }
     }
-    var quickOrderDraft: IOSQuickOrderDraft?
+    var followOpportunityDraft: IOSFollowDraft?
     var inspectedSymbol: IOSSymbolInspection?
+
+    // OKX/Binance style branded mode transition curtain
+    var modeTransitionTarget: IOSAccountMode?
 
     let realtimeSocket = IOSRealtimeSocket()
     let notificationManager = IOSNotificationManager()
@@ -203,9 +233,33 @@ final class IOSAppEnvironment {
             self.privacyBlurEnabled = UserDefaults.standard.bool(forKey: Keys.privacyBlur)
         }
         let savedFavs = UserDefaults.standard.stringArray(forKey: Keys.favorites)
-        self.favoriteSymbols = savedFavs ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT", "NVDA", "0700.HK"]
+        self.favoriteSymbols = savedFavs ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT", "NVDA", "300750.SZ"]
 
         wireNativeCallbacks()
+    }
+
+    /// OKX / Binance-inspired branded mode transition with tactile crescendo.
+    func switchAccountMode(to target: IOSAccountMode) {
+        guard target != accountMode else { return }
+        IOSHaptics.mediumTap()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            modeTransitionTarget = target
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(220))
+            withAnimation(.easeInOut(duration: 0.30)) {
+                accountMode = target
+            }
+            if target == .live {
+                IOSHaptics.warning()
+            } else {
+                IOSHaptics.orderSuccess()
+            }
+            try? await Task.sleep(for: .milliseconds(520))
+            withAnimation(.easeOut(duration: 0.24)) {
+                modeTransitionTarget = nil
+            }
+        }
     }
 
     private func wireNativeCallbacks() {
@@ -216,9 +270,9 @@ final class IOSAppEnvironment {
                 let dir = (payload["direction"] as? String)?.uppercased() ?? "SIGNAL"
                 self.unreadSignalsCount += 1
                 self.notificationManager.postLocalNotification(
-                    title: "AlphaLoop 新信号 · \(sym)",
-                    body: "方向 \(dir)，点击立即审批或模拟跟踪。",
-                    deepLink: "alphaloop://signals"
+                    title: "AlphaLoop 新机会 · \(sym)",
+                    body: "方向 \(dir)，点击查看触发依据并一键跟单。",
+                    deepLink: "alphaloop://opportunities"
                 )
             } else if channel == "risk_alert" || channel == "price_alert" {
                 let title = (payload["title"] as? String) ?? "AlphaLoop 实时告警"
@@ -226,7 +280,7 @@ final class IOSAppEnvironment {
                 self.notificationManager.postLocalNotification(
                     title: title,
                     body: msg,
-                    deepLink: channel == "risk_alert" ? "alphaloop://shield" : "alphaloop://signals",
+                    deepLink: channel == "risk_alert" ? "alphaloop://shield" : "alphaloop://opportunities",
                     isCritical: channel == "risk_alert"
                 )
             }
@@ -278,15 +332,48 @@ final class IOSAppEnvironment {
         }
     }
 
-    func openQuickOrder(symbol: String, side: String = "buy", stopLoss: Double? = nil, takeProfit: Double? = nil) {
+    static func inferMarket(for symbol: String) -> String {
+        let s = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if s.hasSuffix(".SH") || s.hasSuffix(".SZ") || s.hasSuffix(".BJ") || (s.count == 6 && s.allSatisfy(\.isNumber)) {
+            return "a_share"
+        }
+        if s.hasSuffix(".HK") { return "hk_stock" }
+        if s.contains("/") || s.hasSuffix("USDT") || s.hasSuffix("USDC") || s.hasSuffix("FDUSD") {
+            return "crypto"
+        }
+        return "us_stock"
+    }
+
+    func openFollowOpportunity(_ draft: IOSFollowDraft) {
         IOSHaptics.lightTap()
-        quickOrderDraft = IOSQuickOrderDraft(
-            symbol: symbol,
-            side: side,
-            stopLoss: stopLoss,
-            takeProfit: takeProfit
+        followOpportunityDraft = draft
+    }
+
+    func openQuickFollow(
+        symbol: String,
+        side: String = "buy",
+        thesis: String = "由实时行情 / 持仓发起的量化风控跟单。",
+        referencePrice: Double? = nil,
+        stopLoss: Double? = nil,
+        takeProfit: Double? = nil
+    ) {
+        let mkt = Self.inferMarket(for: symbol)
+        openFollowOpportunity(
+            IOSFollowDraft(
+                signalId: nil,
+                symbol: symbol.uppercased(),
+                side: side,
+                market: mkt,
+                sourceTag: "量化风控跟单",
+                confidencePct: 75,
+                thesis: thesis,
+                evidenceTags: ["R-Multiple 风控定仓", "自动挂 SL/TP"],
+                invalidationNote: "跌破止损位即触发硬止损保护本金。",
+                referencePrice: referencePrice,
+                stopLoss: stopLoss,
+                takeProfit: takeProfit
+            )
         )
-        selectedTab = .trade
     }
 
     func inspectSymbol(_ symbol: String, entryPrice: Double? = nil, stopLoss: Double? = nil, takeProfit: Double? = nil) {
@@ -318,23 +405,25 @@ final class IOSAppEnvironment {
         switch host {
         case "pulse", "home", "dashboard":
             selectedTab = .pulse
-        case "markets", "radar", "scanner":
-            selectedTab = .markets
-        case "signals", "alerts", "research":
-            selectedTab = .signals
-        case "trade", "execution":
-            selectedTab = .trade
+        case "strategies", "arena", "trade", "execution":
+            selectedTab = .strategies
+        case "opportunities", "signals", "markets", "radar", "scanner", "alerts", "research":
+            opportunitiesSegment = 0
+            selectedTab = .opportunities
+        case "news", "wire", "digest":
+            opportunitiesSegment = 1
+            selectedTab = .opportunities
         case "shield", "risk", "emergency":
             selectedTab = .shield
-        case "order":
+        case "order", "follow":
             let sym = queryMap["symbol"]?.isEmpty == false ? queryMap["symbol"]! : "BTC/USDT"
             let side = queryMap["side"]?.isEmpty == false ? queryMap["side"]! : "buy"
-            openQuickOrder(symbol: sym, side: side)
+            selectedTab = .opportunities
+            openQuickFollow(symbol: sym, side: side)
         case "symbol":
             let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let sym = rawPath.replacingOccurrences(of: "-", with: "/")
             if !sym.isEmpty {
-                selectedTab = .markets
                 inspectSymbol(sym)
             }
         default:
@@ -356,20 +445,9 @@ final class IOSAppEnvironment {
     }
 }
 
-struct IOSQuickOrderDraft: Identifiable, Equatable {
-    let id = UUID()
-    var symbol: String
-    var side: String
-    var stopLoss: Double?
-    var takeProfit: Double?
-}
-
 // MARK: - Biometric Gate Helper
 
 enum IOSBiometricGate {
-    /// Evaluates Face ID / Touch ID / device passcode when available.
-    /// On Simulator or devices without enrolled authentication, returns true
-    /// after explicit confirmation UI so dev and CI builds remain usable.
     @MainActor
     static func authenticate(reason: String) async -> Result<Void, Error> {
         let context = LAContext()

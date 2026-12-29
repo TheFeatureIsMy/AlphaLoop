@@ -1,7 +1,7 @@
 import XCTest
 
 final class AlphaLoopIOSUITests: XCTestCase {
-    func testLoginAndFiveTabNavigation() {
+    func testLoginAndFourTabQuantNavigation() {
         let app = XCUIApplication()
         app.launchArguments = [
             "-autoLoginEmail", "ios@example.com",
@@ -9,23 +9,18 @@ final class AlphaLoopIOSUITests: XCTestCase {
         ]
         app.launch()
 
-        // Tab 1: Pulse (态势)
+        // Tab 1: Pulse Cockpit (态势)
         XCTAssertTrue(app.staticTexts["态势"].waitForExistence(timeout: 15))
 
-        // Tab 2: Markets & Radar (行情)
-        app.tabBars.buttons["行情"].tap()
-        XCTAssertTrue(app.navigationBars["行情与雷达"].waitForExistence(timeout: 15))
+        // Tab 2: Strategy Live Arena (策略实况)
+        app.tabBars.buttons["策略实况"].tap()
+        XCTAssertTrue(app.staticTexts["策略实况"].waitForExistence(timeout: 15))
 
-        // Tab 3: Signals (情报)
-        app.tabBars.buttons["情报"].tap()
-        XCTAssertTrue(app.staticTexts["情报"].waitForExistence(timeout: 15))
+        // Tab 3: Opportunities & AI News Timeline (机会)
+        app.tabBars.buttons["机会"].tap()
+        XCTAssertTrue(app.staticTexts["机会"].waitForExistence(timeout: 15))
 
-        // Tab 4: Trade (交易)
-        app.tabBars.buttons["交易"].tap()
-        XCTAssertTrue(app.staticTexts["交易"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["快捷下单"].waitForExistence(timeout: 10))
-
-        // Tab 5: Shield (风控)
+        // Tab 4: Risk Shield (风控)
         app.tabBars.buttons["风控"].tap()
         XCTAssertTrue(app.staticTexts["风控"].waitForExistence(timeout: 15))
         XCTAssertTrue(

@@ -16,32 +16,31 @@ struct ObsidianPill: View {
     }
 }
 
-// MARK: - Unified 3-Mode Account Switcher (Liquid Glass Capsule Group)
+// MARK: - OKX / Binance Dual Account Mode Switcher (Paper <-> Live ONLY)
 
 struct IOSAccountModeStrip: View {
-    @Binding var mode: IOSAccountMode
+    let mode: IOSAccountMode
+    let onSelect: (IOSAccountMode) -> Void
 
     var body: some View {
-        IOSGlassGroup(spacing: 4) {
-            HStack(spacing: 4) {
+        IOSGlassGroup(spacing: 3) {
+            HStack(spacing: 3) {
                 ForEach(IOSAccountMode.allCases) { item in
                     let selected = item == mode
                     Button {
-                        withAnimation(.snappy(duration: 0.22)) {
-                            mode = item
-                        }
+                        onSelect(item)
                     } label: {
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(selected ? item.accentColor : IOSTheme.textMuted.opacity(0.45))
-                                .frame(width: 6, height: 6)
+                                .fill(selected ? IOSTheme.onAccent : item.accentColor.opacity(0.65))
+                                .frame(width: 5.5, height: 5.5)
                             Text(item.shortLabel)
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .font(.system(size: 11, weight: .heavy))
                         }
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(selected ? item.accentColor.opacity(0.22) : Color.clear)
-                        .foregroundStyle(selected ? item.accentColor : IOSTheme.textSecondary)
+                        .background(selected ? item.accentColor : Color.clear)
+                        .foregroundStyle(selected ? IOSTheme.onAccent : IOSTheme.textSecondary)
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -50,7 +49,162 @@ struct IOSAccountModeStrip: View {
             .padding(3)
             .liquidGlassCapsule(tint: mode.accentColor, interactive: true)
         }
-        .sensoryFeedback(.selection, trigger: mode)
+    }
+}
+
+// MARK: - OKX / Binance Style Branded Full-Screen Mode Switch Curtain
+
+struct IOSModeSwitchCurtainView: View {
+    let targetMode: IOSAccountMode
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+
+            RadialGradient(
+                colors: [targetMode.accentColor.opacity(0.36), Color(hex: "04060A").opacity(0.92)],
+                center: UnitPoint(x: 0.5, y: 0.42),
+                startRadius: 16,
+                endRadius: 360
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(targetMode.accentColor.opacity(0.18))
+                        .frame(width: 78, height: 78)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .stroke(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.5), targetMode.accentColor.opacity(0.4)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 1.2
+                                )
+                        )
+                        .shadow(color: targetMode.accentColor.opacity(0.45), radius: 28, x: 0, y: 0)
+
+                    ALVectorIcon(
+                        kind: targetMode == .live ? .leverageBolt : .alphaHex,
+                        size: 32,
+                        lineWidth: 2.1,
+                        color: targetMode.accentColor
+                    )
+                }
+
+                VStack(spacing: 6) {
+                    Text("切换至\(targetMode.displayName)")
+                        .font(.system(size: 20, weight: .heavy, design: .rounded))
+                        .foregroundStyle(IOSTheme.platinum)
+                    Text(targetMode.codeLabel)
+                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                        .tracking(2.0)
+                        .foregroundStyle(targetMode.accentColor)
+                    Text(targetMode.switchSubtitle)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(IOSTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 36)
+                        .padding(.top, 4)
+                }
+            }
+        }
+        .transition(.opacity.combined(with: .scale(scale: 1.04)))
+    }
+}
+
+// MARK: - Precision Quant Radial Gauge Ring (Apple Watch Ultra Style)
+
+struct IOSRadialGaugeCard: View {
+    let progress: Double // 0...1
+    let valueText: String
+    let title: String
+    let subtitle: String
+    let accent: Color
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.09), lineWidth: 5)
+                Circle()
+                    .trim(from: 0, to: min(max(progress, 0.04), 1.0))
+                    .stroke(
+                        accent,
+                        style: StrokeStyle(lineWidth: 5, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .shadow(color: accent.opacity(0.45), radius: 6, x: 0, y: 0)
+                Text(valueText)
+                    .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(accent)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(width: 56, height: 56)
+
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(IOSTheme.text)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(IOSTheme.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .liquidGlassCard(tint: accent.opacity(0.3), cornerRadius: 18, padding: 11)
+    }
+}
+
+// MARK: - Live 60fps Strategy Heartbeat ECG Wave
+
+struct IOSMiniECGWaveView: View {
+    var color: Color = IOSTheme.bull
+    var isRunning: Bool = true
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRunning)) { timeline in
+            Canvas { context, size in
+                let phase = isRunning ? timeline.date.timeIntervalSinceReferenceDate * 36.0 : 0
+                let midY = size.height * 0.52
+                var path = Path()
+                let w = max(1, Int(size.width))
+                for xInt in 0..<w {
+                    let x = CGFloat(xInt)
+                    let t = (Double(xInt) + phase).truncatingRemainder(dividingBy: 46.0)
+                    var y = midY
+                    if isRunning {
+                        if t > 14 && t < 18 {
+                            y -= CGFloat((t - 14) * 2.1)
+                        } else if t >= 18 && t < 22 {
+                            y += CGFloat((t - 18) * 3.0 - 8.4)
+                        } else if t >= 22 && t < 26 {
+                            y = midY + CGFloat((26 - t) * 1.4)
+                        }
+                    }
+                    if xInt == 0 {
+                        path.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+                context.stroke(
+                    path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
     }
 }
 
@@ -92,6 +246,7 @@ struct IOSSLTPProgressBar: View {
                         Circle()
                             .fill(IOSTheme.platinum)
                             .frame(width: 8, height: 8)
+                            .shadow(color: .white.opacity(0.8), radius: 4)
                             .offset(x: max(0, min(geo.size.width - 8, geo.size.width * ratio - 4)))
                     }
                 }
@@ -108,62 +263,6 @@ struct IOSSLTPProgressBar: View {
                         .foregroundStyle(IOSTheme.bull.opacity(0.85))
                         .monospacedDigit()
                 }
-            }
-        }
-    }
-}
-
-// MARK: - Native Equity Sparkline
-
-struct IOSEquitySparklineView: View {
-    let values: [Double]
-    let lineColor: Color
-
-    var body: some View {
-        GeometryReader { geo in
-            if values.count >= 2, let minVal = values.min(), let maxVal = values.max() {
-                let span = max(maxVal - minVal, 1e-6)
-                let stepX = geo.size.width / CGFloat(values.count - 1)
-                let points: [CGPoint] = values.enumerated().map { idx, val in
-                    let x = CGFloat(idx) * stepX
-                    let normY = (val - minVal) / span
-                    let y = geo.size.height * (1 - CGFloat(normY))
-                    return CGPoint(x: x, y: y)
-                }
-
-                ZStack {
-                    Path { path in
-                        guard let first = points.first, let last = points.last else { return }
-                        path.move(to: CGPoint(x: first.x, y: geo.size.height))
-                        path.addLine(to: first)
-                        for pt in points.dropFirst() {
-                            path.addLine(to: pt)
-                        }
-                        path.addLine(to: CGPoint(x: last.x, y: geo.size.height))
-                        path.closeSubpath()
-                    }
-                    .fill(
-                        LinearGradient(
-                            colors: [lineColor.opacity(0.28), lineColor.opacity(0.01)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-
-                    Path { path in
-                        guard let first = points.first else { return }
-                        path.move(to: first)
-                        for pt in points.dropFirst() {
-                            path.addLine(to: pt)
-                        }
-                    }
-                    .stroke(lineColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                }
-            } else {
-                Capsule()
-                    .fill(IOSTheme.border)
-                    .frame(height: 1.5)
-                    .frame(maxHeight: .infinity, alignment: .center)
             }
         }
     }
@@ -247,49 +346,5 @@ struct IOSSlideToEmergencyStopView: View {
         .accessibilityAction {
             if !isLocked && !isBusy { onTrigger() }
         }
-    }
-}
-
-// MARK: - Retained CometDial & SloshTank (for risk/readiness accents)
-
-struct CometDialView: View {
-    let value: Double
-    let maxValue: Double
-    let unit: String
-    let label: String
-    var accent: Color = IOSTheme.accent
-    var size: CGFloat = 78
-
-    private var ratio: Double {
-        guard maxValue > 0 else { return 0 }
-        return min(max(value / maxValue, 0), 1)
-    }
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(Color.white.opacity(0.08), lineWidth: 5.5)
-            Circle()
-                .trim(from: 0, to: ratio)
-                .stroke(
-                    AngularGradient(colors: [accent.opacity(0.25), accent], center: .center),
-                    style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-            VStack(spacing: 1) {
-                HStack(alignment: .firstTextBaseline, spacing: 1) {
-                    Text("\(Int(value.rounded()))")
-                        .font(.system(size: size * 0.24, weight: .bold, design: .monospaced))
-                        .foregroundStyle(IOSTheme.text)
-                        .monospacedDigit()
-                    Text(unit)
-                        .font(.system(size: size * 0.12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(IOSTheme.textMuted)
-                }
-                Text(label)
-                    .font(.system(size: max(8, size * 0.1), weight: .semibold, design: .monospaced))
-                    .foregroundStyle(IOSTheme.textMuted)
-            }
-        }
-        .frame(width: size, height: size)
     }
 }

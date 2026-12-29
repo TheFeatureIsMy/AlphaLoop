@@ -41,6 +41,8 @@ class BrokerOrderRequest(BaseModel):
     pos_side: Literal["long", "short", "net"] | None = None
     tgt_ccy: Literal["base_ccy", "quote_ccy"] | None = None
     reduce_only: bool = False
+    leverage: float | None = Field(default=None, ge=1.0, le=50.0)
+    margin_mode: Literal["cash", "cross", "isolated", "reg_t_2x", "day_trade_4x"] | None = None
 
 
 class SignalPushConfigUpdate(BaseModel):
@@ -157,6 +159,8 @@ async def submit_broker_order(
                 stop_loss=body.stop_loss,
                 take_profit=body.take_profit,
                 reduce_only=body.reduce_only,
+                leverage=body.leverage,
+                margin_mode=body.margin_mode,
             )
             db.commit()
             return res
@@ -181,6 +185,8 @@ async def submit_broker_order(
             reduce_only=body.reduce_only,
             stop_loss=body.stop_loss,
             take_profit=body.take_profit,
+            leverage=body.leverage,
+            margin_mode=body.margin_mode,
         )
     except BrokerRiskBlockedError as exc:
         raise HTTPException(status_code=423, detail=redact_secrets(str(exc)))

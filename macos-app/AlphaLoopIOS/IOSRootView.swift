@@ -16,6 +16,7 @@ struct IOSRootView: View {
                     ZStack {
                         IOSTheme.backgroundView
                         VStack(spacing: 14) {
+                            ALVectorIcon(kind: .alphaHex, size: 36, lineWidth: 2, color: IOSTheme.accent)
                             ProgressView().tint(IOSTheme.accent)
                             Text("恢复会话…")
                                 .font(IOSTheme.mono)
@@ -33,17 +34,21 @@ struct IOSRootView: View {
                 }
             }
 
+            // OKX / Binance Style Branded Mode Switch Curtain
+            if let targetMode = env.modeTransitionTarget {
+                IOSModeSwitchCurtainView(targetMode: targetMode)
+                    .zIndex(50)
+            }
+
             // Native iOS App Switcher Privacy Blur Shield
             if authState.isAuthenticated && env.privacyBlurEnabled && scenePhase != .active {
                 ZStack {
                     Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
-                    VStack(spacing: 10) {
-                        Image(systemName: "shield.lefthalf.filled")
-                            .font(.system(size: 40, weight: .semibold))
-                            .foregroundStyle(IOSTheme.accent)
+                    VStack(spacing: 12) {
+                        ALVectorIcon(kind: .shieldCheck, size: 42, lineWidth: 2.0, color: IOSTheme.accent)
                         Text("ALPHALOOP")
                             .font(.system(size: 16, weight: .heavy, design: .rounded))
-                            .tracking(1.2)
+                            .tracking(1.4)
                             .foregroundStyle(IOSTheme.platinum)
                         Text("资产数据隐私保护中")
                             .font(IOSTheme.monoLabel)
@@ -51,6 +56,7 @@ struct IOSRootView: View {
                     }
                 }
                 .transition(.opacity)
+                .zIndex(60)
             }
         }
         .tint(env.accountMode.accentColor)
@@ -63,6 +69,10 @@ struct IOSRootView: View {
         }
         .sheet(item: $env.inspectedSymbol) { inspection in
             IOSSymbolDetailView(env: env, inspection: inspection)
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $env.followOpportunityDraft) { draft in
+            IOSFollowExecutionSheet(env: env, draft: draft)
                 .presentationDragIndicator(.visible)
         }
         .onChange(of: authState.isAuthenticated) { _, authed in
@@ -115,24 +125,21 @@ struct IOSRootView: View {
         }
     }
 
+    // Native 4-Tab Bar (automatically renders as iOS 26 floating Liquid Glass TabBar under Xcode 26 SDK)
     private var mainTabs: some View {
         TabView(selection: $env.selectedTab) {
             IOSPulseView(env: env)
                 .tabItem { Label(IOSTab.pulse.title, systemImage: IOSTab.pulse.systemImage) }
                 .tag(IOSTab.pulse)
 
-            IOSMarketsView(env: env)
-                .tabItem { Label(IOSTab.markets.title, systemImage: IOSTab.markets.systemImage) }
-                .tag(IOSTab.markets)
+            IOSStrategyArenaView(env: env)
+                .tabItem { Label(IOSTab.strategies.title, systemImage: IOSTab.strategies.systemImage) }
+                .tag(IOSTab.strategies)
 
-            IOSSignalsView(env: env)
-                .tabItem { Label(IOSTab.signals.title, systemImage: IOSTab.signals.systemImage) }
+            IOSOpportunitiesView(env: env)
+                .tabItem { Label(IOSTab.opportunities.title, systemImage: IOSTab.opportunities.systemImage) }
                 .badge(env.unreadSignalsCount)
-                .tag(IOSTab.signals)
-
-            IOSTradeView(env: env)
-                .tabItem { Label(IOSTab.trade.title, systemImage: IOSTab.trade.systemImage) }
-                .tag(IOSTab.trade)
+                .tag(IOSTab.opportunities)
 
             IOSShieldView(env: env)
                 .tabItem { Label(IOSTab.shield.title, systemImage: IOSTab.shield.systemImage) }
@@ -144,9 +151,7 @@ struct IOSRootView: View {
         ZStack {
             IOSTheme.backgroundView
             VStack(spacing: 18) {
-                Image(systemName: "faceid")
-                    .font(.system(size: 48, weight: .light))
-                    .foregroundStyle(IOSTheme.accent)
+                ALVectorIcon(kind: .lockVault, size: 46, lineWidth: 1.9, color: IOSTheme.accent)
                 Text("AlphaLoop 已锁定")
                     .font(IOSTheme.title)
                     .foregroundStyle(IOSTheme.text)

@@ -914,6 +914,9 @@ export function useSubmitBrokerOrder() {
       stop_loss?: number;
       take_profit?: number;
       reduce_only?: boolean;
+      leverage?: number;
+      margin_mode?: "cash" | "cross" | "isolated" | "reg_t_2x" | "day_trade_4x";
+      td_mode?: "cash" | "cross" | "isolated";
     }) => api.post("/api/v2/brokers/orders", body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["brokers"] });

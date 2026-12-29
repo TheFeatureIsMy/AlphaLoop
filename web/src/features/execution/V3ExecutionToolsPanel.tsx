@@ -64,6 +64,8 @@ export function QuickOrderTicketCard({
   const [limitPrice, setLimitPrice] = useState("");
   const [stopLoss, setStopLoss] = useState("");
   const [takeProfit, setTakeProfit] = useState("");
+  const [orderLeverage, setOrderLeverage] = useState<number>(1);
+  const [marginMode, setMarginMode] = useState<"cash" | "isolated" | "cross" | "reg_t_2x" | "day_trade_4x">("cash");
   const [confirmLiveModal, setConfirmLiveModal] = useState(false);
 
   // Collapsible R-Multiple Position Sizer
@@ -92,11 +94,30 @@ export function QuickOrderTicketCard({
 
   const effectiveProvider = isPaperMode ? "paper" : provider;
   const cleanSym = symbol.trim().toUpperCase();
+  const isCryptoSym = cleanSym.includes("/") || /(USDT|USDC|FDUSD|-PERP)$/.test(cleanSym);
+  const isAShareSym = /\.(SH|SZ|BJ)$/.test(cleanSym) || /^\d{6}$/.test(cleanSym);
+  const isUSSym = !isCryptoSym && !isAShareSym && !cleanSym.endsWith(".HK");
   const qtyNum = Number(qty);
   const limitNum = Number(limitPrice);
   const slNum = stopLoss ? Number(stopLoss) : undefined;
   const tpNum = takeProfit ? Number(takeProfit) : undefined;
+  const effLeverage = isAShareSym
+    ? 1
+    : isUSSym
+    ? marginMode === "day_trade_4x"
+      ? 4
+      : marginMode === "reg_t_2x"
+      ? 2
+      : 1
+    : Math.max(1, Math.min(20, orderLeverage));
   const estNotional = orderType === "limit" && limitNum > 0 && qtyNum > 0 ? limitNum * qtyNum : null;
+  const estMargin = estNotional != null ? estNotional / effLeverage : null;
+  const estLiqPrice =
+    orderType === "limit" && limitNum > 0 && effLeverage > 1
+      ? side === "buy"
+        ? limitNum * (1 - 0.9 / effLeverage)
+        : limitNum * (1 + 0.9 / effLeverage)
+      : null;
 
   const executeOrder = () => {
     if (!cleanSym || !Number.isFinite(qtyNum) || qtyNum <= 0) {
@@ -118,6 +139,18 @@ export function QuickOrderTicketCard({
         provider_name: effectiveProvider === "auto" ? undefined : effectiveProvider,
         stop_loss: slNum && slNum > 0 ? slNum : undefined,
         take_profit: tpNum && tpNum > 0 ? tpNum : undefined,
+        leverage: effLeverage,
+        margin_mode: isCryptoSym
+          ? effLeverage > 1
+            ? marginMode === "cross"
+              ? "cross"
+              : "isolated"
+            : "cash"
+          : isUSSym
+          ? marginMode === "reg_t_2x" || marginMode === "day_trade_4x"
+            ? marginMode
+            : "cash"
+          : "cash",
       },
       {
         onSuccess: (res) => {
@@ -360,6 +393,94 @@ export function QuickOrderTicketCard({
             </div>
           </div>
 
+          {/* Market-Adaptive Leverage (Crypto Perpetual) & Margin (US Stock) Selector */}
+          {isCryptoSym && (
+            <div className="rounded-lg border border-border bg-surface/65 p-2.5">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="font-mono text-[10.5px] text-text-3">合约杠杆倍数</span>
+                <div className="flex items-center gap-1">
+                  {(["isolated", "cross"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setMarginMode(m)}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition",
+                        (marginMode === m || (m === "isolated" && marginMode !== "cross"))
+                          ? "bg-accent-soft text-accent-text"
+                          : "text-text-3 hover:text-text"
+                      )}
+                    >
+                      {m === "isolated" ? "逐仓" : "全仓"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-6 gap-1 font-mono text-[10.5px]">
+                {[1, 2, 3, 5, 10, 20].map((lv) => (
+                  <button
+                    key={lv}
+                    type="button"
+                    onClick={() => {
+                      setOrderLeverage(lv);
+                      setLeverage(String(lv));
+                      if (lv === 1) setMarginMode("cash");
+                      else if (marginMode === "cash") setMarginMode("isolated");
+                    }}
+                    className={cn(
+                      "rounded-md border py-1 font-bold transition",
+                      orderLeverage === lv
+                        ? lv >= 10
+                          ? "border-danger/60 bg-danger/15 text-danger"
+                          : "border-accent/60 bg-accent-soft text-accent-text"
+                        : "border-border bg-card text-text-3 hover:text-text"
+                    )}
+                  >
+                    {lv === 1 ? "现货" : `${lv}x`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {isUSSym && (
+            <div className="rounded-lg border border-border bg-surface/65 p-2.5">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="font-mono text-[10.5px] text-text-3">美股融资模式 (Alpaca / IBKR)</span>
+                <span className="font-mono text-[10px] font-semibold text-accent-text">{effLeverage}x 购买力</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 font-mono text-[10.5px]">
+                {(
+                  [
+                    { id: "cash", label: "现金 1x", lv: 1 },
+                    { id: "reg_t_2x", label: "隔夜融资 2x", lv: 2 },
+                    { id: "day_trade_4x", label: "日内融资 4x", lv: 4 },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setMarginMode(opt.id);
+                      setOrderLeverage(opt.lv);
+                      setLeverage(String(opt.lv));
+                    }}
+                    className={cn(
+                      "rounded-md border py-1.5 font-bold transition",
+                      marginMode === opt.id
+                        ? opt.lv >= 4
+                          ? "border-warn/60 bg-warn/15 text-warn"
+                          : "border-accent/60 bg-accent-soft text-accent-text"
+                        : "border-border bg-card text-text-3 hover:text-text"
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Optional SL / TP */}
           <div className="grid grid-cols-2 gap-2">
             <div>
@@ -387,11 +508,22 @@ export function QuickOrderTicketCard({
           </div>
 
           {estNotional != null && (
-            <div className="flex items-center justify-between rounded-lg bg-surface/70 px-3 py-1.5 font-mono text-[11px] text-text-2">
-              <span>预估委托价值</span>
-              <strong className="tnum text-text">
-                ${estNotional.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}
-              </strong>
+            <div className="space-y-1 rounded-lg bg-surface/70 px-3 py-2 font-mono text-[11px] text-text-2">
+              <div className="flex items-center justify-between">
+                <span>名义价值 / 所需保证金</span>
+                <strong className="tnum text-text">
+                  ${estNotional.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} / $
+                  {(estMargin ?? estNotional).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}
+                </strong>
+              </div>
+              {estLiqPrice != null && (
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <span>预估强平警戒价 ({effLeverage}x)</span>
+                  <strong className="tnum text-danger">
+                    ${estLiqPrice.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}
+                  </strong>
+                </div>
+              )}
             </div>
           )}
 

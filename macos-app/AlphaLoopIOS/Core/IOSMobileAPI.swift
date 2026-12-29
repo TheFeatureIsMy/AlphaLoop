@@ -10,6 +10,8 @@ struct IOSPaperAccountSummary: Decodable {
     let equity: Double
     let cash: Double
     let buyingPower: Double
+    let marginBuyingPower2x: Double?
+    let dayTradeBuyingPower4x: Double?
     let usedMargin: Double
     let frozenMargin: Double
     let realizedPnl: Double
@@ -24,6 +26,8 @@ struct IOSPaperAccountSummary: Decodable {
         case provider, mode, currency, equity, cash
         case startingEquity = "starting_equity"
         case buyingPower = "buying_power"
+        case marginBuyingPower2x = "margin_buying_power_2x"
+        case dayTradeBuyingPower4x = "day_trade_buying_power_4x"
         case usedMargin = "used_margin"
         case frozenMargin = "frozen_margin"
         case realizedPnl = "realized_pnl"
@@ -156,14 +160,204 @@ struct IOSMobileDeployment: Decodable, Identifiable {
     let timeframe: String
     let brokerProvider: String
     let executionMode: String?
+    let engineDriver: String?
     let status: String
+    let capitalBudget: Double?
+    let riskPerTradePct: Double?
+    let stopLossPct: Double?
+    let takeProfitPct: Double?
+    let lastEvaluatedAt: String?
+    let lastSignal: String?
+    let lastError: String?
     let totalOrders: Int
+    let realizedPnl: Double?
 
     enum CodingKeys: String, CodingKey {
         case id, name, symbols, timeframe, status
         case brokerProvider = "broker_provider"
         case executionMode = "execution_mode"
+        case engineDriver = "engine_driver"
+        case capitalBudget = "capital_budget"
+        case riskPerTradePct = "risk_per_trade_pct"
+        case stopLossPct = "stop_loss_pct"
+        case takeProfitPct = "take_profit_pct"
+        case lastEvaluatedAt = "last_evaluated_at"
+        case lastSignal = "last_signal"
+        case lastError = "last_error"
         case totalOrders = "total_orders"
+        case realizedPnl = "realized_pnl"
+    }
+}
+
+struct IOSStrategyRunItem: Decodable, Identifiable {
+    let id: String
+    let mode: String
+    let status: String
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, mode, status
+        case createdAt = "created_at"
+    }
+}
+
+struct IOSStrategyRunLedgerEvent: Decodable, Identifiable {
+    let id: String
+    let eventType: String
+    let sourceSystem: String?
+    let eventTime: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case eventType = "event_type"
+        case sourceSystem = "source_system"
+        case eventTime = "event_time"
+    }
+}
+
+// MARK: - AI News Timeline & Digest DTOs
+
+struct IOSHotspotsAIDigestResponse: Decodable {
+    let digest: IOSNewsDigestBlock
+    let timeline: [IOSNewsTimelineItem]
+    let total: Int
+    let activeSources: [String]?
+    let state: String?
+    let fetchedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case digest, timeline, total, state
+        case activeSources = "active_sources"
+        case fetchedAt = "fetched_at"
+    }
+}
+
+struct IOSNewsDigestBlock: Decodable {
+    let headline: String
+    let marketTone: String
+    let bullishCount: Int
+    let bearishCount: Int
+    let totalAnalyzed: Int
+    let generatedBy: String?
+    let bullets: [IOSNewsDigestBullet]
+
+    enum CodingKeys: String, CodingKey {
+        case headline, bullets
+        case marketTone = "market_tone"
+        case bullishCount = "bullish_count"
+        case bearishCount = "bearish_count"
+        case totalAnalyzed = "total_analyzed"
+        case generatedBy = "generated_by"
+    }
+}
+
+struct IOSNewsDigestBullet: Decodable, Identifiable {
+    var id: String { "\(theme)-\(summary.prefix(16))" }
+    let theme: String
+    let summary: String
+    let sentiment: String
+    let symbols: [String]
+}
+
+struct IOSNewsTimelineItem: Decodable, Identifiable {
+    let id: String
+    let source: String
+    let author: String
+    let title: String
+    let url: String?
+    let publishedAt: String
+    let tickers: [String]
+    let sentimentScore: Double
+    let sentimentLabel: String
+    let heatScore: Double
+    let market: String?
+    let aiTakeaway: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, source, author, title, url, tickers, market
+        case publishedAt = "published_at"
+        case sentimentScore = "sentiment_score"
+        case sentimentLabel = "sentiment_label"
+        case heatScore = "heat_score"
+        case aiTakeaway = "ai_takeaway"
+    }
+}
+
+// MARK: - Market Execution Capabilities & Order Ticket DTOs
+
+struct IOSBrokerStatusEnvelope: Decodable {
+    let marketCapabilities: [IOSMarketCapabilityItem]?
+
+    enum CodingKeys: String, CodingKey {
+        case marketCapabilities = "market_capabilities"
+    }
+}
+
+struct IOSMarketCapabilityItem: Decodable, Identifiable {
+    var id: String { marketId }
+    let marketId: String
+    let label: String
+    let autoTradeSupported: Bool
+    let hasAutoBroker: Bool
+    let activeMode: String
+    let modeLabel: String
+    let currencySymbol: String?
+
+    enum CodingKeys: String, CodingKey {
+        case label
+        case marketId = "market_id"
+        case autoTradeSupported = "auto_trade_supported"
+        case hasAutoBroker = "has_auto_broker"
+        case activeMode = "active_mode"
+        case modeLabel = "mode_label"
+        case currencySymbol = "currency_symbol"
+    }
+}
+
+struct IOSOrderTicketDispatchResponse: Decodable {
+    let sent: Bool?
+    let inboxRecorded: Bool?
+    let ticket: IOSOrderTicketPayload?
+
+    enum CodingKeys: String, CodingKey {
+        case sent, ticket
+        case inboxRecorded = "inbox_recorded"
+    }
+}
+
+struct IOSOrderTicketPayload: Decodable {
+    let symbol: String
+    let marketLabel: String?
+    let sideLabel: String?
+    let limitPrice: Double?
+    let referencePrice: Double?
+    let stopLoss: Double?
+    let takeProfit: Double?
+    let qtyLabel: String?
+    let currencySymbol: String?
+    let estimatedAmount: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case symbol
+        case marketLabel = "market_label"
+        case sideLabel = "side_label"
+        case limitPrice = "limit_price"
+        case referencePrice = "reference_price"
+        case stopLoss = "stop_loss"
+        case takeProfit = "take_profit"
+        case qtyLabel = "qty_label"
+        case currencySymbol = "currency_symbol"
+        case estimatedAmount = "estimated_amount"
+    }
+}
+
+struct IOSAutoDiscoverResponse: Decodable {
+    let createdCount: Int?
+    let paperOpened: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case createdCount = "created_count"
+        case paperOpened = "paper_opened"
     }
 }
 
@@ -610,7 +804,9 @@ struct IOSMobileAPI {
         limitPrice: Double?,
         stopLoss: Double?,
         takeProfit: Double?,
-        providerName: String
+        providerName: String?,
+        leverage: Double? = nil,
+        marginMode: String? = nil
     ) async throws -> IOSBrokerOrderResult {
         struct Body: Encodable {
             let symbol: String
@@ -620,7 +816,9 @@ struct IOSMobileAPI {
             let limit_price: Double?
             let stop_loss: Double?
             let take_profit: Double?
-            let provider_name: String
+            let provider_name: String?
+            let leverage: Double?
+            let margin_mode: String?
         }
         return try await client.post(
             "/api/v2/brokers/orders",
@@ -632,8 +830,52 @@ struct IOSMobileAPI {
                 limit_price: limitPrice,
                 stop_loss: stopLoss,
                 take_profit: takeProfit,
-                provider_name: providerName
+                provider_name: providerName,
+                leverage: leverage,
+                margin_mode: marginMode
             )
+        )
+    }
+
+    func getStrategyRuns(limit: Int = 20) async throws -> [IOSStrategyRunItem] {
+        try await client.get("/api/v2/strategy-runs?limit=\(limit)")
+    }
+
+    func getStrategyRunLedger(runId: String, limit: Int = 25) async throws -> [IOSStrategyRunLedgerEvent] {
+        try await client.get("/api/v2/strategy-runs/\(runId)/ledger?limit=\(limit)")
+    }
+
+    func getHotspotsAIDigest(symbol: String? = nil, limit: Int = 25) async throws -> IOSHotspotsAIDigestResponse {
+        var path = "/api/v2/hotspots/ai-digest?limit=\(limit)"
+        if let symbol, !symbol.isEmpty {
+            let enc = symbol.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? symbol
+            path += "&symbol=\(enc)"
+        }
+        return try await client.get(path)
+    }
+
+    func getBrokerStatus() async throws -> IOSBrokerStatusEnvelope {
+        try await client.get("/api/v2/brokers/status")
+    }
+
+    func sendDailyOrderDigest(hours: Int = 24) async throws -> IOSGenericStatusResponse {
+        struct Body: Encodable { let hours: Int }
+        return try await client.post("/api/v2/brokers/signal-push/send-digest", body: Body(hours: hours))
+    }
+
+    func pushSignalOrderTicketDetailed(id: String) async throws -> IOSOrderTicketDispatchResponse {
+        try await client.post("/api/v2/signals/\(id)/push-order-ticket", body: [String: String]())
+    }
+
+    func autoDiscoverOpportunities(market: String = "all", openPaper: Bool = false) async throws -> IOSAutoDiscoverResponse {
+        struct Body: Encodable {
+            let market: String
+            let open_paper: Bool
+            let max_signals: Int
+        }
+        return try await client.post(
+            "/api/v2/signals/auto-discover",
+            body: Body(market: market, open_paper: openPaper, max_signals: 6)
         )
     }
 

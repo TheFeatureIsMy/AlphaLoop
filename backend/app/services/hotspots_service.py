@@ -265,3 +265,135 @@ class HotspotsService:
                     })
 
         return items, sources
+
+    async def get_ai_digest(
+        self,
+        db: Session | None,
+        tenant_id: int | None,
+        *,
+        symbol: str | None = None,
+        limit: int = 25,
+    ) -> dict[str, Any]:
+        """Build a chronological news timeline and an AI Agent curated executive digest."""
+        feed = await self.get_feed(db, tenant_id, symbol=symbol, limit=max(limit, 30))
+        raw_items = list(feed.get("items") or [])
+
+        # Chronological sort (newest first) for vertical wire presentation
+        timeline: list[dict[str, Any]] = []
+        for it in sorted(raw_items, key=lambda x: str(x.get("published_at") or ""), reverse=True)[:limit]:
+            title = str(it.get("title") or "")
+            src = str(it.get("source") or "news")
+            tickers = list(it.get("tickers") or [])
+            score = float(it.get("sentiment_score") or 0.0)
+            label = str(it.get("sentiment_label") or "neutral").lower()
+            market = self._infer_news_market(title, src, tickers)
+            takeaway = self._build_item_takeaway(title, market, label, tickers)
+            timeline.append({
+                **it,
+                "market": market,
+                "ai_takeaway": takeaway,
+            })
+
+        digest = self._synthesize_digest(timeline)
+        return {
+            "digest": digest,
+            "timeline": timeline,
+            "total": len(timeline),
+            "active_sources": feed.get("active_sources") or [],
+            "state": feed.get("state") or "healthy",
+            "fetched_at": feed.get("fetched_at") or datetime.now(timezone.utc).isoformat(),
+        }
+
+    @staticmethod
+    def _infer_news_market(title: str, source: str, tickers: list[str]) -> str:
+        if source == "cls_cn" or re.search(r"A股|沪深|涨停|北向|宁德|茅台|科创|创业板", title):
+            return "a_share"
+        us_set = {"NVDA", "AAPL", "MSFT", "TSLA", "AMZN", "META", "GOOGL", "AMD", "SMH", "SPY", "QQQ", "TSM", "AVGO", "COIN"}
+        if any(t in us_set for t in tickers):
+            return "us_stock"
+        if re.search(r"\b(fed|fomc|cpi|tariff|treasury|yield)\b|美联储|降息|通胀", title.lower()):
+            return "macro"
+        return "crypto"
+
+    @staticmethod
+    def _build_item_takeaway(title: str, market: str, label: str, tickers: list[str]) -> str:
+        sym_txt = "、".join(tickers[:2]) if tickers else (
+            "A股核心板块" if market == "a_share" else "美股科技" if market == "us_stock" else "宏观与风险资产" if market == "macro" else "加密主流币"
+        )
+        if label == "positive":
+            return f"情绪偏多，对 {sym_txt} 形成正向催化，可结合结构与量能观察顺势机会。"
+        if label == "negative":
+            return f"情绪偏空，注意 {sym_txt} 短线波动与回撤风险，警惕止损扫盘。"
+        if market == "a_share":
+            return f"涉及 {sym_txt} 盘中动态，建议结合次日 09:15 竞价挂单清单评估。"
+        return f"中性事件驱动，持续跟踪 {sym_txt} 后续成交量与资金流向确认。"
+
+    @staticmethod
+    def _synthesize_digest(timeline: list[dict[str, Any]]) -> dict[str, Any]:
+        if not timeline:
+            return {
+                "headline": "当前暂无最新外部快讯，量化引擎保持常态巡检",
+                "market_tone": "neutral",
+                "bullish_count": 0,
+                "bearish_count": 0,
+                "total_analyzed": 0,
+                "generated_by": "quant_intel_agent",
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "bullets": [
+                    {
+                        "theme": "数据源巡检",
+                        "summary": "暂未拉取到最新快讯条目，可下拉刷新或在管理后台接入 CryptoPanic / X / 财联社源。",
+                        "sentiment": "neutral",
+                        "symbols": [],
+                    }
+                ],
+            }
+
+        pos = [x for x in timeline if x.get("sentiment_label") == "positive"]
+        neg = [x for x in timeline if x.get("sentiment_label") == "negative"]
+        tone = "bullish" if len(pos) > len(neg) + 1 else "bearish" if len(neg) > len(pos) + 1 else "balanced"
+
+        by_market: dict[str, list[dict[str, Any]]] = {}
+        for it in timeline:
+            by_market.setdefault(str(it.get("market") or "crypto"), []).append(it)
+
+        theme_labels = {
+            "macro": "宏观流动性",
+            "crypto": "Crypto 主线",
+            "us_stock": "美股科技与资金",
+            "a_share": "A 股盘中催化",
+        }
+        bullets: list[dict[str, Any]] = []
+        for mk in ("macro", "crypto", "us_stock", "a_share"):
+            group = by_market.get(mk)
+            if not group:
+                continue
+            top = max(group, key=lambda x: float(x.get("heat_score") or 0.0))
+            avg_s = sum(float(x.get("sentiment_score") or 0.0) for x in group) / len(group)
+            sent_dir = "bullish" if avg_s > 0.08 else "bearish" if avg_s < -0.08 else "neutral"
+            syms: list[str] = []
+            for g in group:
+                for t in g.get("tickers") or []:
+                    if t not in syms:
+                        syms.append(t)
+                    if len(syms) >= 3:
+                        break
+            snippet = str(top.get("title") or "")[:68]
+            bullets.append({
+                "theme": theme_labels.get(mk, mk.upper()),
+                "summary": f"汇总 {len(group)} 条动态，核心催化：{snippet}",
+                "sentiment": sent_dir,
+                "symbols": syms,
+            })
+
+        tone_zh = "偏多共振" if tone == "bullish" else "防守偏空" if tone == "bearish" else "多空分化"
+        return {
+            "headline": f"AI 情报官已提炼 {len(timeline)} 条实时快讯 · 盘面情绪{tone_zh}",
+            "market_tone": tone,
+            "bullish_count": len(pos),
+            "bearish_count": len(neg),
+            "total_analyzed": len(timeline),
+            "generated_by": "quant_intel_agent",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "bullets": bullets[:4],
+        }

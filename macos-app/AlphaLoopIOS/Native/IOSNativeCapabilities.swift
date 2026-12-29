@@ -336,22 +336,22 @@ final class IOSQuickActionsDelegate: NSObject, UIApplicationDelegate {
     private func registerShortcuts(for application: UIApplication) {
         application.shortcutItems = [
             UIApplicationShortcutItem(
-                type: "quick_order",
-                localizedTitle: "快捷下单",
-                localizedSubtitle: "打开 R-Multiple 下单面板",
-                icon: UIApplicationShortcutIcon(systemImageName: "bolt.fill")
+                type: "strategies",
+                localizedTitle: "策略实况剧场",
+                localizedSubtitle: "实时查看策略猎杀与盈利过程",
+                icon: UIApplicationShortcutIcon(systemImageName: "scope")
             ),
             UIApplicationShortcutItem(
-                type: "markets",
-                localizedTitle: "行情与异动雷达",
-                localizedSubtitle: "查看 K 线与全市场扫描",
-                icon: UIApplicationShortcutIcon(systemImageName: "chart.bar.xaxis")
-            ),
-            UIApplicationShortcutItem(
-                type: "signals",
-                localizedTitle: "AI 情报与信号",
-                localizedSubtitle: "审批信号与多智体研报",
+                type: "opportunities",
+                localizedTitle: "操盘机会与跟单",
+                localizedSubtitle: "查看异动依据并一键调参跟单",
                 icon: UIApplicationShortcutIcon(systemImageName: "sparkles")
+            ),
+            UIApplicationShortcutItem(
+                type: "news",
+                localizedTitle: "AI 快讯时间线",
+                localizedSubtitle: "查看 Agent 整理后的实时快讯",
+                icon: UIApplicationShortcutIcon(systemImageName: "text.line.first.and.arrowtriangle.forward")
             ),
             UIApplicationShortcutItem(
                 type: "shield",
@@ -364,9 +364,9 @@ final class IOSQuickActionsDelegate: NSObject, UIApplicationDelegate {
 
     fileprivate static func urlForShortcut(_ item: UIApplicationShortcutItem) -> URL? {
         switch item.type {
-        case "quick_order": return URL(string: "alphaloop://order?symbol=BTC/USDT&side=buy")
-        case "markets": return URL(string: "alphaloop://markets")
-        case "signals": return URL(string: "alphaloop://signals")
+        case "strategies": return URL(string: "alphaloop://strategies")
+        case "opportunities": return URL(string: "alphaloop://opportunities")
+        case "news": return URL(string: "alphaloop://news")
         case "shield": return URL(string: "alphaloop://shield")
         default: return nil
         }

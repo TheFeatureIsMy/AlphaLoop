@@ -172,6 +172,8 @@ class BrokerExecutionService:
         reduce_only: bool = False,
         stop_loss: float | None = None,
         take_profit: float | None = None,
+        leverage: float | None = None,
+        margin_mode: str | None = None,
     ) -> dict[str, Any]:
         fw = AccountRiskFirewall()
         state = await fw.check("default", tenant_id=tenant_id)
@@ -211,15 +213,31 @@ class BrokerExecutionService:
             if take_profit is not None and take_profit > 0:
                 order_kwargs["take_profit"] = take_profit
         if row.provider_name == "okx":
-            order_kwargs["td_mode"] = td_mode
+            resolved_td = td_mode
+            if resolved_td is None and margin_mode in ("cash", "cross", "isolated"):
+                resolved_td = margin_mode
+            order_kwargs["td_mode"] = resolved_td
             order_kwargs["pos_side"] = pos_side
             order_kwargs["tgt_ccy"] = tgt_ccy
             order_kwargs["reduce_only"] = reduce_only
-        return await adapter.place_order(
+        result = await adapter.place_order(
             creds,
             row.config or {},
             **order_kwargs,
         )
+        if isinstance(result, dict):
+            eff_lev = 1.0
+            if margin_mode == "reg_t_2x":
+                eff_lev = min(max(float(leverage or 2.0), 1.0), 2.0)
+            elif margin_mode == "day_trade_4x":
+                eff_lev = min(max(float(leverage or 4.0), 1.0), 4.0)
+            elif margin_mode == "cash":
+                eff_lev = 1.0
+            elif leverage is not None:
+                eff_lev = min(max(float(leverage), 1.0), 50.0)
+            result.setdefault("leverage", eff_lev)
+            result.setdefault("margin_mode", margin_mode or td_mode or ("isolated" if eff_lev > 1.0 else "cash"))
+        return result
 
     async def cancel_order(
         self,

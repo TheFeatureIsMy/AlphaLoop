@@ -36,3 +36,19 @@ async def get_hotspots_feed(
         source=source,
         limit=limit,
     )
+
+
+@router.get("/ai-digest")
+async def get_hotspots_ai_digest(
+    symbol: str | None = Query(None, description="Optional symbol filter"),
+    limit: int = Query(25, ge=5, le=60),
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Return chronological market news timeline paired with an AI Agent executive digest."""
+    return await _hotspots_svc.get_ai_digest(
+        db,
+        _tenant_int(tenant_raw),
+        symbol=symbol,
+        limit=limit,
+    )

@@ -90,6 +90,8 @@ class PaperBrokerService:
             "equity": round(equity, 2),
             "cash": round(buying_power, 2),
             "buying_power": round(buying_power, 2),
+            "margin_buying_power_2x": round(buying_power * 2.0, 2),
+            "day_trade_buying_power_4x": round(buying_power * 4.0, 2),
             "used_margin": round(used_margin, 2),
             "frozen_margin": round(frozen_margin, 2),
             "realized_pnl": round(realized, 2),
@@ -140,6 +142,8 @@ class PaperBrokerService:
         take_profit: float | None = None,
         source_type: str = "unified_paper",
         reduce_only: bool = False,
+        leverage: float | None = None,
+        margin_mode: str | None = None,
     ) -> dict[str, Any]:
         clean_sym = symbol.strip().upper()
         clean_side = "short" if str(side).lower() in ("sell", "short") else "long"
@@ -227,7 +231,28 @@ class PaperBrokerService:
                 if reduce_only:
                     raise ValueError(f"No open paper position found for {clean_sym} to close")
 
+        # Resolve effective leverage & margin mode (supports Crypto 1x..50x and US Equity 2x Reg-T / 4x Day-Trade)
+        resolved_margin_mode = (margin_mode or "").strip().lower()
+        if resolved_margin_mode == "reg_t_2x":
+            eff_leverage = round(min(max(float(leverage or 2.0), 1.0), 2.0), 2)
+        elif resolved_margin_mode == "day_trade_4x":
+            eff_leverage = round(min(max(float(leverage or 4.0), 1.0), 4.0), 2)
+        elif resolved_margin_mode == "cash":
+            eff_leverage = 1.0
+        else:
+            eff_leverage = round(min(max(float(leverage or 1.0), 1.0), 50.0), 2)
+            if not resolved_margin_mode:
+                resolved_margin_mode = "isolated" if eff_leverage > 1.0 else "cash"
+
         size_usdt = round(max(10.0, float(qty) * exec_price), 2)
+        required_margin = round(size_usdt / eff_leverage, 2)
+        est_liq: float | None = None
+        if eff_leverage > 1.0:
+            if clean_side == "long":
+                est_liq = round(max(0.0, exec_price * (1.0 - 0.9 / eff_leverage)), 6)
+            else:
+                est_liq = round(exec_price * (1.0 + 0.9 / eff_leverage), 6)
+
         sl = (
             round(float(stop_loss), 6)
             if (stop_loss and float(stop_loss) > 0)
@@ -244,12 +269,16 @@ class PaperBrokerService:
         db.add(identity)
         db.flush()
 
+        effective_source = source_type
+        if eff_leverage > 1.0 and source_type == "unified_paper":
+            effective_source = f"unified_paper:{resolved_margin_mode}:{eff_leverage:g}x"
+
         row_status = "pending" if is_pending_limit else "open"
         pos = PaperSignalPosition(
             tenant_id=tenant_id,
             signal_id=identity.id,
             symbol=clean_sym,
-            source_type=source_type,
+            source_type=effective_source,
             side=clean_side,
             entry_price=exec_price,
             current_price=ref_market_price,
@@ -276,6 +305,10 @@ class PaperBrokerService:
             "stop_loss": sl,
             "take_profit": tp,
             "notional_usd": size_usdt,
+            "leverage": eff_leverage,
+            "margin_mode": resolved_margin_mode,
+            "required_margin": required_margin,
+            "est_liquidation_price": est_liq,
             "status": "pending" if is_pending_limit else "filled",
             "mode": "paper",
         }

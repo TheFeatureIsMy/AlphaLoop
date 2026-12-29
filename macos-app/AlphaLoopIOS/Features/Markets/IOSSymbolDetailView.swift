@@ -319,14 +319,16 @@ struct IOSSymbolDetailView: View {
             HStack(spacing: 10) {
                 Button {
                     dismiss()
-                    env.openQuickOrder(
+                    env.openQuickFollow(
                         symbol: inspection.symbol,
                         side: "buy",
+                        thesis: "基于 \(inspection.symbol) \(timeframe) K 线结构发起的顺势做多跟单。",
+                        referencePrice: latestCandle?.close ?? inspection.entryPrice,
                         stopLoss: inspection.stopLoss,
                         takeProfit: inspection.takeProfit
                     )
                 } label: {
-                    Label("做多 / 快捷下单", systemImage: "arrow.up.right")
+                    Label("风控跟单 · 做多", systemImage: "arrow.up.right")
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
@@ -337,14 +339,16 @@ struct IOSSymbolDetailView: View {
 
                 Button {
                     dismiss()
-                    env.openQuickOrder(
+                    env.openQuickFollow(
                         symbol: inspection.symbol,
                         side: "sell",
+                        thesis: "基于 \(inspection.symbol) \(timeframe) K 线结构发起的反向做空跟单。",
+                        referencePrice: latestCandle?.close ?? inspection.entryPrice,
                         stopLoss: inspection.stopLoss,
                         takeProfit: inspection.takeProfit
                     )
                 } label: {
-                    Label("做空", systemImage: "arrow.down.right")
+                    Label("风控跟单 · 做空", systemImage: "arrow.down.right")
                         .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
