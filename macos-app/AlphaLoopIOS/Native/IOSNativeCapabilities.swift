@@ -1,4 +1,4 @@
-import BackgroundTasks
+@preconcurrency import BackgroundTasks
 import SwiftUI
 import UIKit
 @preconcurrency import UserNotifications
@@ -266,12 +266,18 @@ enum IOSBackgroundRefresh {
         try? BGTaskScheduler.shared.submit(request)
     }
 
+    private final class SendableBGTask: @unchecked Sendable {
+        let raw: BGAppRefreshTask
+        init(_ raw: BGAppRefreshTask) { self.raw = raw }
+    }
+
     private static func handle(_ task: BGAppRefreshTask) {
         scheduleNext()
+        let box = SendableBGTask(task)
         let work = Task {
             let client = LiveNetworkClient(baseURL: IOSConfig.apiBaseURL)
             guard KeychainService.accessToken != nil else {
-                task.setTaskCompleted(success: true)
+                box.raw.setTaskCompleted(success: true)
                 return
             }
             do {
@@ -289,12 +295,12 @@ enum IOSBackgroundRefresh {
                     let req = UNNotificationRequest(identifier: "bg-risk-alert", content: content, trigger: nil)
                     try? await UNUserNotificationCenter.current().add(req)
                 }
-                task.setTaskCompleted(success: true)
+                box.raw.setTaskCompleted(success: true)
             } catch {
-                task.setTaskCompleted(success: false)
+                box.raw.setTaskCompleted(success: false)
             }
         }
-        task.expirationHandler = {
+        box.raw.expirationHandler = {
             work.cancel()
         }
     }

@@ -1,25 +1,22 @@
-import ActivityKit
+@preconcurrency import ActivityKit
 import Foundation
 import SwiftUI
 
 /// Manages iOS Dynamic Island & Lock Screen Live Activities (`ActivityKit`).
+/// Uses `nonisolated` helpers for ActivityKit calls so non-Sendable `Activity` instances
+/// never cross actor isolation boundaries under Swift 6.2 / Xcode 26.
 @MainActor
 @Observable
 final class IOSLiveActivityManager {
     var isActive: Bool = false
     var statusMessage: String?
 
-    private var currentActivity: Activity<AlphaLoopTradingAttributes>?
-
     var areActivitiesEnabled: Bool {
         ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
     init() {
-        if let existing = Activity<AlphaLoopTradingAttributes>.activities.first {
-            currentActivity = existing
-            isActive = true
-        }
+        isActive = !Activity<AlphaLoopTradingAttributes>.activities.isEmpty
     }
 
     func startOrUpdate(
@@ -45,9 +42,7 @@ final class IOSLiveActivityManager {
             updatedAt: Date()
         )
 
-        if let existing = currentActivity ?? Activity<AlphaLoopTradingAttributes>.activities.first {
-            currentActivity = existing
-            await existing.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(600)))
+        if await Self.updateExistingActivity(state: state) {
             isActive = true
             statusMessage = "灵动岛实况已同步"
             return
@@ -59,20 +54,13 @@ final class IOSLiveActivityManager {
             return
         }
 
-        let attrs = AlphaLoopTradingAttributes(accountMode: accountMode)
         do {
-            let activity = try Activity.request(
-                attributes: attrs,
-                content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(600)),
-                pushType: nil
-            )
-            currentActivity = activity
+            try Self.requestNewActivity(accountMode: accountMode, state: state)
             isActive = true
             statusMessage = "灵动岛实时盯盘已开启"
             IOSHaptics.orderSuccess()
         } catch {
             isActive = false
-            // Graceful guidance when signed with a single-AppID profile without Widget Extension
             statusMessage = "灵动岛启动受限（需通配符或附带 Widget 描述文件签名扩展）：\(error.localizedDescription)"
         }
     }
@@ -87,11 +75,6 @@ final class IOSLiveActivityManager {
         riskState: String,
         isLocked: Bool
     ) async {
-        guard let existing = currentActivity ?? Activity<AlphaLoopTradingAttributes>.activities.first else {
-            isActive = false
-            return
-        }
-        currentActivity = existing
         let state = AlphaLoopTradingAttributes.ContentState(
             equity: equity,
             unrealizedPnl: unrealizedPnl,
@@ -103,17 +86,42 @@ final class IOSLiveActivityManager {
             isLocked: isLocked,
             updatedAt: Date()
         )
-        await existing.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(600)))
-        isActive = true
+        let updated = await Self.updateExistingActivity(state: state)
+        isActive = updated
     }
 
     func stopAll() async {
-        for activity in Activity<AlphaLoopTradingAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
-        currentActivity = nil
+        await Self.endAllActivities()
         isActive = false
         statusMessage = "灵动岛实况已关闭"
         IOSHaptics.lightTap()
+    }
+
+    // MARK: - Nonisolated ActivityKit Bridges (Swift 6.2 Safe)
+
+    nonisolated private static func updateExistingActivity(state: AlphaLoopTradingAttributes.ContentState) async -> Bool {
+        guard let existing = Activity<AlphaLoopTradingAttributes>.activities.first else {
+            return false
+        }
+        await existing.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(600)))
+        return true
+    }
+
+    nonisolated private static func requestNewActivity(
+        accountMode: String,
+        state: AlphaLoopTradingAttributes.ContentState
+    ) throws {
+        let attrs = AlphaLoopTradingAttributes(accountMode: accountMode)
+        _ = try Activity.request(
+            attributes: attrs,
+            content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(600)),
+            pushType: nil
+        )
+    }
+
+    nonisolated private static func endAllActivities() async {
+        for activity in Activity<AlphaLoopTradingAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
     }
 }
