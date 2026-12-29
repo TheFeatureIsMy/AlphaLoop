@@ -10,6 +10,9 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: minimal
     OTHER_SWIFT_FLAGS: "-Xfrontend -disable-sandbox"
+    MARKETING_VERSION: "3.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   configs:
     Debug:
       API_BASE_URL: "http://127.0.0.1:8000"
@@ -41,6 +44,8 @@ targets:
       path: AlphaLoopIOS/Info.plist
       properties:
         CFBundleDisplayName: AlphaLoop
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         NSFaceIDUsageDescription: "使用 Face ID 保护实盘交易、风控锁定与全局急停操作。"
         APIBaseURL: "$(API_BASE_URL)"

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct IOSPulseView: View {
     @Bindable var env: IOSAppEnvironment
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var paperAccount: IOSPaperAccountSummary?
     @State private var paperPositions: [IOSPaperPositionItem] = []
@@ -53,6 +54,14 @@ struct IOSPulseView: View {
             .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
                 cachedSnapshot = env.loadPulseSnapshot()
                 await loadAll()
+            }
+            .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)-\(scenePhase)") {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(15))
+                    guard !Task.isCancelled else { break }
+                    await loadAll()
+                }
             }
         }
     }

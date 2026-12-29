@@ -1,0 +1,94 @@
+name: Build iOS Unsigned IPA (Sideload / Re-Sign)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Default production API Base URL baked into Release Info.plist"
+        required: false
+        default: "https://api.novspaceai.xyz"
+      marketing_version:
+        description: "CFBundleShortVersionString (e.g. 3.0.0)"
+        required: false
+        default: "3.0.0"
+  push:
+    branches: [main]
+    paths:
+      - "macos-app/AlphaLoopIOS/**"
+      - "macos-app/project.yml"
+      - ".github/workflows/build-ios-ipa.yml"
+
+concurrency:
+  group: build-ios-ipa
+  cancel-in-progress: true
+
+jobs:
+  build-unsigned-ipa:
+    name: Build arm64 Release Unsigned IPA
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: macos-app
+        run: xcodegen generate --spec project.yml
+
+      - name: Build arm64 Release device app (unsigned)
+        working-directory: macos-app
+        env:
+          API_BASE_URL: ${{ inputs.api_base_url || 'https://api.novspaceai.xyz' }}
+          MARKETING_VERSION: ${{ inputs.marketing_version || '3.0.0' }}
+        run: |
+          xcodebuild -project AlphaLoopIOS.xcodeproj \
+            -scheme AlphaLoopIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath .ios-release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            API_BASE_URL="${API_BASE_URL}" \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            build
+
+      - name: Package Payload into unsigned .ipa & verify arm64
+        working-directory: macos-app
+        env:
+          MARKETING_VERSION: ${{ inputs.marketing_version || '3.0.0' }}
+        run: |
+          APP_PATH=".ios-release/Build/Products/Release-iphoneos/AlphaLoopIOS.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Built .app not found at $APP_PATH"
+            ls -la .ios-release/Build/Products/Release-iphoneos/ || true
+            exit 1
+          fi
+
+          # Verify real arm64 iOS binary & baked APIBaseURL
+          file "$APP_PATH/AlphaLoopIOS"
+          /usr/libexec/PlistBuddy -c "Print :APIBaseURL" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+
+          rm -rf dist-ipa Payload
+          mkdir -p dist-ipa Payload
+          cp -R "$APP_PATH" Payload/AlphaLoopIOS.app
+          # Strip any stray code signature directory so third-party signers re-sign cleanly
+          rm -rf Payload/AlphaLoopIOS.app/_CodeSignature
+          IPA_NAME="AlphaLoop-v${MARKETING_VERSION}-b${GITHUB_RUN_NUMBER}-unsigned.ipa"
+          zip -qry "dist-ipa/${IPA_NAME}" Payload
+          cp "dist-ipa/${IPA_NAME}" "dist-ipa/AlphaLoop-latest-unsigned.ipa"
+          ls -lh dist-ipa/
+          shasum -a 256 "dist-ipa/${IPA_NAME}" > "dist-ipa/${IPA_NAME}.sha256"
+          cat "dist-ipa/${IPA_NAME}.sha256"
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlphaLoop-iOS-Unsigned-IPA
+          path: macos-app/dist-ipa/*.ipa
+          retention-days: 30

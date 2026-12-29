@@ -2,6 +2,7 @@ import SwiftUI
 
 struct IOSTradeView: View {
     @Bindable var env: IOSAppEnvironment
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var segment = 0
     @State private var paperAccount: IOSPaperAccountSummary?
@@ -78,6 +79,14 @@ struct IOSTradeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
                 await loadAll()
+            }
+            .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)-\(scenePhase)") {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(15))
+                    guard !Task.isCancelled else { break }
+                    await loadAll()
+                }
             }
             .onChange(of: env.quickOrderDraft) { _, draft in
                 if draft != nil {

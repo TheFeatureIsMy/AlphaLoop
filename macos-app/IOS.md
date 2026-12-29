@@ -47,6 +47,26 @@ xcodebuild -project AlphaLoopIOS.xcodeproj \
 Desktop-only authoring workflows (DAG Canvas, 90-day backtest grids, tenant
 billing/member/audit administration) are intentionally excluded from iOS.
 
+## Sideload / Third-Party Re-Signing (Unsigned Release IPA)
+
+For installing on a real iPhone via third-party signing tools (e.g. ESign /
+Feather / 万能签) without an Apple Developer signing account:
+
+1. Run or download from the GitHub Actions workflow
+   **`Build iOS Unsigned IPA (Sideload / Re-Sign)`**
+   (`.github/workflows/build-ios-ipa.yml`).
+2. Download the `AlphaLoop-iOS-Unsigned-IPA` artifact (`AlphaLoop-latest-unsigned.ipa`).
+   It is a true `arm64` Release device binary with `APIBaseURL` pre-set to
+   `https://api.novspaceai.xyz` and an opaque 1024px Obsidian AppIcon.
+3. Import the `.ipa` into your signing tool, sign with your personal/enterprise
+   certificate, and install on iPhone.
+4. Notes for re-signed builds:
+   - **Keychain session persistence** and **Face ID** work out of the box (no
+     custom Keychain Access Group or special entitlements required).
+   - **Real-time updates** run via 15-second active foreground refresh; alerts
+     continue delivering via backend Telegram / WeCom / DingTalk / WxPusher
+     channels without requiring an Apple APNs certificate.
+
 ## UI Tests
 
 `AlphaLoopIOSUITests` launches the app with DEBUG `-autoLoginEmail` /
