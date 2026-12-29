@@ -67,8 +67,8 @@ class TestAcquireAndSucceed:
 
         events = _ledger_events(session, cmd.id)
         types = [e.event_type for e in events]
-        assert "PULSEDESK_COMMAND_STARTED" in types
-        assert "PULSEDESK_COMMAND_SUCCEEDED" in types
+        assert "ALPHALOOP_COMMAND_STARTED" in types
+        assert "ALPHALOOP_COMMAND_SUCCEEDED" in types
 
     def test_no_pending_returns_none(self, session: Session):
         worker = CommandWorker(session)
@@ -109,7 +109,7 @@ class TestAcquireAndFail:
 
         events = _ledger_events(session, cmd.id)
         types = [e.event_type for e in events]
-        assert "PULSEDESK_COMMAND_FAILED" in types
+        assert "ALPHALOOP_COMMAND_FAILED" in types
 
 
 class TestNoHandler:
@@ -165,7 +165,7 @@ class TestTimeoutRecovery:
 
         events = _ledger_events(session, cmd.id)
         types = [e.event_type for e in events]
-        assert "PULSEDESK_COMMAND_FAILED" in types
+        assert "ALPHALOOP_COMMAND_FAILED" in types
 
     def test_recover_stale_requeues_safe_command(self, session: Session):
         cmd = _enqueue_cmd(session, command_type="start_backtest", timeout_sec=60, max_retries=3)

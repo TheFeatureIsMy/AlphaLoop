@@ -1,4 +1,4 @@
-"""PulseDeskUniversalStrategy — fixed IStrategy template driven by DSL rules.json.
+"""AlphaLoopUniversalStrategy — fixed IStrategy template driven by DSL rules.json.
 
 Per ADR-001: no eval, no exec, no code generation, no AI calls.
 All entry/exit logic comes from the validated DSL JSON.
@@ -19,11 +19,11 @@ from freqtrade.strategy.interface import IStrategy
 
 logger = logging.getLogger(__name__)
 
-RULES_PATH_ENV = "PULSEDESK_RULES_PATH"
+RULES_PATH_ENV = "ALPHALOOP_RULES_PATH"
 DEFAULT_RULES_FILENAME = "strategy_rules.json"
 
 
-class PulseDeskUniversalStrategy(IStrategy):
+class AlphaLoopUniversalStrategy(IStrategy):
     INTERFACE_VERSION = 3
 
     # ── Freqtrade required class-level defaults ─────────────────────
@@ -175,7 +175,7 @@ class PulseDeskUniversalStrategy(IStrategy):
         self._try_reload_rules()
 
     def _init_snapshot_mode(self):
-        if os.environ.get("PULSEDESK_EXECUTION_MODE", "").lower() != "snapshot":
+        if os.environ.get("ALPHALOOP_EXECUTION_MODE", "").lower() != "snapshot":
             return
         try:
             from redis_snapshot_client import RedisSnapshotClient
@@ -287,7 +287,7 @@ class PulseDeskUniversalStrategy(IStrategy):
     def _get_strategy_id(self) -> str:
         if self._rules_cache and isinstance(self._rules_cache, dict) and "strategy" in self._rules_cache:
             return self._rules_cache["strategy"].get("id", "default")
-        return os.environ.get("PULSEDESK_STRATEGY_ID", "default")
+        return os.environ.get("ALPHALOOP_STRATEGY_ID", "default")
 
     def custom_stoploss(self, pair, trade, current_time, current_rate,
                         current_profit, **kwargs):

@@ -65,11 +65,11 @@ def test_execution_ledger_event_instantiation():
     now = datetime.now(timezone.utc)
     obj = ExecutionLedgerEvent(
         id=uuid.uuid4(), event_time=now,
-        event_type="PULSEDESK_COMMAND_STARTED", source_system="pulsedesk",
+        event_type="ALPHALOOP_COMMAND_STARTED", source_system="alphaloop",
         event_hash="abc123", normalized_payload={"test": True},
     )
-    assert obj.event_type == "PULSEDESK_COMMAND_STARTED"
-    assert obj.source_system == "pulsedesk"
+    assert obj.event_type == "ALPHALOOP_COMMAND_STARTED"
+    assert obj.source_system == "alphaloop"
 
 
 def test_strategy_version_instantiation():

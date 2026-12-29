@@ -153,35 +153,35 @@ class RuntimeRedisStore:
 
     @staticmethod
     def _global_status_key() -> str:
-        return "pulsedesk:global:status"
+        return "alphaloop:global:status"
 
     @staticmethod
     def _live_readiness_key(account_id: str) -> str:
-        return f"pulsedesk:live_readiness:{account_id}"
+        return f"alphaloop:live_readiness:{account_id}"
 
     @staticmethod
     def _risk_guards_key(account_id: str) -> str:
-        return f"pulsedesk:risk:guards:{account_id}"
+        return f"alphaloop:risk:guards:{account_id}"
 
     @staticmethod
     def _structure_matrix_key(symbol: str) -> str:
-        return f"pulsedesk:structure:matrix:{symbol}"
+        return f"alphaloop:structure:matrix:{symbol}"
 
     @staticmethod
     def _shadow_window_key(symbol: str, timeframe: str) -> str:
-        return f"pulsedesk:structure:shadow:{symbol}:{timeframe}"
+        return f"alphaloop:structure:shadow:{symbol}:{timeframe}"
 
     @staticmethod
     def _stop_protection_key(position_id: str) -> str:
-        return f"pulsedesk:stop:protection:{position_id}"
+        return f"alphaloop:stop:protection:{position_id}"
 
     @staticmethod
     def _volatility_lock_key(symbol: str) -> str:
-        return f"pulsedesk:volatility:lock:{symbol}"
+        return f"alphaloop:volatility:lock:{symbol}"
 
     @staticmethod
     def _execution_center_key() -> str:
-        return "pulsedesk:execution:center"
+        return "alphaloop:execution:center"
 
     async def write_global_status(self, status: dict, ttl: int = 10) -> None:
         await self._set(self._global_status_key(), status, ttl)

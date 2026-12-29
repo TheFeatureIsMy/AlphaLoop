@@ -29,7 +29,7 @@ kubectl -n alphaloop create secret generic alphaloop-secrets \
   --from-literal=DATABASE_URL=... \
   --from-literal=DATABASE_URL_WORKER=... \
   --from-literal=SECRET_KEY=... \
-  --from-literal=PULSEDESK_ENCRYPTION_KEY=...
+  --from-literal=ALPHALOOP_ENCRYPTION_KEY=...
 ```
 
 ## Apply

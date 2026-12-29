@@ -119,7 +119,7 @@ install_log_secret_redaction()
 _is_prod = settings.app_env == "production"
 
 app = FastAPI(
-    title="PulseDesk",
+    title="AlphaLoop",
     description="AI-driven crypto quant trading API — v2.5",
     version="2.5.0",
     lifespan=lifespan,

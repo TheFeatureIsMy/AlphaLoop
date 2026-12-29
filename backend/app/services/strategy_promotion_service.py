@@ -126,7 +126,7 @@ class StrategyPromotionService:
             .where(
                 ExecutionLedgerEvent.strategy_run_id == strategy_run_id,
                 ExecutionLedgerEvent.event_type.in_([
-                    "PULSEDESK_CIRCUIT_BREAKER_TRIPPED",
+                    "ALPHALOOP_CIRCUIT_BREAKER_TRIPPED",
                     "CIRCUIT_BREAKER_TRIPPED",
                 ]),
             )
@@ -170,13 +170,13 @@ class StrategyPromotionService:
             "reason": reason,
         }
         event_hash = LedgerRepository.compute_event_hash(
-            "pulsedesk", f"promote-{version.id}", "PULSEDESK_STRATEGY_PROMOTED", payload, now,
+            "alphaloop", f"promote-{version.id}", "ALPHALOOP_STRATEGY_PROMOTED", payload, now,
         )
         evt = ExecutionLedgerEvent(
             id=uuid.uuid4(),
             event_time=now,
-            event_type="PULSEDESK_STRATEGY_PROMOTED",
-            source_system="pulsedesk",
+            event_type="ALPHALOOP_STRATEGY_PROMOTED",
+            source_system="alphaloop",
             source_event_id=f"promote-{version.id}",
             event_hash=event_hash,
             strategy_run_id=run.id,

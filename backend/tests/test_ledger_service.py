@@ -12,8 +12,8 @@ class TestRecordEvent:
     def test_auto_hash_and_schema_version(self, session: Session):
         svc = LedgerService(session)
         event, created = svc.record_event(
-            event_type=LedgerEventType.PULSEDESK_COMMAND_STARTED.value,
-            source_system=LedgerSourceSystem.PULSEDESK.value,
+            event_type=LedgerEventType.ALPHALOOP_COMMAND_STARTED.value,
+            source_system=LedgerSourceSystem.ALPHALOOP.value,
             normalized_payload={"cmd": "deploy"},
         )
         session.commit()
@@ -27,8 +27,8 @@ class TestRecordEvent:
         cause = uuid.uuid4()
         cmd = uuid.uuid4()
         event, created = svc.record_event(
-            event_type=LedgerEventType.PULSEDESK_COMMAND_STARTED.value,
-            source_system=LedgerSourceSystem.PULSEDESK.value,
+            event_type=LedgerEventType.ALPHALOOP_COMMAND_STARTED.value,
+            source_system=LedgerSourceSystem.ALPHALOOP.value,
             normalized_payload={"cmd": "start"},
             correlation_id=corr,
             causation_id=cause,
@@ -58,8 +58,8 @@ class TestRecordEvent:
         svc = LedgerService(session)
         now = datetime.now(timezone.utc)
         kwargs = dict(
-            event_type=LedgerEventType.PULSEDESK_COMMAND_SUCCEEDED.value,
-            source_system=LedgerSourceSystem.PULSEDESK.value,
+            event_type=LedgerEventType.ALPHALOOP_COMMAND_SUCCEEDED.value,
+            source_system=LedgerSourceSystem.ALPHALOOP.value,
             source_event_id="cmd-abc",
             normalized_payload={"result": "ok"},
             event_time=now,
@@ -97,7 +97,7 @@ class TestRecordEvent:
     def test_all_event_types_writable(self, session: Session):
         svc = LedgerService(session)
         for et in LedgerEventType:
-            source = LedgerSourceSystem.FREQTRADE.value if et.value.startswith("FREQTRADE") else LedgerSourceSystem.PULSEDESK.value
+            source = LedgerSourceSystem.FREQTRADE.value if et.value.startswith("FREQTRADE") else LedgerSourceSystem.ALPHALOOP.value
             event, created = svc.record_event(
                 event_type=et.value,
                 source_system=source,
@@ -114,8 +114,8 @@ class TestGetEventChain:
         cmd_id = uuid.uuid4()
 
         svc.record_event(
-            event_type=LedgerEventType.PULSEDESK_COMMAND_STARTED.value,
-            source_system=LedgerSourceSystem.PULSEDESK.value,
+            event_type=LedgerEventType.ALPHALOOP_COMMAND_STARTED.value,
+            source_system=LedgerSourceSystem.ALPHALOOP.value,
             normalized_payload={"step": "started"},
             correlation_id=corr, command_id=cmd_id,
         )
@@ -126,8 +126,8 @@ class TestGetEventChain:
             correlation_id=corr, command_id=cmd_id,
         )
         svc.record_event(
-            event_type=LedgerEventType.PULSEDESK_COMMAND_SUCCEEDED.value,
-            source_system=LedgerSourceSystem.PULSEDESK.value,
+            event_type=LedgerEventType.ALPHALOOP_COMMAND_SUCCEEDED.value,
+            source_system=LedgerSourceSystem.ALPHALOOP.value,
             normalized_payload={"step": "done"},
             correlation_id=corr, command_id=cmd_id,
         )
@@ -145,8 +145,8 @@ class TestGetEventChain:
     def test_get_event_by_id(self, session: Session):
         svc = LedgerService(session)
         event, _ = svc.record_event(
-            event_type=LedgerEventType.PULSEDESK_COMMAND_STARTED.value,
-            source_system=LedgerSourceSystem.PULSEDESK.value,
+            event_type=LedgerEventType.ALPHALOOP_COMMAND_STARTED.value,
+            source_system=LedgerSourceSystem.ALPHALOOP.value,
             normalized_payload={"lookup": True},
         )
         session.commit()
@@ -168,8 +168,8 @@ class TestListEvents:
             normalized_payload={"ft": True},
         )
         svc.record_event(
-            event_type=LedgerEventType.PULSEDESK_COMMAND_STARTED.value,
-            source_system=LedgerSourceSystem.PULSEDESK.value,
+            event_type=LedgerEventType.ALPHALOOP_COMMAND_STARTED.value,
+            source_system=LedgerSourceSystem.ALPHALOOP.value,
             normalized_payload={"pd": True},
         )
         session.commit()

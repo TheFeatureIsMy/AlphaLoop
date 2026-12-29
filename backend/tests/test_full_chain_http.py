@@ -115,9 +115,9 @@ def test_full_chain_login_strategy_backtest(client, session, monkeypatch):
         ExecutionLedgerEvent.command_id == cmd.id
     ).all()
     assert {e.event_type for e in events} >= {
-        "PULSEDESK_COMMAND_STARTED",
+        "ALPHALOOP_COMMAND_STARTED",
         "FREQTRADE_BACKTEST_STARTED",
-        "PULSEDESK_COMMAND_SUCCEEDED",
+        "ALPHALOOP_COMMAND_SUCCEEDED",
     }
 
     run = session.query(BacktestRun).filter(BacktestRun.command_id == str(cmd.id)).first()

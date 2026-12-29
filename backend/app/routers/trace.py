@@ -196,7 +196,7 @@ def replay() -> dict:
     with zipfile.ZipFile(export) as zf:
         name = next(n for n in zf.namelist() if n.endswith(".json") and "config" not in n)
         payload = json.loads(zf.read(name))
-    strat = payload["strategy"]["PulseDeskUniversalStrategy"]
+    strat = payload["strategy"]["AlphaLoopUniversalStrategy"]
     trades = []
     for i, t in enumerate(strat.get("trades") or []):
         open_ts = int(t["open_timestamp"] // 1000)

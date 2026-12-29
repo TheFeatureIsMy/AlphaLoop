@@ -2,14 +2,14 @@
 
 This file provides guidance for AI coding agents working in this repository.
 
-AlphaLoop (`phosphor-terminal`, backend app title `PulseDesk` v2.5.0) is an AI-driven crypto quant trading terminal and multi-tenant SaaS platform.
+AlphaLoop (v2.5.0) is an AI-driven crypto quant trading terminal and multi-tenant SaaS platform.
 
 > **Current direction (2026-11-15+):** **Web (`web/`) + iOS (`macos-app/AlphaLoopIOS/`) first** against a remote multi-tenant FastAPI server with PostgreSQL RLS and per-tenant execution isolation. `macos-app/AlphaLoop/` (macOS native UI) is paused (still compiled in CI and reused as shared Swift source for iOS). Android/Windows clients are deferred. See `docs/superpowers/specs/2026-11-15-web-ios-first-architecture-design.md` (supersedes the Flutter client plan in `2026-11-15-multi-client-saas-architecture-design.md`).
 
 ## Project Structure
 
 ```
-phosphor-terminal/
+alphaloop/
 ├── backend/              Python 3.11 (CI) / 3.12 · FastAPI · SQLAlchemy · Pydantic v2 · Alembic
 │   ├── app/              routers/ (+ admin/), services/, schemas/, domain/, models/, security/, workers/, middleware/
 │   │   ├── runtime_loops.py  9 background loops/schedulers shared by API & worker_main.py
@@ -25,7 +25,7 @@ phosphor-terminal/
 │   ├── AlphaLoopIOSUITests/  iOS Simulator UI tests
 │   └── Tests/            macOS XCTest target
 ├── canvas-web/           React 19 · Vite · @xyflow/react · dagre strategy DAG editor (embedded in WKWebView)
-├── freqtrade/            Freqtrade user_data + PulseDeskUniversalStrategy (runs as docker-compose service)
+├── freqtrade/            Freqtrade user_data + AlphaLoopUniversalStrategy (runs as docker-compose service)
 ├── deploy/               deploy/k8s/base/ (Kustomize) + deploy/postgres/init-tenant-roles.sh
 ├── scripts/              deploy.sh, preflight.sh, verify-tenant-isolation.sh, verify-migrations-postgres.sh, audit-tenant-schema.py, etc.
 ├── docs/                 superpowers/specs/, planning/, operations/, user-guide/
@@ -58,13 +58,13 @@ phosphor-terminal/
 
 **Docker stack**:
 - Dev: `docker compose up` (postgres :5432, redis :6379, web :3000, api :8000, freqtrade `--dry-run` :8080)
-- Prod: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d` (adds `migrate` + dedicated `worker` container; requires `DATABASE_URL`, `DATABASE_URL_WORKER`, `SECRET_KEY`, `PULSEDESK_ENCRYPTION_KEY`, `CORS_ORIGINS`, `PUBLIC_BASE_URL`)
+- Prod: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d` (adds `migrate` + dedicated `worker` container; requires `DATABASE_URL`, `DATABASE_URL_WORKER`, `SECRET_KEY`, `ALPHALOOP_ENCRYPTION_KEY`, `CORS_ORIGINS`, `PUBLIC_BASE_URL`)
 
 ## Backend Architecture (the non-obvious parts)
 
 - **Thin routers, logic in services**: `routers/` only validate/serialize and delegate; business logic lives in `services/`. `schemas/` holds Pydantic v2 response models; `domain/` holds enums and pure domain types (`domain/enums.py` is the source of truth for `MTFGuardState`/`MTFGuardAction`).
 - **Multi-tenant SaaS & PostgreSQL RLS**: Tenant models live in `models/tenant.py` (`Tenant`, `Membership`, `TenantExecutionProfile`, `DeviceSession`, `TenantInvite`, `TenantAuditLog`, `TenantSubscription`, `BillingEvent`). `AuthMiddleware` (`security/auth_middleware.py`) populates `request.state.tenant_id` from JWT (`sub`, `tid`, `role`, `sid`), and API DB sessions set `set_config('app.tenant_id', ..., true)` per transaction. PostgreSQL uses two roles: `alphaloop_app` (RLS enforced across 42/47 tenant tables) and `alphaloop_worker` (`BYPASSRLS`, via `DATABASE_URL_WORKER`).
-- **Security fail-fast & encryption**: `AUTH_REQUIRED=true`, `ALLOW_PUBLIC_REGISTRATION=false` (first user bootstraps superuser). In `APP_ENV=production`, `lifespan` refuses to start if `SECRET_KEY` is default or `PULSEDESK_ENCRYPTION_KEY` is unset. Provider credentials use per-tenant HKDF-derived Fernet keys (fail closed).
+- **Security fail-fast & encryption**: `AUTH_REQUIRED=true`, `ALLOW_PUBLIC_REGISTRATION=false` (first user bootstraps superuser). In `APP_ENV=production`, `lifespan` refuses to start if `SECRET_KEY` is default or `ALPHALOOP_ENCRYPTION_KEY` is unset. Provider credentials use per-tenant HKDF-derived Fernet keys (fail closed).
 - **Command Bus & Background Loops**: `app/runtime_loops.py` manages 9 loops/schedulers (`CommandWorkerLoop`, `TradeSyncLoop`, `ProviderHealthScheduler`, `TenantRuntimeHealthScheduler`, `SessionCleanupScheduler`, `AuditCleanupScheduler`, `QuotaWarningScheduler`, `SubscriptionExpiryScheduler`, `run_binance_ticker_stream`). Controlled by `BACKGROUND_LOOPS_ENABLED` (`true` in dev/single-container; `false` on prod API where `python -m app.worker_main` runs them). Contract: `docs/architecture/14_command_bus_worker_contract_v2_5.md`.
 - **Strategy Rule DSL**: strategies are defined as a rule DSL (`domain/dsl.py`) interpreted/validated/migrated by `services/dsl_interpreter.py` / `dsl_validator.py` / `dsl_migrator.py` (+ `dsl_hasher`, `dsl_patch`). Semantics: `docs/architecture/13_strategyruledsl_semantics_v2_5.md`. Backtest/dryrun v2 APIs require the `dsl` payload.
 - **Three-tier BFF pattern**: BFF routers (`*_bff.py`, `overview_aggregator`) read Redis runtime store (`runtime_redis_store.py`) → fall back to service computation → fall back to fallback payload. Preserve this when adding BFF endpoints.

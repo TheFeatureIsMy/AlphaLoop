@@ -83,7 +83,7 @@ class WorkflowAggregator:
         if target_date is None:
             target_date = date.today()
 
-        cache_key = f"pulsedesk:workflow:daily:{target_date.isoformat()}"
+        cache_key = f"alphaloop:workflow:daily:{target_date.isoformat()}"
         cached = await self._store._get(cache_key)
         if cached:
             return cached
@@ -167,7 +167,7 @@ class WorkflowAggregator:
         }
 
     async def _eval_opportunity(self, defn: dict) -> dict:
-        cached = await self._store._get("pulsedesk:workflow:signal_count")
+        cached = await self._store._get("alphaloop:workflow:signal_count")
         active_count = cached.get("count", 0) if cached else 0
 
         if active_count > 0:

@@ -1,4 +1,4 @@
-"""Tests for PulseDeskUniversalStrategy — caching, safe hold, fail closed."""
+"""Tests for AlphaLoopUniversalStrategy — caching, safe hold, fail closed."""
 import json
 import os
 import sys
@@ -38,7 +38,7 @@ _mock_istrategy = type("IStrategy", (), {
 })
 sys.modules["freqtrade.strategy.interface"].IStrategy = _mock_istrategy
 
-from PulseDeskUniversalStrategy import PulseDeskUniversalStrategy
+from AlphaLoopUniversalStrategy import AlphaLoopUniversalStrategy
 
 
 MINIMAL_RULES = {
@@ -80,7 +80,7 @@ def rules_file(tmp_path):
 
 @pytest.fixture
 def strategy(rules_file):
-    s = PulseDeskUniversalStrategy.__new__(PulseDeskUniversalStrategy)
+    s = AlphaLoopUniversalStrategy.__new__(AlphaLoopUniversalStrategy)
     s._rules_cache = None
     s._rules_mtime = 0.0
     s._rules_hash = ""
@@ -92,7 +92,7 @@ def strategy(rules_file):
     s.trailing_stop = False
     s.trailing_stop_positive = None
     s.trailing_stop_positive_offset = 0.0
-    with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+    with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
         yield s
 
 
@@ -105,20 +105,20 @@ def df():
 
 class TestRulesLoading:
     def test_loads_rules_on_first_bot_loop(self, strategy, rules_file):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
         assert strategy._rules_cache is not None
         assert strategy._safe_hold is False
 
     def test_no_reload_if_mtime_unchanged(self, strategy, rules_file):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
             first_hash = strategy._rules_hash
             strategy.bot_loop_start()
             assert strategy._rules_hash == first_hash
 
     def test_reload_on_mtime_change(self, strategy, rules_file):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
             first_hash = strategy._rules_hash
 
@@ -133,7 +133,7 @@ class TestRulesLoading:
 
     def test_missing_file_enters_safe_hold(self, strategy, tmp_path):
         missing = tmp_path / "nonexistent.json"
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(missing)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(missing)}):
             strategy.bot_loop_start()
         assert strategy._safe_hold is True
         assert "missing" in strategy._safe_hold_reason
@@ -143,14 +143,14 @@ class TestRulesLoading:
 
 class TestSafeHold:
     def test_safe_hold_blocks_entry(self, strategy, rules_file, df):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy._safe_hold = True
             strategy._safe_hold_reason = "test"
             result = strategy.populate_entry_trend(df, {})
             assert (result["enter_long"] == 0).all()
 
     def test_safe_hold_allows_exit(self, strategy, rules_file, df):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
             strategy.populate_indicators(df, {})
 
@@ -162,13 +162,13 @@ class TestSafeHold:
         bad = MINIMAL_RULES.copy()
         bad["schema_version"] = "1.0"
         rules_file.write_text(json.dumps(bad), encoding="utf-8")
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
         assert strategy._safe_hold is True
 
     def test_invalid_json_enters_safe_hold(self, strategy, rules_file):
         rules_file.write_text("not json {{{", encoding="utf-8")
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
         assert strategy._safe_hold is True
 
@@ -177,7 +177,7 @@ class TestSafeHold:
 
 class TestRiskConfig:
     def test_stoploss_applied(self, strategy, rules_file):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
         assert strategy.stoploss == -0.05
 
@@ -191,14 +191,14 @@ class TestRiskConfig:
             "max_open_trades": 5,
         }
         rules_file.write_text(json.dumps(rules_with_trailing), encoding="utf-8")
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
         assert strategy.trailing_stop is True
         assert strategy.trailing_stop_positive == 0.02
         assert strategy.trailing_stop_positive_offset == 0.03
 
     def test_timeframe_applied(self, strategy, rules_file):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
         assert strategy.timeframe == "5m"
 
@@ -207,7 +207,7 @@ class TestRiskConfig:
 
 class TestLifecycle:
     def test_full_cycle_produces_signals(self, strategy, rules_file, df):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
             strategy.populate_indicators(df, {})
             entry = strategy.populate_entry_trend(df, {})
@@ -232,14 +232,14 @@ class TestLifecycle:
 
 class TestFailClosed:
     def test_exception_in_indicators_no_crash(self, strategy, rules_file, df):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
             with patch("app.services.dsl_interpreter.compute_all_indicators", side_effect=RuntimeError("boom")):
                 strategy.populate_indicators(df, {})
             assert strategy._indicator_cache == {}
 
     def test_exception_in_entry_defaults_to_no_entry(self, strategy, rules_file, df):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
             strategy.populate_indicators(df, {})
             with patch("app.services.dsl_interpreter.evaluate_group", side_effect=RuntimeError("boom")):
@@ -247,7 +247,7 @@ class TestFailClosed:
             assert (result["enter_long"] == 0).all()
 
     def test_exception_in_exit_defaults_to_no_exit(self, strategy, rules_file, df):
-        with patch.dict(os.environ, {"PULSEDESK_RULES_PATH": str(rules_file)}):
+        with patch.dict(os.environ, {"ALPHALOOP_RULES_PATH": str(rules_file)}):
             strategy.bot_loop_start()
             strategy.populate_indicators(df, {})
             with patch("app.services.dsl_interpreter.evaluate_group", side_effect=RuntimeError("boom")):
@@ -259,7 +259,7 @@ class TestFailClosed:
 
 class TestNoEvalExec:
     def test_strategy_file_has_no_eval_or_exec(self):
-        strategy_path = os.path.join(STRATEGY_DIR, "PulseDeskUniversalStrategy.py")
+        strategy_path = os.path.join(STRATEGY_DIR, "AlphaLoopUniversalStrategy.py")
         source = Path(strategy_path).read_text(encoding="utf-8")
         assert "eval(" not in source
         assert "exec(" not in source

@@ -13,7 +13,7 @@ final class AuthState {
 
     /// 默认用户（登录已移除，直接使用此身份）
     static let mockUser = User(
-        id: 1, name: "Trader", email: "trader@pulsedesk.io",
+        id: 1, name: "Trader", email: "trader@alphaloop.io",
         telegramId: nil, role: "trader",
         createdAt: ISO8601DateFormatter().string(from: Date())
     )

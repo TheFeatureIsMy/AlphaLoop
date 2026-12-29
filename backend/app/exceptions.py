@@ -1,5 +1,5 @@
 """
-Custom exceptions for PulseDesk
+Custom exceptions for AlphaLoop
 """
 from fastapi import HTTPException, status
 

@@ -31,7 +31,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/phosphor-terminal-backend
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/alphaloop-backend
   DINGTALK_TRACK_ID: deploy-backend-${{ github.run_id }}
 
 jobs:
@@ -78,8 +78,8 @@ jobs:
         run: |
           OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-12)"
-          echo "image_base=ghcr.io/${OWNER_LOWER}/phosphor-terminal-backend" >> "$GITHUB_OUTPUT"
-          echo "image_ref=ghcr.io/${OWNER_LOWER}/phosphor-terminal-backend:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_base=ghcr.io/${OWNER_LOWER}/alphaloop-backend" >> "$GITHUB_OUTPUT"
+          echo "image_ref=ghcr.io/${OWNER_LOWER}/alphaloop-backend:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -159,7 +159,7 @@ jobs:
         run: |
           if [ -n "${{ inputs.rollback_tag }}" ]; then
             OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
-            echo "image_ref=ghcr.io/${OWNER_LOWER}/phosphor-terminal-backend:${{ inputs.rollback_tag }}" >> "$GITHUB_OUTPUT"
+            echo "image_ref=ghcr.io/${OWNER_LOWER}/alphaloop-backend:${{ inputs.rollback_tag }}" >> "$GITHUB_OUTPUT"
             echo "build_state=skipped|回滚镜像 ${{ inputs.rollback_tag }}" >> "$GITHUB_OUTPUT"
           else
             echo "image_ref=${{ needs.build-and-attest.outputs.image_ref }}" >> "$GITHUB_OUTPUT"

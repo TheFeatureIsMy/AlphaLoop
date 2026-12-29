@@ -59,7 +59,8 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL_ADMIN:?set DATABASE_URL_ADMIN}
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
-      PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:?set PULSEDESK_ENCRYPTION_KEY}
+      ALPHALOOP_ENCRYPTION_KEY: ${ALPHALOOP_ENCRYPTION_KEY:-${PULSEDESK_ENCRYPTION_KEY:-}}
+      PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:-}
       APP_ENV: production
       RUN_MIGRATIONS_ON_START: "false"
     depends_on:
@@ -86,7 +87,8 @@ services:
       FREQTRADE_PASSWORD: ${FREQTRADE_PASSWORD:-freqtrade}
       FREQTRADE_DB_PATH: /freqtrade/user_data/tradesv3.sqlite
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
-      PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:?set PULSEDESK_ENCRYPTION_KEY}
+      ALPHALOOP_ENCRYPTION_KEY: ${ALPHALOOP_ENCRYPTION_KEY:-${PULSEDESK_ENCRYPTION_KEY:-}}
+      PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:-}
       CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:?set ALLOWED_HOSTS}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
@@ -143,7 +145,8 @@ services:
       FREQTRADE_PASSWORD: ${FREQTRADE_PASSWORD:-freqtrade}
       FREQTRADE_DB_PATH: /freqtrade/user_data/tradesv3.sqlite
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
-      PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:?set PULSEDESK_ENCRYPTION_KEY}
+      ALPHALOOP_ENCRYPTION_KEY: ${ALPHALOOP_ENCRYPTION_KEY:-${PULSEDESK_ENCRYPTION_KEY:-}}
+      PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:-}
       TENANT_DATA_ROOT: /var/lib/alphaloop/tenants
       APP_RELEASE_IMAGE: ${BACKEND_IMAGE:-local}
       RELEASE_STATUS_FILE: /var/lib/alphaloop/deploy/release-status.json
@@ -179,11 +182,11 @@ services:
       - ./freqtrade/user_data:/freqtrade/user_data
       - ./backend:/backend:ro
     environment:
-      - PULSEDESK_REDIS_URL=redis://redis:6379/0
+      - ALPHALOOP_REDIS_URL=redis://redis:6379/0
       - PYTHONPATH=/backend
     command: >
       trade
-      --strategy PulseDeskUniversalStrategy
+      --strategy AlphaLoopUniversalStrategy
       --logfile /freqtrade/user_data/logs/freqtrade.log
       --config /freqtrade/user_data/config.json
       --dry-run

@@ -164,7 +164,7 @@ encryption boundary.
 3. **Never** returned to the iOS client; only used inside
    `ProviderHealthService.test_from_row` to call the adapter.
 
-**Read-side fallback** (dev mode without `PULSEDESK_ENCRYPTION_KEY`):
+**Read-side fallback** (dev mode without `ALPHALOOP_ENCRYPTION_KEY`):
 `CryptoService` runs in passthrough mode. This is acceptable for dev but
 **must not** be used in production.
 

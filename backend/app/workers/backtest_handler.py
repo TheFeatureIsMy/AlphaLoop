@@ -191,7 +191,7 @@ class StartBacktestHandler(CommandHandler):
         else:
             self._handle_failure(session, ledger, command, backtest_run, result)
             # Keep the failure ledger even though the worker will roll back and
-            # record PULSEDESK_COMMAND_FAILED on its own session.
+            # record ALPHALOOP_COMMAND_FAILED on its own session.
             session.commit()
             raise RuntimeError(result.error_message or "backtest failed")
 

@@ -302,7 +302,10 @@ class OverviewAggregatorService:
         session = db or SessionLocal()
         try:
             stmt = select(ExecutionLedgerEvent).where(
-                ExecutionLedgerEvent.event_type == "PULSEDESK_RISK_DECISION_CREATED"
+                ExecutionLedgerEvent.event_type.in_([
+                    "ALPHALOOP_RISK_DECISION_CREATED",
+                    "PULSEDESK_RISK_DECISION_CREATED",
+                ])
             )
             if tenant_id is not None:
                 stmt = stmt.where(ExecutionLedgerEvent.tenant_id == tenant_id)
@@ -333,6 +336,7 @@ class OverviewAggregatorService:
         alert_types = [
             "CIRCUIT_BREAKER_TRIPPED",
             "FREQTRADE_RUN_DEGRADED",
+            "ALPHALOOP_COMMAND_FAILED",
             "PULSEDESK_COMMAND_FAILED",
         ]
         own_session = db is None

@@ -169,10 +169,10 @@ class TestE2ECommandWorkerBacktest:
         ).all())
 
         event_types = [e.event_type for e in events]
-        assert "PULSEDESK_COMMAND_STARTED" in event_types
+        assert "ALPHALOOP_COMMAND_STARTED" in event_types
         assert "FREQTRADE_BACKTEST_STARTED" in event_types
         assert "FREQTRADE_BACKTEST_COMPLETED" in event_types
-        assert "PULSEDESK_COMMAND_SUCCEEDED" in event_types
+        assert "ALPHALOOP_COMMAND_SUCCEEDED" in event_types
 
         # 8. Verify backtest result in DB
         from app.models.strategy import BacktestRun
@@ -253,7 +253,7 @@ class TestE2ECommandWorkerBacktest:
         event_types = [e.event_type for e in events]
         assert "FREQTRADE_BACKTEST_STARTED" in event_types
         assert "FREQTRADE_BACKTEST_FAILED" in event_types
-        assert "PULSEDESK_COMMAND_FAILED" in event_types
+        assert "ALPHALOOP_COMMAND_FAILED" in event_types
 
     def test_idempotent_command_not_processed_twice(self, session: Session):
         """Same idempotency key → second enqueue returns existing, not a new command."""

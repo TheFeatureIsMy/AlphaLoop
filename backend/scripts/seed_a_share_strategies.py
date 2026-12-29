@@ -1,6 +1,6 @@
 """Idempotently seed the 3 integrated A-share strategies into strategies_v2.
 
-Usage (from phosphor-terminal/backend):
+Usage (from alphaloop/backend):
     .venv/bin/python scripts/seed_a_share_strategies.py [--tenant-id 1]
 """
 from __future__ import annotations

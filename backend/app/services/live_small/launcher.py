@@ -76,7 +76,7 @@ def build_live_small_config(
             "listen_port": api_port,
             "verbosity": "error",
             "enable_openapi": False,
-            "jwt_secret_key": f"pulsedesk-live-small-{run_id or 'run'}",
+            "jwt_secret_key": f"alphaloop-live-small-{run_id or 'run'}",
             "CORS_origins": [],
             "username": "freqtrade",
             "password": "freqtrade",
@@ -102,7 +102,7 @@ class LiveSmallLauncher:
             "--config",
             config_path,
             "--strategy",
-            "PulseDeskUniversalStrategy",
+            "AlphaLoopUniversalStrategy",
             "--user-data-dir",
             str(self._ft_dir / "user_data"),
         ]

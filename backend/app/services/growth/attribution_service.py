@@ -102,7 +102,7 @@ class GrowthAttributionService:
     ) -> FeatureSnapshot | None:
         """Find the FeatureSnapshot associated with a trade."""
         # Try via source_order_id → trade_intent_id → feature_snapshot
-        if trade.source_system == "pulsedesk" and trade.source_trade_id:
+        if trade.source_system in ("alphaloop", "pulsedesk") and trade.source_trade_id:
             # Extract intent_id if it was stored in source
             intent_id_str = trade.source_trade_id.replace("ft-", "")
             try:

@@ -97,7 +97,7 @@ class DryRunProcessManager:
             ).rstrip(os.pathsep)
         env = {
             **os.environ,
-            "PULSEDESK_RULES_PATH": str(rules_path),
+            "ALPHALOOP_RULES_PATH": str(rules_path),
             "PYTHONPATH": os.pathsep.join(
                 [str(backend_dir), os.environ.get("PYTHONPATH", "")]
             ).rstrip(os.pathsep),
@@ -204,7 +204,7 @@ class DryRunProcessManager:
             "trade",
             "--config", config_path,
             "--config", str(self.timeframe_overlay_path(timeframe)),
-            "--strategy", "PulseDeskUniversalStrategy",
+            "--strategy", "AlphaLoopUniversalStrategy",
             "--dry-run",
             "--user-data-dir", str(self._user_data),
         ]
@@ -265,7 +265,7 @@ class DryRunProcessManager:
                 "listen_port": api_port,
                 "verbosity": "error",
                 "enable_openapi": False,
-                "jwt_secret_key": f"pulsedesk-dryrun-{run_id}",
+                "jwt_secret_key": f"alphaloop-dryrun-{run_id}",
                 "CORS_origins": [],
                 "username": settings.freqtrade_username,
                 "password": settings.freqtrade_password,

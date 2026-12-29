@@ -12,5 +12,5 @@ services:
     environment:
       TENANT_RUNTIME_PROVISIONING_ENABLED: "true"
       TENANT_RUNTIME_DOCKER_BIN: docker
-      TENANT_RUNTIME_NETWORK: ${TENANT_RUNTIME_NETWORK:-phosphor-terminal_default}
+      TENANT_RUNTIME_NETWORK: ${TENANT_RUNTIME_NETWORK:-alphaloop_default}
       TENANT_RUNTIME_IMAGE: ${TENANT_RUNTIME_IMAGE:-freqtradeorg/freqtrade:stable}

@@ -1,5 +1,5 @@
 """
-PulseDesk v2.5 Domain Models — ORM 定义按模块拆分。
+AlphaLoop v2.5 Domain Models — ORM 定义按模块拆分。
 字段将在 Phase 01 按 10_Database_ERD_v2_5.md 填充。
 
 Submodules are imported explicitly where needed (e.g. app.database

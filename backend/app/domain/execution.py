@@ -44,7 +44,7 @@ class FreqtradeRun(UUIDMixin, Base):
     rules_path: Mapped[str] = mapped_column(String(512), nullable=False)
     rule_package_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     fixed_strategy_template: Mapped[str] = mapped_column(
-        String(128), nullable=False, server_default="PulseDeskUniversalStrategy.py",
+        String(128), nullable=False, server_default="AlphaLoopUniversalStrategy.py",
     )
     ft_db_url: Mapped[str | None] = mapped_column(String(512))
     status: Mapped[str] = mapped_column(String(32), nullable=False)

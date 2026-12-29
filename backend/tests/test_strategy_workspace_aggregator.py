@@ -371,7 +371,7 @@ class TestStrategyWorkspaceAggregator:
         snapshot1 = await aggregator.get_snapshot(strategy.id)
 
         # Manually overwrite cache with known data
-        cache_key = f"pulsedesk:workspace:{strategy.id}"
+        cache_key = f"alphaloop:workspace:{strategy.id}"
         await store._set(cache_key, {"strategy": {"id": str(strategy.id), "name": "CACHED", "strategy_type": "rule_dsl", "source_type": "manual", "status": "draft"}, "versions": [], "latest_version_id": None, "bindings": [], "recent_backtests": [], "recent_dryruns": [], "readiness": {"passed_count": 0, "total": 11, "grand_status": "not_live", "next_action": {"code": "none", "label": "", "target_panel": None}, "strategy_gates": [], "system_gates": []}, "activity": [], "signal_logic_summary": {"entry_text": "CACHED", "exit_text": "", "filter_count": 0}, "data_dependencies": {"symbols": [], "timeframes": [], "indicators": [], "signal_sources": []}}, ttl=30)
 
         snapshot2 = await aggregator.get_snapshot(strategy.id)
@@ -393,7 +393,7 @@ class TestStrategyWorkspaceAggregator:
             activity_svc=activity_svc,
         )
         # Populate cache with stale data
-        cache_key = f"pulsedesk:workspace:{strategy.id}"
+        cache_key = f"alphaloop:workspace:{strategy.id}"
         await store._set(cache_key, {"strategy": {"id": str(strategy.id), "name": "STALE", "strategy_type": "rule_dsl", "source_type": "manual", "status": "draft"}, "versions": [], "latest_version_id": None, "bindings": [], "recent_backtests": [], "recent_dryruns": [], "readiness": {"passed_count": 0, "total": 11, "grand_status": "not_live", "next_action": {"code": "none", "label": "", "target_panel": None}, "strategy_gates": [], "system_gates": []}, "activity": [], "signal_logic_summary": {"entry_text": "", "exit_text": "", "filter_count": 0}, "data_dependencies": {"symbols": [], "timeframes": [], "indicators": [], "signal_sources": []}}, ttl=30)
 
         # force_fresh=True should bypass cache

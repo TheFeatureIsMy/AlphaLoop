@@ -12,7 +12,7 @@ def _make_event(**overrides) -> ExecutionLedgerEvent:
     now = datetime.now(timezone.utc)
     defaults = dict(
         id=uuid.uuid4(), event_time=now,
-        event_type="PULSEDESK_COMMAND_STARTED", source_system="pulsedesk",
+        event_type="ALPHALOOP_COMMAND_STARTED", source_system="alphaloop",
         event_hash="placeholder", normalized_payload={"test": True},
         schema_version="2.5",
     )
@@ -28,33 +28,33 @@ def _make_event(**overrides) -> ExecutionLedgerEvent:
 
 class TestEventHash:
     def test_deterministic(self):
-        h1 = LedgerRepository.compute_event_hash("pulsedesk", "evt-1", "TEST", {"a": 1})
-        h2 = LedgerRepository.compute_event_hash("pulsedesk", "evt-1", "TEST", {"a": 1})
+        h1 = LedgerRepository.compute_event_hash("alphaloop", "evt-1", "TEST", {"a": 1})
+        h2 = LedgerRepository.compute_event_hash("alphaloop", "evt-1", "TEST", {"a": 1})
         assert h1 == h2
         assert len(h1) == 64
 
     def test_differs_on_content(self):
-        h1 = LedgerRepository.compute_event_hash("pulsedesk", "evt-1", "TEST", {"a": 1})
-        h2 = LedgerRepository.compute_event_hash("pulsedesk", "evt-1", "TEST", {"a": 2})
+        h1 = LedgerRepository.compute_event_hash("alphaloop", "evt-1", "TEST", {"a": 1})
+        h2 = LedgerRepository.compute_event_hash("alphaloop", "evt-1", "TEST", {"a": 2})
         assert h1 != h2
 
     def test_differs_on_source_system(self):
-        h1 = LedgerRepository.compute_event_hash("pulsedesk", "evt-1", "TEST", {"a": 1})
+        h1 = LedgerRepository.compute_event_hash("alphaloop", "evt-1", "TEST", {"a": 1})
         h2 = LedgerRepository.compute_event_hash("freqtrade", "evt-1", "TEST", {"a": 1})
         assert h1 != h2
 
     def test_differs_on_event_type(self):
-        h1 = LedgerRepository.compute_event_hash("pulsedesk", "evt-1", "TYPE_A", {"a": 1})
-        h2 = LedgerRepository.compute_event_hash("pulsedesk", "evt-1", "TYPE_B", {"a": 1})
+        h1 = LedgerRepository.compute_event_hash("alphaloop", "evt-1", "TYPE_A", {"a": 1})
+        h2 = LedgerRepository.compute_event_hash("alphaloop", "evt-1", "TYPE_B", {"a": 1})
         assert h1 != h2
 
     def test_without_source_event_id_uses_time_bucket(self):
         t1 = datetime(2025, 1, 1, 10, 0, tzinfo=timezone.utc)
         t2 = datetime(2025, 1, 1, 10, 30, tzinfo=timezone.utc)
         t3 = datetime(2025, 1, 1, 11, 0, tzinfo=timezone.utc)
-        h1 = LedgerRepository.compute_event_hash("pulsedesk", None, "TEST", {"a": 1}, t1)
-        h2 = LedgerRepository.compute_event_hash("pulsedesk", None, "TEST", {"a": 1}, t2)
-        h3 = LedgerRepository.compute_event_hash("pulsedesk", None, "TEST", {"a": 1}, t3)
+        h1 = LedgerRepository.compute_event_hash("alphaloop", None, "TEST", {"a": 1}, t1)
+        h2 = LedgerRepository.compute_event_hash("alphaloop", None, "TEST", {"a": 1}, t2)
+        h3 = LedgerRepository.compute_event_hash("alphaloop", None, "TEST", {"a": 1}, t3)
         assert h1 == h2  # same hour bucket
         assert h1 != h3  # different hour bucket
 
@@ -72,8 +72,8 @@ class TestAppendIdempotency:
         repo = LedgerRepository(session)
         now = datetime.now(timezone.utc)
         evt1 = _make_event(
-            event_time=now, source_system="pulsedesk",
-            source_event_id="cmd-1", event_type="PULSEDESK_COMMAND_STARTED",
+            event_time=now, source_system="alphaloop",
+            source_event_id="cmd-1", event_type="ALPHALOOP_COMMAND_STARTED",
             normalized_payload={"cmd": "test"},
         )
         result1, created1 = repo.append(evt1)
@@ -81,8 +81,8 @@ class TestAppendIdempotency:
         assert created1 is True
 
         evt2 = _make_event(
-            id=uuid.uuid4(), event_time=now, source_system="pulsedesk",
-            source_event_id="cmd-1", event_type="PULSEDESK_COMMAND_STARTED",
+            id=uuid.uuid4(), event_time=now, source_system="alphaloop",
+            source_event_id="cmd-1", event_type="ALPHALOOP_COMMAND_STARTED",
             normalized_payload={"cmd": "test"},
         )
         result2, created2 = repo.append(evt2)
@@ -138,8 +138,8 @@ class TestAppendIdempotency:
         now = datetime.now(timezone.utc)
 
         evt1 = _make_event(
-            event_time=now, source_system="pulsedesk",
-            event_type="PULSEDESK_SAFE_HOLD_ENTERED",
+            event_time=now, source_system="alphaloop",
+            event_type="ALPHALOOP_SAFE_HOLD_ENTERED",
             normalized_payload={"reason": "drawdown"},
         )
         _, c1 = repo.append(evt1)
@@ -147,8 +147,8 @@ class TestAppendIdempotency:
         assert c1 is True
 
         evt2 = _make_event(
-            id=uuid.uuid4(), event_time=now, source_system="pulsedesk",
-            event_type="PULSEDESK_SAFE_HOLD_ENTERED",
+            id=uuid.uuid4(), event_time=now, source_system="alphaloop",
+            event_type="ALPHALOOP_SAFE_HOLD_ENTERED",
             normalized_payload={"reason": "drawdown-2"},
         )
         _, c2 = repo.append(evt2)

@@ -181,7 +181,7 @@ enum UserGuide {
 
         // Direct known path as last resort
         let home = FileManager.default.homeDirectoryForCurrentUser
-        roots.append(home.appendingPathComponent("workspace/phosphor-terminal"))
+        roots.append(home.appendingPathComponent("workspace/alphaloop"))
 
         return roots
     }
