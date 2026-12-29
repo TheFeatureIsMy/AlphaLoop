@@ -92,7 +92,7 @@ def delete_strategy(strategy_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{strategy_id}/deploy", response_model=StrategyResponse)
-async def deploy_strategy(strategy_id: int, db: Session = Depends(get_db)):
+def deploy_strategy(strategy_id: int, db: Session = Depends(get_db)):
     """v2.5: Deploy must go through Command Bus. Not yet implemented."""
     raise HTTPException(
         status_code=501,
@@ -101,7 +101,7 @@ async def deploy_strategy(strategy_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{strategy_id}/stop", response_model=StrategyResponse)
-async def stop_strategy(strategy_id: int, db: Session = Depends(get_db)):
+def stop_strategy(strategy_id: int, db: Session = Depends(get_db)):
     """v2.5: Stop must go through Command Bus. Not yet implemented."""
     raise HTTPException(
         status_code=501,

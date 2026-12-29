@@ -383,7 +383,7 @@ async def release_lock_position(position_id: str):
 
 
 @router.get("/circuit-breakers", response_model=CircuitBreakersResponse)
-async def get_circuit_breakers(db: Session = Depends(get_db)):
+def get_circuit_breakers(db: Session = Depends(get_db)):
     try:
         from app.domain.circuit_breaker import CircuitBreakerEvent
 
@@ -489,7 +489,7 @@ async def unblock(
 
 
 @router.get("/rules", response_model=RiskRulesResponse)
-async def get_risk_rules(
+def get_risk_rules(
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
@@ -506,7 +506,7 @@ async def get_risk_rules(
 
 
 @router.post("/circuit-breakers/{event_id}/resolve", response_model=ResolveResponse)
-async def resolve_circuit_breaker(event_id: str, db: Session = Depends(get_db)):
+def resolve_circuit_breaker(event_id: str, db: Session = Depends(get_db)):
     from app.services.circuit_breaker_repository import CircuitBreakerRepository
 
     repo = CircuitBreakerRepository(db)

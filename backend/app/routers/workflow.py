@@ -28,7 +28,7 @@ async def refresh_daily_workflow():
 
 
 @router.post("/steps/{step}/action")
-async def execute_step_action(step: str, body: dict):
+def execute_step_action(step: str, body: dict):
     action_type = body.get("type", "")
     logger.info("workflow step action: step=%s action=%s", step, action_type)
     return {

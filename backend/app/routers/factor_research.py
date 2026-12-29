@@ -150,7 +150,7 @@ _FACTOR_META: dict[str, dict[str, str]] = {
 
 
 @router.get("/qlib/status")
-async def get_qlib_status() -> dict:
+def get_qlib_status() -> dict:
     """Return status of the built-in Qlib Alpha158 + LightGBM engine."""
     return _qlib_adapter.status()
 
@@ -187,7 +187,7 @@ async def run_factor_research(body: FactorResearchRequest) -> dict:
 
 
 @router.get("/list")
-async def list_factors() -> dict:
+def list_factors() -> dict:
     """List all available factors with metadata."""
     factors = []
     for name in FACTOR_REGISTRY:
@@ -201,7 +201,7 @@ async def list_factors() -> dict:
 
 
 @router.post("/combine")
-async def combine(body: CombineFactorsRequest) -> dict:
+def combine(body: CombineFactorsRequest) -> dict:
     """Combine multiple factors into a composite signal."""
     import pandas as pd
 
@@ -246,7 +246,7 @@ async def combine(body: CombineFactorsRequest) -> dict:
 
 
 @router.post("/fama-macbeth")
-async def fama_macbeth(body: FamaMacBethRequest) -> dict:
+def fama_macbeth(body: FamaMacBethRequest) -> dict:
     """Run Fama-MacBeth two-pass cross-sectional regression."""
     import pandas as pd
 
@@ -271,7 +271,7 @@ async def fama_macbeth(body: FamaMacBethRequest) -> dict:
 
 
 @router.post("/robustness")
-async def robustness(body: RobustnessRequest) -> dict:
+def robustness(body: RobustnessRequest) -> dict:
     """Run out-of-sample test and factor decay analysis."""
     import pandas as pd
 

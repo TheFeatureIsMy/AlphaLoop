@@ -85,7 +85,7 @@ async def get_structure_matrix(symbol: str = Query(default="BTC/USDT")):
 
 
 @router.get("/shadow-windows", response_model=ShadowWindowsResponse)
-async def get_shadow_windows(symbol: str = Query(default="BTC/USDT")):
+def get_shadow_windows(symbol: str = Query(default="BTC/USDT")):
     """Return shadow window data from ShadowWindowService if available."""
     svc = _get_shadow_window_service()
     windows = svc.get_all_windows(symbol=symbol)
@@ -162,7 +162,7 @@ async def get_mtf_guard_state(
 
 
 @router.get("/mtf-guard-events/{strategy_id}")
-async def get_mtf_guard_events(
+def get_mtf_guard_events(
     strategy_id: str = Path(..., description="Strategy ID"),
     symbol: str = Query(default=None, description="Filter by symbol"),
     limit: int = Query(default=50, ge=1, le=200),

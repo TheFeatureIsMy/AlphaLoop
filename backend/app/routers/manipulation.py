@@ -306,7 +306,7 @@ def get_symbol_score(symbol: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.get("/radar")
-async def get_radar_overview(request: Request, db: Session = Depends(get_db)):
+def get_radar_overview(request: Request, db: Session = Depends(get_db)):
     try:
         tenant_id = _tenant_id_from_request(request)
         active = _merged_cases(db, tenant_id, active_only=True)
@@ -350,7 +350,7 @@ async def get_radar_overview(request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/cases")
-async def list_cases(
+def list_cases(
     request: Request,
     stage: str | None = None,
     symbol: str | None = None,
@@ -381,7 +381,7 @@ async def list_cases(
 
 
 @router.get("/cases/{case_id}")
-async def get_case(case_id: str, request: Request, db: Session = Depends(get_db)):
+def get_case(case_id: str, request: Request, db: Session = Depends(get_db)):
     try:
         tenant_id = _tenant_id_from_request(request)
         case, _ = _find_case(case_id, db, tenant_id)
@@ -399,7 +399,7 @@ async def get_case(case_id: str, request: Request, db: Session = Depends(get_db)
 
 
 @router.get("/cases/{case_id}/strategy-impact")
-async def get_strategy_impact(case_id: str, request: Request, db: Session = Depends(get_db)):
+def get_strategy_impact(case_id: str, request: Request, db: Session = Depends(get_db)):
     try:
         tenant_id = _tenant_id_from_request(request)
         case, _ = _find_case(case_id, db, tenant_id)
@@ -421,7 +421,7 @@ async def get_strategy_impact(case_id: str, request: Request, db: Session = Depe
 
 
 @router.get("/cases/{case_id}/similar")
-async def get_similar(case_id: str, request: Request, top_n: int = 5, db: Session = Depends(get_db)):
+def get_similar(case_id: str, request: Request, top_n: int = 5, db: Session = Depends(get_db)):
     try:
         tenant_id = _tenant_id_from_request(request)
         case, repo = _find_case(case_id, db, tenant_id)
@@ -443,7 +443,7 @@ async def get_similar(case_id: str, request: Request, top_n: int = 5, db: Sessio
 
 
 @router.post("/cases/{case_id}/push-to-signal", status_code=201)
-async def push_case_to_signal(
+def push_case_to_signal(
     case_id: str,
     req: ManipulationPushSignalRequest,
     request: Request,
@@ -534,7 +534,7 @@ async def push_case_to_signal(
 
 
 @router.get("/alerts")
-async def get_alerts(limit: int = 20):
+def get_alerts(limit: int = 20):
     try:
         repo = _get_case_repo(None)
         return repo.get_alerts(limit=limit)
@@ -549,7 +549,7 @@ async def get_alerts(limit: int = 20):
 
 
 @router.post("/historical-scan")
-async def historical_scan(
+def historical_scan(
     request: Request,
     symbol: str = "BTC/USDT",
     market: str = "crypto",
@@ -636,7 +636,7 @@ async def historical_scan(
 
 
 @router.get("/signals")
-async def get_signals(request: Request, user_profile: str = "conservative", db: Session = Depends(get_db)):
+def get_signals(request: Request, user_profile: str = "conservative", db: Session = Depends(get_db)):
     try:
         tenant_id = _tenant_id_from_request(request)
         active = _merged_cases(db, tenant_id, active_only=True)
@@ -666,7 +666,7 @@ async def get_signals(request: Request, user_profile: str = "conservative", db: 
 
 
 @router.get("/training/stats")
-async def get_training_stats(request: Request, db: Session = Depends(get_db)):
+def get_training_stats(request: Request, db: Session = Depends(get_db)):
     try:
         tenant_id = _tenant_id_from_request(request)
         from app.services.manipulation.training_pipeline import ManipulationTrainingPipeline
@@ -689,7 +689,7 @@ async def get_training_stats(request: Request, db: Session = Depends(get_db)):
 
 
 @router.post("/training/train")
-async def train_manipulation_model(request: Request, db: Session = Depends(get_db)):
+def train_manipulation_model(request: Request, db: Session = Depends(get_db)):
     """Train MLStagePredictor from accumulated persisted manipulation training samples."""
     from app.services.manipulation.training_pipeline import ManipulationTrainingPipeline
 
