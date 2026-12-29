@@ -314,6 +314,150 @@ struct IOSGenericStatusResponse: Decodable {
     let sent: Bool?
 }
 
+// MARK: - Market Candles, Ticker Tape, Whole-Market Scanner & Manipulation Radar DTOs
+
+struct IOSCandlesEnvelope: Decodable {
+    let symbol: String
+    let timeframe: String
+    let candles: [IOSCandleBar]
+}
+
+struct IOSCandleBar: Decodable, Identifiable, Hashable {
+    var id: Int { time }
+    let time: Int
+    let open: Double
+    let high: Double
+    let low: Double
+    let close: Double
+    let volume: Double
+
+    var date: Date { Date(timeIntervalSince1970: TimeInterval(time)) }
+}
+
+struct IOSMarketTapeEnvelope: Decodable {
+    let state: String?
+    let items: [IOSMarketTapeItem]
+}
+
+struct IOSMarketTapeItem: Decodable, Identifiable {
+    var id: String { symbol }
+    let symbol: String
+    let last: Double?
+    let changePct: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case symbol, last
+        case changePct = "change_pct"
+    }
+}
+
+struct IOSScannerSnapshotResponse: Decodable {
+    let marketId: String?
+    let sourceMode: String?
+    let totalPairs: Int?
+    let l0EligiblePairs: Int?
+    let breadth: IOSScannerBreadth?
+    let items: [IOSScannerMarketItem]
+
+    enum CodingKeys: String, CodingKey {
+        case breadth, items
+        case marketId = "market_id"
+        case sourceMode = "source_mode"
+        case totalPairs = "total_pairs"
+        case l0EligiblePairs = "l0_eligible_pairs"
+    }
+}
+
+struct IOSScannerBreadth: Decodable {
+    let advancers: Int?
+    let decliners: Int?
+    let unchanged: Int?
+    let advanceRatioPct: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case advancers, decliners, unchanged
+        case advanceRatioPct = "advance_ratio_pct"
+    }
+}
+
+struct IOSScannerMarketItem: Decodable, Identifiable {
+    var id: String { symbol }
+    let symbol: String
+    let name: String?
+    let sector: String?
+    let last: Double?
+    let price: Double?
+    let changePct24h: Double?
+    let changePct: Double?
+    let quoteVolume24h: Double?
+
+    var effectivePrice: Double { last ?? price ?? 0 }
+    var effectiveChangePct: Double { changePct24h ?? changePct ?? 0 }
+
+    enum CodingKeys: String, CodingKey {
+        case symbol, name, sector, last, price
+        case changePct24h = "change_pct_24h"
+        case changePct = "change_pct"
+        case quoteVolume24h = "quote_volume_24h"
+    }
+}
+
+struct IOSScannerScanResponse: Decodable {
+    let presetId: String?
+    let marketId: String?
+    let hits: [IOSScannerHitItem]?
+
+    enum CodingKeys: String, CodingKey {
+        case hits
+        case presetId = "preset_id"
+        case marketId = "market_id"
+    }
+}
+
+struct IOSScannerHitItem: Decodable, Identifiable {
+    var id: String { "\(symbol)-\(score ?? 0)" }
+    let symbol: String
+    let score: Double?
+    let last: Double?
+    let price: Double?
+    let changePct24h: Double?
+    let reason: String?
+    let summary: String?
+
+    enum CodingKeys: String, CodingKey {
+        case symbol, score, last, price, reason, summary
+        case changePct24h = "change_pct_24h"
+    }
+}
+
+struct IOSRadarOverviewResponse: Decodable {
+    let activeCases: [IOSRadarCaseSummary]
+    let totalActive: Int?
+    let highRiskSymbols: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case activeCases = "active_cases"
+        case totalActive = "total_active"
+        case highRiskSymbols = "high_risk_symbols"
+    }
+}
+
+struct IOSRadarCaseSummary: Decodable, Identifiable {
+    let id: String
+    let symbol: String
+    let manipulationType: String
+    let lifecycleStage: String
+    let confidence: Double
+    let tradingSignalAction: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, symbol, confidence
+        case manipulationType = "manipulation_type"
+        case lifecycleStage = "lifecycle_stage"
+        case tradingSignalAction = "trading_signal_action"
+    }
+}
+
 // MARK: - Unified Mobile API Facade
 
 struct IOSMobileAPI {
@@ -532,5 +676,79 @@ struct IOSMobileAPI {
                 notes: notes
             )
         )
+    }
+
+    // MARK: - Candles, Market Tape, Whole-Market Scanner, Radar & AI Research Launch
+
+    func getCandles(symbol: String, timeframe: String = "15m", limit: Int = 120) async throws -> [IOSCandleBar] {
+        let encoded = symbol.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? symbol
+        let env: IOSCandlesEnvelope = try await client.get("/api/v2/trace/candles?symbol=\(encoded)&timeframe=\(timeframe)&limit=\(limit)")
+        return env.candles
+    }
+
+    func getMarketTape() async throws -> [IOSMarketTapeItem] {
+        let env: IOSMarketTapeEnvelope = try await client.get("/api/markets/tape")
+        return env.items
+    }
+
+    func getScannerSnapshot(marketId: String = "crypto", limit: Int = 40) async throws -> IOSScannerSnapshotResponse {
+        try await client.get("/api/v2/scanner/snapshot?market_id=\(marketId)&limit=\(limit)")
+    }
+
+    func runMarketScan(presetId: String, marketId: String) async throws -> [IOSScannerHitItem] {
+        struct Body: Encodable {
+            let preset_id: String
+            let market_id: String
+            let top_k: Int
+            let auto_signal: Bool
+        }
+        let resp: IOSScannerScanResponse = try await client.post(
+            "/api/v2/scanner/scan",
+            body: Body(preset_id: presetId, market_id: marketId, top_k: 12, auto_signal: false)
+        )
+        return resp.hits ?? []
+    }
+
+    func getManipulationRadar() async throws -> IOSRadarOverviewResponse {
+        try await client.get("/api/manipulation/radar")
+    }
+
+    func launchAIResearch(
+        symbol: String,
+        market: String,
+        horizon: String = "medium",
+        prompt: String? = nil
+    ) async throws -> IOSMobileResearchRun {
+        struct CreateBody: Encodable {
+            let symbol: String
+            let market: String
+            let timeframe: String
+            let analysis_date: String
+            let research_mode: String
+            let research_horizon: String
+            let user_prompt: String?
+        }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let created: IOSMobileResearchRun = try await client.post(
+            "/api/ai-research/v2/runs",
+            body: CreateBody(
+                symbol: symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                market: market,
+                timeframe: "1d",
+                analysis_date: df.string(from: Date()),
+                research_mode: "target_trading",
+                research_horizon: horizon,
+                user_prompt: prompt?.isEmpty == true ? nil : prompt
+            )
+        )
+        // Kick off execution asynchronously (ignore timeout on long multi-agent runs)
+        Task {
+            let _: [String: AnyCodable]? = try? await client.post(
+                "/api/ai-research/v2/runs/\(created.id)/execute",
+                body: [String: String]()
+            )
+        }
+        return created
     }
 }

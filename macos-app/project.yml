@@ -10,7 +10,7 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: minimal
     OTHER_SWIFT_FLAGS: "-Xfrontend -disable-sandbox"
-    MARKETING_VERSION: "3.0.0"
+    MARKETING_VERSION: "3.1.0"
     CURRENT_PROJECT_VERSION: "1"
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   configs:
@@ -49,6 +49,14 @@ targets:
         UILaunchScreen: {}
         NSFaceIDUsageDescription: "使用 Face ID 保护实盘交易、风控锁定与全局急停操作。"
         APIBaseURL: "$(API_BASE_URL)"
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.alphaloop.ios.refresh
+        CFBundleURLTypes:
+          - CFBundleURLName: com.alphaloop.ios.deeplink
+            CFBundleURLSchemes:
+              - alphaloop
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSExceptionDomains:

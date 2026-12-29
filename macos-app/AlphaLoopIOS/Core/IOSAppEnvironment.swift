@@ -1,17 +1,19 @@
 import LocalAuthentication
 import SwiftUI
 
-// MARK: - Navigation Tabs
+// MARK: - Navigation Tabs (5 Mobile Quant Pillars)
 
 enum IOSTab: Int, Hashable, CaseIterable {
     case pulse = 0
-    case signals = 1
-    case trade = 2
-    case shield = 3
+    case markets = 1
+    case signals = 2
+    case trade = 3
+    case shield = 4
 
     var title: String {
         switch self {
         case .pulse: return "态势"
+        case .markets: return "行情"
         case .signals: return "情报"
         case .trade: return "交易"
         case .shield: return "风控"
@@ -21,6 +23,7 @@ enum IOSTab: Int, Hashable, CaseIterable {
     var systemImage: String {
         switch self {
         case .pulse: return "waveform.path.ecg"
+        case .markets: return "chart.bar.xaxis"
         case .signals: return "sparkles"
         case .trade: return "arrow.left.arrow.right"
         case .shield: return "shield.lefthalf.filled"
@@ -94,6 +97,21 @@ struct IOSPulseCacheSnapshot: Codable {
     let savedAt: Date
 }
 
+struct IOSSymbolInspection: Identifiable, Equatable {
+    let id = UUID()
+    let symbol: String
+    let stopLoss: Double?
+    let takeProfit: Double?
+    let entryPrice: Double?
+
+    init(symbol: String, stopLoss: Double? = nil, takeProfit: Double? = nil, entryPrice: Double? = nil) {
+        self.symbol = symbol
+        self.stopLoss = stopLoss
+        self.takeProfit = takeProfit
+        self.entryPrice = entryPrice
+    }
+}
+
 // MARK: - Global Observable App Environment
 
 @MainActor
@@ -103,8 +121,16 @@ final class IOSAppEnvironment {
     var client: LiveNetworkClient
     var selectedTab: IOSTab = .pulse
     var showProfileSheet: Bool = false
-    var unreadSignalsCount: Int = 0
+    var unreadSignalsCount: Int = 0 {
+        didSet {
+            notificationManager.updateBadgeCount(unreadSignalsCount)
+        }
+    }
     var quickOrderDraft: IOSQuickOrderDraft?
+    var inspectedSymbol: IOSSymbolInspection?
+
+    let realtimeSocket = IOSRealtimeSocket()
+    let notificationManager = IOSNotificationManager()
 
     var accountMode: IOSAccountMode {
         didSet {
@@ -130,12 +156,26 @@ final class IOSAppEnvironment {
         }
     }
 
+    var privacyBlurEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(privacyBlurEnabled, forKey: Keys.privacyBlur)
+        }
+    }
+
+    var favoriteSymbols: [String] {
+        didSet {
+            UserDefaults.standard.set(favoriteSymbols, forKey: Keys.favorites)
+        }
+    }
+
     private enum Keys {
         static let apiBaseURL = "apiBaseURL"
         static let accountMode = "ios.accountMode"
         static let priceColor = "ios.priceColorConvention"
         static let biometricLaunch = "ios.biometricLaunchLock"
         static let biometricLive = "ios.biometricLiveGate"
+        static let privacyBlur = "ios.privacyBlurEnabled"
+        static let favorites = "ios.favoriteSymbols"
         static let pulseCache = "ios.pulseCacheSnapshot.v1"
     }
 
@@ -156,6 +196,58 @@ final class IOSAppEnvironment {
         } else {
             self.biometricLiveGate = UserDefaults.standard.bool(forKey: Keys.biometricLive)
         }
+        if UserDefaults.standard.object(forKey: Keys.privacyBlur) == nil {
+            self.privacyBlurEnabled = true
+        } else {
+            self.privacyBlurEnabled = UserDefaults.standard.bool(forKey: Keys.privacyBlur)
+        }
+        let savedFavs = UserDefaults.standard.stringArray(forKey: Keys.favorites)
+        self.favoriteSymbols = savedFavs ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT", "NVDA", "0700.HK"]
+
+        wireNativeCallbacks()
+    }
+
+    private func wireNativeCallbacks() {
+        realtimeSocket.onChannelEvent = { [weak self] channel, payload in
+            guard let self else { return }
+            if channel == "signal_new" {
+                let sym = (payload["symbol"] as? String) ?? "新标的"
+                let dir = (payload["direction"] as? String)?.uppercased() ?? "SIGNAL"
+                self.unreadSignalsCount += 1
+                self.notificationManager.postLocalNotification(
+                    title: "AlphaLoop 新信号 · \(sym)",
+                    body: "方向 \(dir)，点击立即审批或模拟跟踪。",
+                    deepLink: "alphaloop://signals"
+                )
+            } else if channel == "risk_alert" || channel == "price_alert" {
+                let title = (payload["title"] as? String) ?? "AlphaLoop 实时告警"
+                let msg = (payload["message"] as? String) ?? (payload["symbol"] as? String) ?? "触发规则阈值"
+                self.notificationManager.postLocalNotification(
+                    title: title,
+                    body: msg,
+                    deepLink: channel == "risk_alert" ? "alphaloop://shield" : "alphaloop://signals",
+                    isCritical: channel == "risk_alert"
+                )
+            }
+        }
+
+        notificationManager.onDeepLink = { [weak self] url in
+            self?.handleDeepLink(url)
+        }
+        IOSQuickActionsDelegate.onShortcutURL = { [weak self] url in
+            Task { @MainActor in
+                self?.handleDeepLink(url)
+            }
+        }
+    }
+
+    func startRealtimeIfAuthenticated() {
+        guard KeychainService.accessToken != nil else { return }
+        realtimeSocket.connect(client: client)
+    }
+
+    func stopRealtime() {
+        realtimeSocket.disconnect()
     }
 
     /// Hot-swaps the backend base URL without requiring an app restart.
@@ -168,6 +260,9 @@ final class IOSAppEnvironment {
         UserDefaults.standard.set(trimmed, forKey: Keys.apiBaseURL)
         self.apiBaseURL = url
         self.client = LiveNetworkClient(baseURL: url)
+        if KeychainService.accessToken != nil {
+            realtimeSocket.connect(client: self.client)
+        }
         return true
     }
 
@@ -183,6 +278,7 @@ final class IOSAppEnvironment {
     }
 
     func openQuickOrder(symbol: String, side: String = "buy", stopLoss: Double? = nil, takeProfit: Double? = nil) {
+        IOSHaptics.lightTap()
         quickOrderDraft = IOSQuickOrderDraft(
             symbol: symbol,
             side: side,
@@ -190,6 +286,59 @@ final class IOSAppEnvironment {
             takeProfit: takeProfit
         )
         selectedTab = .trade
+    }
+
+    func inspectSymbol(_ symbol: String, entryPrice: Double? = nil, stopLoss: Double? = nil, takeProfit: Double? = nil) {
+        IOSHaptics.selection()
+        inspectedSymbol = IOSSymbolInspection(
+            symbol: symbol,
+            stopLoss: stopLoss,
+            takeProfit: takeProfit,
+            entryPrice: entryPrice
+        )
+    }
+
+    func toggleFavorite(_ symbol: String) {
+        let clean = symbol.uppercased()
+        if let idx = favoriteSymbols.firstIndex(of: clean) {
+            favoriteSymbols.remove(at: idx)
+        } else {
+            favoriteSymbols.insert(clean, at: 0)
+        }
+        IOSHaptics.selection()
+    }
+
+    func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "alphaloop" else { return }
+        let host = (url.host ?? "").lowercased()
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let queryMap = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+
+        switch host {
+        case "pulse", "home", "dashboard":
+            selectedTab = .pulse
+        case "markets", "radar", "scanner":
+            selectedTab = .markets
+        case "signals", "alerts", "research":
+            selectedTab = .signals
+        case "trade", "execution":
+            selectedTab = .trade
+        case "shield", "risk", "emergency":
+            selectedTab = .shield
+        case "order":
+            let sym = queryMap["symbol"]?.isEmpty == false ? queryMap["symbol"]! : "BTC/USDT"
+            let side = queryMap["side"]?.isEmpty == false ? queryMap["side"]! : "buy"
+            openQuickOrder(symbol: sym, side: side)
+        case "symbol":
+            let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let sym = rawPath.replacingOccurrences(of: "-", with: "/")
+            if !sym.isEmpty {
+                selectedTab = .markets
+                inspectSymbol(sym)
+            }
+        default:
+            break
+        }
     }
 
     // MARK: - Offline Snapshot Persistence

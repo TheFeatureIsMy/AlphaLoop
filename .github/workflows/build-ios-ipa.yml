@@ -8,9 +8,9 @@ on:
         required: false
         default: "https://api.novspaceai.xyz"
       marketing_version:
-        description: "CFBundleShortVersionString (e.g. 3.0.0)"
+        description: "CFBundleShortVersionString (e.g. 3.1.0)"
         required: false
-        default: "3.0.0"
+        default: "3.1.0"
       macos_runner:
         description: "GitHub Actions macOS runner (macos-15-intel avoids arm64 queue)"
         required: false
@@ -84,7 +84,7 @@ jobs:
         working-directory: macos-app
         env:
           API_BASE_URL: ${{ inputs.api_base_url || 'https://api.novspaceai.xyz' }}
-          MARKETING_VERSION: ${{ inputs.marketing_version || '3.0.0' }}
+          MARKETING_VERSION: ${{ inputs.marketing_version || '3.1.0' }}
         run: |
           xcodebuild -project AlphaLoopIOS.xcodeproj \
             -scheme AlphaLoopIOS \
@@ -109,7 +109,7 @@ jobs:
           IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
           IOS_BUNDLE_ID_OVERRIDE: ${{ vars.IOS_BUNDLE_ID || '' }}
           OTA_BASE_URL: ${{ vars.IOS_OTA_BASE_URL || 'https://api.novspaceai.xyz/ios-ota' }}
-          MARKETING_VERSION: ${{ inputs.marketing_version || '3.0.0' }}
+          MARKETING_VERSION: ${{ inputs.marketing_version || '3.1.0' }}
         run: |
           set -euo pipefail
           APP_SRC="macos-app/.ios-release/Build/Products/Release-iphoneos/AlphaLoopIOS.app"

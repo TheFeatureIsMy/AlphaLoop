@@ -244,6 +244,11 @@ struct IOSShieldView: View {
             }
 
             if let days = journal?.calendarPnl, !days.isEmpty {
+                IOSDailyPnlBarChart(
+                    days: days,
+                    upColor: env.gainColor(for: 1),
+                    downColor: env.gainColor(for: -1)
+                )
                 let recent = Array(days.suffix(21))
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
                     ForEach(recent) { day in
@@ -372,6 +377,7 @@ struct IOSShieldView: View {
     }
 
     private func runEmergencyStop() async {
+        IOSHaptics.emergencyImpact()
         if case .failure(let err) = await IOSBiometricGate.authenticate(reason: "验证 Face ID 以执行全局紧急停止") {
             errorMsg = err.localizedDescription
             return

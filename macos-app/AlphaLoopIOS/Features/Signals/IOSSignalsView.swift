@@ -9,6 +9,7 @@ struct IOSSignalsView: View {
     @State private var alerts: [IOSMobileAlertRule] = []
     @State private var selectedReport: IOSMobileResearchRun?
     @State private var showCreateAlert = false
+    @State private var showLaunchResearch = false
     @State private var isLoading = false
     @State private var toastMsg: String?
     @State private var errorMsg: String?
@@ -72,6 +73,16 @@ struct IOSSignalsView: View {
                 IOSCreateAlertSheet(client: env.client) { created in
                     alerts.insert(created, at: 0)
                     toastMsg = "已创建 \(created.symbol) 告警规则"
+                    IOSHaptics.orderSuccess()
+                }
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showLaunchResearch) {
+                IOSLaunchAIResearchSheet(client: env.client) { created in
+                    researchRuns.insert(created, at: 0)
+                    toastMsg = "已发起 \(created.symbol) V5 多智体研判（#\(created.id)）"
+                    IOSHaptics.orderSuccess()
                 }
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
@@ -93,6 +104,19 @@ struct IOSSignalsView: View {
                     showCreateAlert = true
                 } label: {
                     Label("新建告警", systemImage: "plus")
+                        .font(.system(size: 13, weight: .bold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(IOSTheme.accent)
+                        .foregroundStyle(IOSTheme.onAccent)
+                        .clipShape(Capsule())
+                }
+            } else if segment == 1 {
+                Button {
+                    IOSHaptics.lightTap()
+                    showLaunchResearch = true
+                } label: {
+                    Label("发起研判", systemImage: "sparkles")
                         .font(.system(size: 13, weight: .bold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -130,9 +154,19 @@ struct IOSSignalsView: View {
                 let isShort = sig.direction.lowercased() == "short" || sig.direction.lowercased() == "sell"
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text(sig.symbol)
-                            .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundStyle(IOSTheme.text)
+                        Button {
+                            env.inspectSymbol(sig.symbol)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(sig.symbol)
+                                    .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(IOSTheme.text)
+                                Image(systemName: "chart.xyaxis.line")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(IOSTheme.accent)
+                            }
+                        }
+                        .buttonStyle(.plain)
                         ObsidianPill(
                             text: isShort ? "做空 SHORT" : "做多 LONG",
                             color: isShort ? IOSTheme.bear : IOSTheme.bull
@@ -533,6 +567,78 @@ private struct IOSCreateAlertSheet: View {
                 note: note
             )
             onCreated(rule)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+// MARK: - Launch V5 Multi-Agent Deep Research Sheet
+
+private struct IOSLaunchAIResearchSheet: View {
+    let client: LiveNetworkClient
+    let onLaunched: (IOSMobileResearchRun) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var symbol = "BTC/USDT"
+    @State private var market = "crypto"
+    @State private var horizon = "medium"
+    @State private var prompt = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("研判目标") {
+                    TextField("标的（如 BTC/USDT、NVDA、0700.HK）", text: $symbol)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                    Picker("市场", selection: $market) {
+                        Text("Crypto").tag("crypto")
+                        Text("美股").tag("us_stock")
+                        Text("港股").tag("hk_stock")
+                        Text("A股").tag("a_share")
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("周期视角", selection: $horizon) {
+                        Text("短线").tag("short")
+                        Text("中线").tag("medium")
+                        Text("长线").tag("long")
+                    }
+                    .pickerStyle(.segmented)
+                    TextField("补充问题或关注点（可选）", text: $prompt, axis: .vertical)
+                        .lineLimit(2...4)
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(IOSTheme.bear).font(IOSTheme.mono) }
+                }
+            }
+            .navigationTitle("发起 V5 AI 深度研判")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("启动") { Task { await launch() } }
+                        .disabled(busy || symbol.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func launch() async {
+        busy = true
+        error = nil
+        do {
+            let run = try await IOSMobileAPI(client: client).launchAIResearch(
+                symbol: symbol,
+                market: market,
+                horizon: horizon,
+                prompt: prompt
+            )
+            onLaunched(run)
             dismiss()
         } catch {
             self.error = error.localizedDescription

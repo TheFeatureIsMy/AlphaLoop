@@ -66,6 +66,34 @@ struct IOSProfileSheet: View {
                 Section("安全护盾") {
                     Toggle("启动时要求 Face ID 解锁", isOn: $env.biometricLaunchLock)
                     Toggle("实盘下单/平仓强制 Face ID", isOn: $env.biometricLiveGate)
+                    Toggle("多任务切换自动高斯模糊资产", isOn: $env.privacyBlurEnabled)
+                }
+
+                Section("iOS 原生能力") {
+                    HStack {
+                        Text("本地告警与信号通知")
+                        Spacer()
+                        Text(env.notificationManager.authorizationStatus == .authorized ? "已开启" : "未开启")
+                            .font(.caption)
+                            .foregroundStyle(env.notificationManager.authorizationStatus == .authorized ? IOSTheme.bull : .secondary)
+                    }
+                    if env.notificationManager.authorizationStatus != .authorized {
+                        Button("开启 iOS 系统通知权限") {
+                            Task { _ = await env.notificationManager.requestAuthorization() }
+                        }
+                    } else {
+                        Button("发送一条本地通知测试") {
+                            IOSHaptics.orderSuccess()
+                            env.notificationManager.postLocalNotification(
+                                title: "AlphaLoop 原生通知已就绪",
+                                body: "WSS 实时信号与后台风控巡检将通过系统横幅提醒你。",
+                                deepLink: "alphaloop://pulse"
+                            )
+                        }
+                    }
+                    LabeledContent("Siri / 快捷指令", value: "已注册 3 条语音指令")
+                    LabeledContent("桌面长按菜单", value: "下单 · 行情 · 情报 · 风控")
+                    LabeledContent("实时通道状态", value: env.realtimeSocket.state.rawValue)
                 }
 
                 Section("偏好设置") {

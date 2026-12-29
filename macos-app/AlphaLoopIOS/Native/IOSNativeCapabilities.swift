@@ -1,0 +1,511 @@
+import BackgroundTasks
+import SwiftUI
+import UIKit
+import UserNotifications
+
+// MARK: - 1. Native Tactile Haptics Engine
+
+@MainActor
+enum IOSHaptics {
+    private static let selectionGen = UISelectionFeedbackGenerator()
+    private static let lightGen = UIImpactFeedbackGenerator(style: .light)
+    private static let mediumGen = UIImpactFeedbackGenerator(style: .medium)
+    private static let heavyGen = UIImpactFeedbackGenerator(style: .heavy)
+    private static let notifyGen = UINotificationFeedbackGenerator()
+
+    static func selection() {
+        selectionGen.selectionChanged()
+    }
+
+    static func lightTap() {
+        lightGen.impactOccurred()
+    }
+
+    static func mediumTap() {
+        mediumGen.impactOccurred()
+    }
+
+    static func orderSuccess() {
+        notifyGen.notificationOccurred(.success)
+    }
+
+    static func warning() {
+        notifyGen.notificationOccurred(.warning)
+    }
+
+    static func emergencyImpact() {
+        heavyGen.impactOccurred(intensity: 1.0)
+        notifyGen.notificationOccurred(.error)
+    }
+}
+
+// MARK: - 2. Native Local Notifications (UNUserNotificationCenter — Zero APNs Cert Required)
+
+@MainActor
+@Observable
+final class IOSNotificationManager: NSObject, UNUserNotificationCenterDelegate {
+    var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    var onDeepLink: ((URL) -> Void)?
+
+    override init() {
+        super.init()
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func refreshStatus() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authorizationStatus = settings.authorizationStatus
+    }
+
+    func requestAuthorization() async -> Bool {
+        do {
+            let granted = try await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .badge, .sound])
+            await refreshStatus()
+            return granted
+        } catch {
+            return false
+        }
+    }
+
+    func postLocalNotification(
+        id: String = UUID().uuidString,
+        title: String,
+        body: String,
+        deepLink: String = "alphaloop://signals",
+        isCritical: Bool = false
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.interruptionLevel = isCritical ? .timeSensitive : .active
+        content.userInfo = ["deepLink": deepLink]
+
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    func updateBadgeCount(_ count: Int) {
+        Task {
+            try? await UNUserNotificationCenter.current().setBadgeCount(max(0, count))
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .badge]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        if let raw = response.notification.request.content.userInfo["deepLink"] as? String,
+           let url = URL(string: raw) {
+            await MainActor.run {
+                self.onDeepLink?(url)
+            }
+        }
+    }
+}
+
+// MARK: - 3. Real-Time Authenticated WebSocket Client (Ticket Auth + Auto-Reconnect)
+
+private struct IOSWSTicketResponse: Decodable {
+    let ticket: String
+}
+
+@MainActor
+@Observable
+final class IOSRealtimeSocket {
+    enum State: String {
+        case disconnected = "离线"
+        case connecting = "连接中"
+        case connected = "WSS 实时"
+    }
+
+    var state: State = .disconnected
+    var lastEventSummary: String?
+    var lastMessageAt: Date?
+    var eventCounter: Int = 0
+
+    var onChannelEvent: ((String, [String: Any]) -> Void)?
+
+    private var task: URLSessionWebSocketTask?
+    private var listenTask: Task<Void, Never>?
+    private var pingTask: Task<Void, Never>?
+    private var reconnectAttempts = 0
+    private var activeClient: LiveNetworkClient?
+
+    func connect(client: LiveNetworkClient) {
+        disconnect()
+        activeClient = client
+        state = .connecting
+        listenTask = Task { [weak self] in
+            await self?.runConnectionLoop(client: client)
+        }
+    }
+
+    func disconnect() {
+        listenTask?.cancel()
+        listenTask = nil
+        pingTask?.cancel()
+        pingTask = nil
+        task?.cancel(with: .normalClosure, reason: nil)
+        task = nil
+        state = .disconnected
+    }
+
+    private func runConnectionLoop(client: LiveNetworkClient) async {
+        while !Task.isCancelled {
+            do {
+                state = .connecting
+                let ticketResp: IOSWSTicketResponse = try await client.post("/auth/ws-ticket", body: [String: String]())
+                guard var comps = URLComponents(url: client.baseURL, resolvingAgainstBaseURL: false) else {
+                    throw URLError(.badURL)
+                }
+                comps.scheme = (comps.scheme == "https") ? "wss" : "ws"
+                comps.path = "/ws"
+                comps.queryItems = [URLQueryItem(name: "ticket", value: ticketResp.ticket)]
+                guard let wsURL = comps.url else { throw URLError(.badURL) }
+
+                let ws = URLSession.shared.webSocketTask(with: wsURL)
+                self.task = ws
+                ws.resume()
+
+                // Subscribe to live quant channels
+                let subPayload: [String: Any] = [
+                    "action": "subscribe",
+                    "channels": ["kpi_update", "signal_new", "dryrun_status", "price_alert", "risk_alert"],
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: subPayload),
+                   let str = String(data: data, encoding: .utf8) {
+                    try await ws.send(.string(str))
+                }
+
+                state = .connected
+                reconnectAttempts = 0
+                startPingLoop(ws: ws)
+
+                while !Task.isCancelled {
+                    let message = try await ws.receive()
+                    switch message {
+                    case .string(let text):
+                        handleRawJSON(text)
+                    case .data(let data):
+                        if let text = String(data: data, encoding: .utf8) {
+                            handleRawJSON(text)
+                        }
+                    @unknown default:
+                        break
+                    }
+                }
+            } catch {
+                pingTask?.cancel()
+                task?.cancel(with: .goingAway, reason: nil)
+                task = nil
+                state = .disconnected
+                reconnectAttempts = min(reconnectAttempts + 1, 6)
+                let delay = min(30, Int(pow(2.0, Double(reconnectAttempts))))
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func startPingLoop(ws: URLSessionWebSocketTask) {
+        pingTask?.cancel()
+        pingTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(25))
+                guard !Task.isCancelled else { break }
+                try? await ws.send(.string("{\"action\":\"ping\"}"))
+            }
+        }
+    }
+
+    private func handleRawJSON(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let channel = obj["channel"] as? String else { return }
+        let payload = obj["data"] as? [String: Any] ?? [:]
+        lastMessageAt = Date()
+        eventCounter += 1
+        lastEventSummary = channel
+        onChannelEvent?(channel, payload)
+    }
+}
+
+// MARK: - 4. Native Background App Refresh (BGAppRefreshTask)
+
+enum IOSBackgroundRefresh {
+    static let taskIdentifier = "com.alphaloop.ios.refresh"
+
+    static func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            handle(refreshTask)
+        }
+    }
+
+    static func scheduleNext() {
+        let request = BGAppRefreshTaskRequest(identifier: taskIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private static func handle(_ task: BGAppRefreshTask) {
+        scheduleNext()
+        let work = Task {
+            let client = LiveNetworkClient(baseURL: IOSConfig.apiBaseURL)
+            guard KeychainService.accessToken != nil else {
+                task.setTaskCompleted(success: true)
+                return
+            }
+            do {
+                let risk = try await APIRiskBFF(client: client).getOverview()
+                let abnormal = risk.emergencyLocked || risk.state.lowercased() != "normal"
+                if abnormal {
+                    let content = UNMutableNotificationContent()
+                    content.title = "AlphaLoop 风控预警"
+                    content.body = risk.emergencyLocked
+                        ? "账户已进入急停锁定状态，点击立即查看风控台。"
+                        : "当前风险状态：\(risk.state.uppercased())，请及时核查持仓。"
+                    content.sound = .default
+                    content.interruptionLevel = .timeSensitive
+                    content.userInfo = ["deepLink": "alphaloop://shield"]
+                    let req = UNNotificationRequest(identifier: "bg-risk-alert", content: content, trigger: nil)
+                    try? await UNUserNotificationCenter.current().add(req)
+                }
+                task.setTaskCompleted(success: true)
+            } catch {
+                task.setTaskCompleted(success: false)
+            }
+        }
+        task.expirationHandler = {
+            work.cancel()
+        }
+    }
+}
+
+// MARK: - 5. Home Screen Haptic Touch Quick Actions (AppDelegate)
+
+final class IOSQuickActionsDelegate: NSObject, UIApplicationDelegate {
+    nonisolated(unsafe) static var pendingDeepLink: URL?
+    nonisolated(unsafe) static var onShortcutURL: ((URL) -> Void)?
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        IOSBackgroundRefresh.register()
+        registerShortcuts(for: application)
+        if let shortcut = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem,
+           let url = urlForShortcut(shortcut) {
+            Self.pendingDeepLink = url
+        }
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        if let shortcut = options.shortcutItem, let url = urlForShortcut(shortcut) {
+            Self.pendingDeepLink = url
+            Self.onShortcutURL?(url)
+        }
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        config.delegateClass = IOSSceneDelegate.self
+        return config
+    }
+
+    private func registerShortcuts(for application: UIApplication) {
+        application.shortcutItems = [
+            UIApplicationShortcutItem(
+                type: "quick_order",
+                localizedTitle: "快捷下单",
+                localizedSubtitle: "打开 R-Multiple 下单面板",
+                icon: UIApplicationShortcutIcon(systemImageName: "bolt.fill")
+            ),
+            UIApplicationShortcutItem(
+                type: "markets",
+                localizedTitle: "行情与异动雷达",
+                localizedSubtitle: "查看 K 线与全市场扫描",
+                icon: UIApplicationShortcutIcon(systemImageName: "chart.bar.xaxis")
+            ),
+            UIApplicationShortcutItem(
+                type: "signals",
+                localizedTitle: "AI 情报与信号",
+                localizedSubtitle: "审批信号与多智体研报",
+                icon: UIApplicationShortcutIcon(systemImageName: "sparkles")
+            ),
+            UIApplicationShortcutItem(
+                type: "shield",
+                localizedTitle: "紧急风控台",
+                localizedSubtitle: "锁仓拦截与全局急停",
+                icon: UIApplicationShortcutIcon(systemImageName: "shield.lefthalf.filled")
+            ),
+        ]
+    }
+
+    fileprivate static func urlForShortcut(_ item: UIApplicationShortcutItem) -> URL? {
+        switch item.type {
+        case "quick_order": return URL(string: "alphaloop://order?symbol=BTC/USDT&side=buy")
+        case "markets": return URL(string: "alphaloop://markets")
+        case "signals": return URL(string: "alphaloop://signals")
+        case "shield": return URL(string: "alphaloop://shield")
+        default: return nil
+        }
+    }
+
+    private func urlForShortcut(_ item: UIApplicationShortcutItem) -> URL? {
+        Self.urlForShortcut(item)
+    }
+}
+
+final class IOSSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        if let url = IOSQuickActionsDelegate.urlForShortcut(shortcutItem) {
+            IOSQuickActionsDelegate.pendingDeepLink = url
+            IOSQuickActionsDelegate.onShortcutURL?(url)
+            completionHandler(true)
+        } else {
+            completionHandler(false)
+        }
+    }
+}
+
+// MARK: - 6. Retina Performance Card Exporter (ImageRenderer + ShareSheet)
+
+struct IOSPerformanceShareCardView: View {
+    let modeLabel: String
+    let equityText: String
+    let pnlText: String
+    let pnlPositive: Bool
+    let openCount: Int
+    let winRateText: String
+    let timestampText: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(IOSTheme.accent)
+                        .frame(width: 28, height: 28)
+                        .overlay(
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(IOSTheme.onAccent)
+                        )
+                    Text("ALPHALOOP")
+                        .font(.system(size: 14, weight: .heavy, design: .rounded))
+                        .foregroundStyle(IOSTheme.platinum)
+                }
+                Spacer()
+                Text(modeLabel)
+                    .font(IOSTheme.monoLabel)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(IOSTheme.accent.opacity(0.18))
+                    .foregroundStyle(IOSTheme.accent)
+                    .clipShape(Capsule())
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("ACCOUNT EQUITY")
+                    .font(IOSTheme.monoLabel)
+                    .foregroundStyle(IOSTheme.textMuted)
+                Text(equityText)
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .foregroundStyle(IOSTheme.platinum)
+                    .monospacedDigit()
+            }
+
+            HStack(spacing: 12) {
+                statBox("盈亏 P&L", pnlText, pnlPositive ? IOSTheme.bull : IOSTheme.bear)
+                statBox("活跃持仓", "\(openCount)", IOSTheme.text)
+                statBox("胜率", winRateText, IOSTheme.accent)
+            }
+
+            HStack {
+                Text("AlphaLoop Quantitative Terminal · iOS")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(IOSTheme.textMuted)
+                Spacer()
+                Text(timestampText)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(IOSTheme.textMuted)
+            }
+        }
+        .padding(22)
+        .frame(width: 360)
+        .background(
+            LinearGradient(
+                colors: [Color(hex: "0F1218"), Color(hex: "07090D")],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(IOSTheme.accent.opacity(0.4), lineWidth: 1.2)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func statBox(_ title: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(IOSTheme.monoLabel).foregroundStyle(IOSTheme.textMuted)
+            Text(value)
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(hex: "141821"))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+@MainActor
+enum IOSPerformanceCardExporter {
+    static func renderPNG(
+        modeLabel: String,
+        equityText: String,
+        pnlText: String,
+        pnlPositive: Bool,
+        openCount: Int,
+        winRateText: String
+    ) -> URL? {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let view = IOSPerformanceShareCardView(
+            modeLabel: modeLabel,
+            equityText: equityText,
+            pnlText: pnlText,
+            pnlPositive: pnlPositive,
+            openCount: openCount,
+            winRateText: winRateText,
+            timestampText: df.string(from: Date())
+        )
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 3.0
+        guard let image = renderer.uiImage, let data = image.pngData() else { return nil }
+        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("AlphaLoop-Snapshot.png")
+        try? data.write(to: outURL, options: .atomic)
+        return outURL
+    }
+}
