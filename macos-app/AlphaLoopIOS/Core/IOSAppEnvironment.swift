@@ -131,6 +131,7 @@ final class IOSAppEnvironment {
 
     let realtimeSocket = IOSRealtimeSocket()
     let notificationManager = IOSNotificationManager()
+    let liveActivityManager = IOSLiveActivityManager()
 
     var accountMode: IOSAccountMode {
         didSet {

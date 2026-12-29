@@ -94,6 +94,8 @@ struct IOSProfileSheet: View {
                     LabeledContent("Siri / 快捷指令", value: "已注册 3 条语音指令")
                     LabeledContent("桌面长按菜单", value: "下单 · 行情 · 情报 · 风控")
                     LabeledContent("实时通道状态", value: env.realtimeSocket.state.rawValue)
+                    LabeledContent("灵动岛实况", value: env.liveActivityManager.isActive ? "运行中" : "未开启")
+                    LabeledContent("视觉引擎", value: "iOS 26 Liquid Glass 自适应")
                 }
 
                 Section("偏好设置") {

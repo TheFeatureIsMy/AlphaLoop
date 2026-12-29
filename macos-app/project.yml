@@ -10,7 +10,7 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: minimal
     OTHER_SWIFT_FLAGS: "-Xfrontend -disable-sandbox"
-    MARKETING_VERSION: "3.1.0"
+    MARKETING_VERSION: "3.2.0"
     CURRENT_PROJECT_VERSION: "1"
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   configs:
@@ -35,6 +35,9 @@ targets:
           - DockerEnvironmentService.swift
           - LocalEnvironmentService.swift
       - path: AlphaLoopIOS
+    dependencies:
+      - target: AlphaLoopLiveActivity
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.alphaloop.ios
@@ -48,6 +51,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         NSFaceIDUsageDescription: "使用 Face ID 保护实盘交易、风控锁定与全局急停操作。"
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         APIBaseURL: "$(API_BASE_URL)"
         UIBackgroundModes:
           - fetch
@@ -64,6 +69,28 @@ targets:
               NSExceptionAllowsInsecureHTTPLoads: true
             localhost:
               NSExceptionAllowsInsecureHTTPLoads: true
+
+  AlphaLoopLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: AlphaLoopLiveActivity
+      - path: AlphaLoopIOS/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.alphaloop.ios.liveactivity
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: AlphaLoopLiveActivity/Info.plist
+      properties:
+        CFBundleDisplayName: AlphaLoopLiveActivity
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
 
   AlphaLoopIOSUITests:
     type: bundle.ui-testing

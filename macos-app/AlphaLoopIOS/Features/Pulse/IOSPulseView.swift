@@ -42,6 +42,13 @@ struct IOSPulseView: View {
                         runningBotsStrip
                         signalsCalloutCard
 
+                        if let liveMsg = env.liveActivityManager.statusMessage {
+                            Text(liveMsg)
+                                .font(IOSTheme.monoLabel)
+                                .foregroundStyle(IOSTheme.textSecondary)
+                                .iosCard(padding: 10)
+                        }
+
                         if let errorMessage {
                             Text(errorMessage)
                                 .font(IOSTheme.mono)
@@ -120,26 +127,42 @@ struct IOSPulseView: View {
     }
 
     private var modeHeaderRow: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 8) {
             Text("态势")
                 .font(IOSTheme.title)
                 .foregroundStyle(IOSTheme.text)
             Spacer()
-            if let shareImageURL {
-                ShareLink(item: shareImageURL) {
-                    Label("分享战绩", systemImage: "square.and.arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
+            IOSGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await toggleDynamicIsland() }
+                    } label: {
+                        Label(
+                            env.liveActivityManager.isActive ? "灵动岛运行中" : "开启灵动岛",
+                            systemImage: env.liveActivityManager.isActive ? "record.circle.fill" : "capsule.inset.filled"
+                        )
+                        .font(.system(size: 11.5, weight: .bold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(IOSTheme.surface)
-                        .foregroundStyle(IOSTheme.text)
-                        .clipShape(Capsule())
+                        .foregroundStyle(env.liveActivityManager.isActive ? IOSTheme.bull : IOSTheme.accent)
+                        .liquidGlassCapsule(
+                            tint: env.liveActivityManager.isActive ? IOSTheme.bull : IOSTheme.accent,
+                            interactive: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    if let shareImageURL {
+                        ShareLink(item: shareImageURL) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 30, height: 30)
+                                .foregroundStyle(IOSTheme.text)
+                                .liquidGlassCapsule(interactive: true)
+                        }
+                    }
                 }
             }
-            ObsidianPill(
-                text: "\(env.accountMode.displayName) · \(env.accountMode.shortLabel)",
-                color: env.accountMode.accentColor
-            )
         }
     }
 
@@ -628,9 +651,53 @@ struct IOSPulseView: View {
                 openCount: activeOpenCount,
                 winRateText: wr
             )
+
+            // Sync running Dynamic Island Live Activity automatically
+            let (topSym, topPct) = topMoverSymbolAndPct
+            await env.liveActivityManager.updateIfRunning(
+                equity: activeEquity,
+                unrealizedPnl: activeUnrealizedPnl,
+                unrealizedPnlPct: activeEquity > 0 ? (activeUnrealizedPnl / activeEquity * 100) : 0,
+                openPositions: activeOpenCount,
+                topSymbol: topSym,
+                topSymbolPnlPct: topPct,
+                riskState: rk?.state ?? ov?.risk.globalState ?? "normal",
+                isLocked: rk?.emergencyLocked ?? false
+            )
         } else {
             errorMessage = "无法连接到服务端 \(env.apiBaseURL.host ?? env.apiBaseURL.absoluteString)"
         }
         isLoading = false
+    }
+
+    private var topMoverSymbolAndPct: (String, Double) {
+        if env.accountMode == .paper {
+            let open = paperPositions.filter { $0.status == "open" }
+            if let best = open.max(by: { abs($0.pnlPct) < abs($1.pnlPct) }) {
+                return (best.symbol, best.pnlPct)
+            }
+        } else if let best = livePositions.max(by: { abs($0.unrealizedPnlPct) < abs($1.unrealizedPnlPct) }) {
+            return (best.symbol, best.unrealizedPnlPct)
+        }
+        return ("", 0)
+    }
+
+    private func toggleDynamicIsland() async {
+        if env.liveActivityManager.isActive {
+            await env.liveActivityManager.stopAll()
+        } else {
+            let (topSym, topPct) = topMoverSymbolAndPct
+            await env.liveActivityManager.startOrUpdate(
+                accountMode: env.accountMode.shortLabel,
+                equity: activeEquity,
+                unrealizedPnl: activeUnrealizedPnl,
+                unrealizedPnlPct: activeEquity > 0 ? (activeUnrealizedPnl / activeEquity * 100) : 0,
+                openPositions: activeOpenCount,
+                topSymbol: topSym,
+                topSymbolPnlPct: topPct,
+                riskState: riskOverview?.state ?? overviewBFF?.risk.globalState ?? "normal",
+                isLocked: riskOverview?.emergencyLocked ?? false
+            )
+        }
     }
 }

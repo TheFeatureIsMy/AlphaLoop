@@ -9,54 +9,47 @@ struct ObsidianPill: View {
     var body: some View {
         Text(text)
             .font(IOSTheme.monoLabel)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(color.opacity(0.14))
-            .overlay(
-                Capsule().stroke(color.opacity(0.38), lineWidth: 0.8)
-            )
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
             .foregroundStyle(color)
-            .clipShape(Capsule())
+            .liquidGlassCapsule(tint: color, interactive: false)
     }
 }
 
-// MARK: - Unified 3-Mode Account Switcher
+// MARK: - Unified 3-Mode Account Switcher (Liquid Glass Capsule Group)
 
 struct IOSAccountModeStrip: View {
     @Binding var mode: IOSAccountMode
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(IOSAccountMode.allCases) { item in
-                let selected = item == mode
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        mode = item
+        IOSGlassGroup(spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(IOSAccountMode.allCases) { item in
+                    let selected = item == mode
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            mode = item
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(selected ? item.accentColor : IOSTheme.textMuted.opacity(0.45))
+                                .frame(width: 6, height: 6)
+                            Text(item.shortLabel)
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(selected ? item.accentColor.opacity(0.22) : Color.clear)
+                        .foregroundStyle(selected ? item.accentColor : IOSTheme.textSecondary)
+                        .clipShape(Capsule())
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(selected ? item.accentColor : IOSTheme.textMuted.opacity(0.4))
-                            .frame(width: 6, height: 6)
-                        Text(item.shortLabel)
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(selected ? item.accentColor.opacity(0.18) : Color.clear)
-                    .foregroundStyle(selected ? item.accentColor : IOSTheme.textSecondary)
-                    .overlay(
-                        Capsule().stroke(selected ? item.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(3)
+            .liquidGlassCapsule(tint: mode.accentColor, interactive: true)
         }
-        .padding(3)
-        .background(IOSTheme.surface)
-        .overlay(Capsule().stroke(IOSTheme.border, lineWidth: 1))
-        .clipShape(Capsule())
         .sensoryFeedback(.selection, trigger: mode)
     }
 }

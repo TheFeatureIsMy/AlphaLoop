@@ -29,16 +29,7 @@ enum IOSTheme {
     static let captionText = Font.system(size: 12, weight: .regular)
 
     static func backgroundView(modeAccent: Color = accent) -> some View {
-        ZStack {
-            background.ignoresSafeArea()
-            RadialGradient(
-                colors: [modeAccent.opacity(0.08), .clear],
-                center: .top,
-                startRadius: 10,
-                endRadius: 380
-            )
-            .ignoresSafeArea()
-        }
+        IOSLiquidGlassBackdrop(modeAccent: modeAccent)
     }
 
     static var backgroundView: some View {
@@ -84,14 +75,7 @@ struct IOSCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(IOSTheme.card)
-            .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(accentBorder ?? IOSTheme.border, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .liquidGlassCard(tint: accentBorder, cornerRadius: 20, padding: padding)
     }
 }
 
