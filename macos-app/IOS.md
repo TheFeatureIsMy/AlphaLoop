@@ -1,13 +1,14 @@
-# iOS App (AlphaLoopIOS)
+# iOS App (AlphaLoopIOS — V3 Mobile-First Companion)
 
-Shared sources from `AlphaLoop/` (Models, Services, ViewModels, DesignSystem,
-Localization, State) are compiled directly into the iOS target. macOS-only
-files are excluded in `project.yml`.
+Designed as an away-from-desk **Command & Pulse Companion** (see
+[2026-12-29-ios-native-companion-redesign-design.md](../docs/superpowers/specs/2026-12-29-ios-native-companion-redesign-design.md))
+rather than a shrunken Web clone. Shared models, services, localization, and
+state from `AlphaLoop/` are compiled directly into the iOS target (`iOS 17.0+`).
 
 ## Build
 
 ```bash
-# XcodeGen is required to regenerate the project (the .xcodeproj is ignored).
+cd macos-app
 xcodegen generate --spec project.yml
 
 xcodebuild -project AlphaLoopIOS.xcodeproj \
@@ -18,49 +19,42 @@ xcodebuild -project AlphaLoopIOS.xcodeproj \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-The simulator talks to the Mac host via `http://127.0.0.1:8000` (Info.plist
-`APIBaseURL`). A device build must point this at the remote server.
+- **Debug** builds default to `http://127.0.0.1:8000` (Simulator → Mac host).
+- **Release** builds default to `https://api.novspaceai.xyz`.
+- Users can also hot-swap server endpoints on the Login screen or inside the
+  Profile/Settings sheet without restarting the app.
 
-## Current scope
+## Current V3 Mobile Scope (4 Tabs + Profile Sheet)
 
-- Login (`/auth/login`) with the shared `AuthState` + `LiveNetworkClient`;
-- Session restore from iOS Keychain at launch;
-- Dashboard: account equity, runtime counts, risk state, open positions;
-- Strategies: list → versions → run a 90-day backtest → poll command status → show metrics;
-- Execution: orders + positions, per-row cancel / market close and batch cancel-all / close-all, all with confirmation;
-- Risk: overview + rules, persistable “block new entries” / unblock with confirmation;
-- Canvas: read-only WKWebView using the same `canvas-web` bundle, DSL injected via the JS bridge;
-- Settings: server base URL (restart to apply), language toggle, logout.
-- Pull to refresh; logout.
+1. **Pulse (`态势`)**: Mode-aware (`PAPER` / `DEMO` / `LIVE`) Hero Equity card
+   with 7D sparkline, top active positions with SL/TP progress bars, running
+   managed strategy deployment pills, offline snapshot cache indicator, and
+   conditional risk alert banner.
+2. **Signals (`情报`)**: Actionable Signal Queue (`+模拟跟踪`, `快捷下单`,
+   archive), V5 AI Research Executive Briefs with native reader sheet, and
+   Price/RSI/Drawdown Alert rules with inline toggles & quick-create sheet.
+3. **Trade (`交易`)**: Mode-unified Positions, Pending Limit Orders (1-tap
+   cancel), Managed Strategy Deployments (`pause`/`resume`/`stop` only), and
+   a native **Quick Order Sheet** with an inline **R-Multiple Position Sizer**.
+4. **Shield (`风控`)**: Persistent `Block New Entries` + fail-safe
+   `Slide-to-Emergency-Stop` (`POST /api/v2/emergency/stop` + Face ID + haptic),
+   Risk Guard utilization bars, and a compact Trading Journal (21-day PnL
+   heatmap + recent settled trades + quick setup/mistake tagging).
+5. **Profile & Settings Sheet**: Read-only tenant badge, live server switcher +
+   `/health` probe, Face ID app/live-trade gates, language & price color
+   convention (`绿涨红跌` / `红涨绿跌`), and Web Workbench handoff link.
 
-## Known gaps
+Desktop-only authoring workflows (DAG Canvas, 90-day backtest grids, tenant
+billing/member/audit administration) are intentionally excluded from iOS.
 
-- macOS still uses in-memory tokens (login is bypassed there);
-- No push notifications, no offline cache;
-- iOS deployment target is 26.0 pending a product decision;
-- No simulator runtime is installed on this machine, so only compile verification was possible.
+## UI Tests
 
-## Simulator E2E (2026-11-17)
-
-The app was installed and launched on an iOS 27.2 simulator against a local
-backend. For test automation only, the DEBUG build accepts:
-
-```bash
-xcrun simctl launch booted com.alphaloop.ios \
-  -autoLoginEmail ios@example.com -autoLoginPassword secret123
-```
-
-This path is compiled out of release builds. Verified screenshot:
-`docs/assets/ios-e2e-dashboard.png`.
-
-## UI test (2026-11-17)
-
-`AlphaLoopIOSUITests` launches the app with the DEBUG auto-login arguments,
-asserts the dashboard, then visits 策略 / 执行 / 风控 / 设置. It passed on the
-iOS 27.2 simulator against a local backend:
+`AlphaLoopIOSUITests` launches the app with DEBUG `-autoLoginEmail` /
+`-autoLoginPassword` arguments and verifies `态势` → `情报` → `交易` → `风控`
+plus the `设置` profile sheet:
 
 ```bash
 xcodebuild test -project AlphaLoopIOS.xcodeproj -scheme AlphaLoopIOS \
-  -destination 'platform=iOS Simulator,id=<booted>' \
+  -destination "platform=iOS Simulator,id=<booted>" \
   -derivedDataPath .iosbuild CODE_SIGNING_ALLOWED=NO
 ```

@@ -1,21 +1,30 @@
 import Foundation
 
 enum IOSConfig {
-    /// Simulator talks to the Mac host; a device build must override
-    /// APIBaseURL in Info.plist (or a future runtime config screen).
+    static let productionURLString = "https://api.novspaceai.xyz"
+    static let localDevURLString = "http://127.0.0.1:8000"
+    static let webAppURLString = "https://app.novspaceai.xyz"
+
+    /// Resolves API base URL in order:
+    /// 1. User runtime override in UserDefaults
+    /// 2. Info.plist `APIBaseURL` (Debug: 127.0.0.1:8000, Release: api.novspaceai.xyz)
+    /// 3. Compile-time fallback
     static var apiBaseURL: URL {
-        if let override = UserDefaults.standard.string(forKey: "apiBaseURL"),
-           let url = URL(string: override), !override.isEmpty {
+        if let override = UserDefaults.standard.string(forKey: "apiBaseURL")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           let url = URL(string: override), !override.isEmpty, url.scheme != nil {
             return url
         }
-        if let raw = Bundle.main.object(forInfoDictionaryKey: "APIBaseURL") as? String,
-           let url = URL(string: raw), !raw.isEmpty {
-            return url
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "APIBaseURL") as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !trimmed.contains("$("), let url = URL(string: trimmed), url.scheme != nil {
+                return url
+            }
         }
         #if targetEnvironment(simulator)
-        return URL(string: "http://127.0.0.1:8000")!
+        return URL(string: localDevURLString)!
         #else
-        return URL(string: "https://api.example.com")!
+        return URL(string: productionURLString)!
         #endif
     }
 }

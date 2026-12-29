@@ -2,7 +2,7 @@ name: AlphaLoopIOS
 options:
   bundleIdPrefix: com.alphaloop
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 
 settings:
@@ -10,6 +10,11 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: minimal
     OTHER_SWIFT_FLAGS: "-Xfrontend -disable-sandbox"
+  configs:
+    Debug:
+      API_BASE_URL: "http://127.0.0.1:8000"
+    Release:
+      API_BASE_URL: "https://api.novspaceai.xyz"
 
 targets:
   AlphaLoopIOS:
@@ -27,9 +32,6 @@ targets:
           - DockerEnvironmentService.swift
           - LocalEnvironmentService.swift
       - path: AlphaLoopIOS
-      - path: AlphaLoop/Resources/canvas-web
-        type: folder
-        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.alphaloop.ios
@@ -40,7 +42,8 @@ targets:
       properties:
         CFBundleDisplayName: AlphaLoop
         UILaunchScreen: {}
-        APIBaseURL: http://127.0.0.1:8000
+        NSFaceIDUsageDescription: "使用 Face ID 保护实盘交易、风控锁定与全局急停操作。"
+        APIBaseURL: "$(API_BASE_URL)"
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSExceptionDomains:
