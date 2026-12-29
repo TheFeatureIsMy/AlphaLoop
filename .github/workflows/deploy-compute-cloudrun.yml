@@ -51,6 +51,8 @@ jobs:
     needs: [test]
     if: ${{ vars.GCP_PROJECT_ID != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
     runs-on: ubuntu-latest
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
     environment:
       name: cloud-run-compute
       url: ${{ steps.deploy.outputs.url }}
@@ -94,10 +96,17 @@ jobs:
         run: |
           curl -fsS --retry 5 --retry-delay 2 "${{ steps.deploy.outputs.url }}/health"
 
+  wire-ecs:
+    name: Point ECS at Cloud Run
+    needs: [deploy]
+    if: ${{ needs.deploy.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      COMPUTE_URL: ${{ needs.deploy.outputs.url }}
+      COMPUTE_SECRET: ${{ secrets.COMPUTE_CLOUDRUN_SECRET }}
+    steps:
       - name: Point ECS api and worker at Cloud Run
-        env:
-          COMPUTE_URL: ${{ steps.deploy.outputs.url }}
-          COMPUTE_SECRET: ${{ secrets.COMPUTE_CLOUDRUN_SECRET }}
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
