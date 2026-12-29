@@ -150,4 +150,4 @@ jobs:
           print(f"data = json.loads({json.dumps(data)})")
           print(body)
           PY
-          ssh $SSH_OPTS "$TARGET" "cd /opt/alphaloop && docker compose -f docker-compose.cloud.yml up -d api worker && curl -fsS --retry 10 --retry-delay 3 http://127.0.0.1:8000/readiness"
+          ssh $SSH_OPTS "$TARGET" "cd /opt/alphaloop && docker compose -f docker-compose.cloud.yml up -d api worker && curl -fsS --retry 15 --retry-delay 3 --retry-all-errors --retry-connrefused http://127.0.0.1:8000/readiness"
