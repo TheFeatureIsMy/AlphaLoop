@@ -145,6 +145,11 @@ class Settings(BaseSettings):
     nautilus_sidecar_secret: str = ""
     nautilus_sidecar_timeout_s: float = 8.0
 
+    # Stateless Google Cloud Run burst-compute offload (optional; falls back locally)
+    compute_cloudrun_url: str = ""
+    compute_cloudrun_secret: str = ""
+    compute_cloudrun_timeout_s: float = 120.0
+
     log_level: str = "INFO"
     log_format: str = "json"
 

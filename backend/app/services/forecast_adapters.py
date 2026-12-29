@@ -5,6 +5,8 @@ from typing import Any
 
 import numpy as np
 
+from app.services.compute_client import compute_client
+
 
 class TimesFMAdapter:
     """Google TimesFM time-series forecasting.
@@ -36,15 +38,21 @@ class TimesFMAdapter:
         return self._model
 
     async def forecast(self, history: list[float], horizon: int = 7) -> dict[str, Any]:
+        if len(history) < 4:
+            return {"status": "error", "detail": "Need at least 4 history points", "points": [], "confidence": 0.0}
         if not self.available:
+            if compute_client.is_enabled:
+                remote = await compute_client.run_forecast(
+                    history=history, horizon=horizon, model="timesfm"
+                )
+                if remote is not None:
+                    return remote
             return {
                 "status": "unavailable",
                 "detail": "TimesFM is not installed.",
                 "points": [],
                 "confidence": 0.0,
             }
-        if len(history) < 4:
-            return {"status": "error", "detail": "Need at least 4 history points", "points": [], "confidence": 0.0}
         model = self._get_model(len(history), horizon)
         arr = np.array(history, dtype=np.float64)
         forecast = model.forecast(inputs=[arr], freq=[0])
@@ -97,15 +105,21 @@ class ChronosAdapter:
         return self._model
 
     async def forecast(self, history: list[float], horizon: int = 7) -> dict[str, Any]:
+        if len(history) < 4:
+            return {"status": "error", "detail": "Need at least 4 history points", "points": [], "confidence": 0.0}
         if not self.available:
+            if compute_client.is_enabled:
+                remote = await compute_client.run_forecast(
+                    history=history, horizon=horizon, model="chronos"
+                )
+                if remote is not None:
+                    return remote
             return {
                 "status": "unavailable",
                 "detail": "Chronos is not installed.",
                 "points": [],
                 "confidence": 0.0,
             }
-        if len(history) < 4:
-            return {"status": "error", "detail": "Need at least 4 history points", "points": [], "confidence": 0.0}
         import torch
         model = self._get_model()
         context = torch.tensor(history, dtype=torch.float32)

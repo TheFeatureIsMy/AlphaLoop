@@ -1,0 +1,86 @@
+name: Deploy Compute Service (Google Cloud Run)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/compute-cloudrun/**"
+      - ".github/workflows/deploy-compute-cloudrun.yml"
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "Cloud Run region (default asia-southeast1 — Singapore)"
+        required: false
+        default: "asia-southeast1"
+      memory:
+        description: "Container memory limit (2Gi lean / 4Gi ML)"
+        required: false
+        default: "2Gi"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-compute-cloudrun
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test compute-cloudrun
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/compute-cloudrun
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: services/compute-cloudrun/requirements.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libgomp1
+          pip install -r requirements.txt pytest
+      - name: Run pytest
+        run: python -m pytest tests/ -q
+
+  deploy:
+    name: Deploy to Cloud Run (asia-southeast1)
+    needs: [test]
+    if: ${{ vars.GCP_PROJECT_ID != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: cloud-run-compute
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy alphaloop-compute to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: alphaloop-compute
+          region: ${{ inputs.region || 'asia-southeast1' }}
+          source: services/compute-cloudrun
+          flags: >-
+            --memory=${{ inputs.memory || '2Gi' }}
+            --cpu=2
+            --timeout=300
+            --concurrency=2
+            --min-instances=0
+            --max-instances=2
+            --allow-unauthenticated
+          env_vars: |
+            COMPUTE_CLOUDRUN_SECRET=${{ secrets.COMPUTE_CLOUDRUN_SECRET }}
+
+      - name: Verify /health
+        run: |
+          curl -fsS --retry 5 --retry-delay 2 "${{ steps.deploy.outputs.url }}/health"
