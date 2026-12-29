@@ -24,14 +24,28 @@ from app.domain.volatility_lock import VolatilityLock  # noqa: F401
 from app.domain.stop_protection import StopProtectionSnapshot  # noqa: F401
 from app.domain.live_readiness import LiveReadinessCheck  # noqa: F401
 
-engine = create_engine(settings.database_url)
+def _build_engine(url: str):
+    """Build a SQLAlchemy engine with production-safe pool hardening for Postgres."""
+    if url.startswith("sqlite"):
+        return create_engine(url)
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_recycle=settings.db_pool_recycle_s,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout_s,
+    )
+
+
+engine = _build_engine(settings.database_url)
 _BASE_ENGINE = engine
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # Workers must not inherit the RLS-constrained API role once policies are
 # enabled. Without a separate URL they share the API engine (dev/test).
 worker_engine = (
-    create_engine(settings.database_url_worker)
+    _build_engine(settings.database_url_worker)
     if settings.database_url_worker
     else engine
 )
@@ -76,6 +90,21 @@ def get_db(request=None):
         yield db
     finally:
         db.close()
+
+
+def should_init_db() -> bool:
+    """Return True when ``create_all`` should run on process startup.
+
+    In production PostgreSQL deployments where Alembic runs via the dedicated
+    ``migrate`` container (``RUN_MIGRATIONS_ON_START=false``), skipping
+    ``create_all`` avoids redundant DDL checks under the least-privilege
+    ``alphaloop_app`` role and trims startup overhead.
+    """
+    if settings.database_url.startswith("sqlite"):
+        return True
+    if not settings.is_production:
+        return True
+    return settings.run_migrations_on_start
 
 
 def init_db():

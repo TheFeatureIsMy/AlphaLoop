@@ -208,7 +208,7 @@ jobs:
           TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
           ssh $SSH_OPTS "$TARGET" "mkdir -p /opt/alphaloop/scripts /opt/alphaloop/deploy-state /opt/alphaloop/deploy/postgres /opt/alphaloop/freqtrade/user_data /opt/alphaloop/backend"
           rsync -az --delete -e "ssh $SSH_OPTS" docker-compose.cloud.yml "$TARGET:/opt/alphaloop/docker-compose.cloud.yml"
-          rsync -az -e "ssh $SSH_OPTS" scripts/deploy-release.sh scripts/bootstrap-server.sh scripts/notify-dingtalk.sh scripts/notify-dingtalk-card.py "$TARGET:/opt/alphaloop/scripts/"
+          rsync -az -e "ssh $SSH_OPTS" scripts/deploy-release.sh scripts/bootstrap-server.sh scripts/backup-postgres.sh scripts/restore-postgres.sh scripts/notify-dingtalk.sh scripts/notify-dingtalk-card.py "$TARGET:/opt/alphaloop/scripts/"
           rsync -az -e "ssh $SSH_OPTS" deploy/postgres/ "$TARGET:/opt/alphaloop/deploy/postgres/"
           rsync -az --exclude='*.sqlite*' --exclude='logs/*' --exclude='data/*' -e "ssh $SSH_OPTS" freqtrade/user_data/ "$TARGET:/opt/alphaloop/freqtrade/user_data/"
           rsync -az --exclude='.venv' --exclude='__pycache__' --exclude='data/*.db*' --exclude='.env' -e "ssh $SSH_OPTS" backend/app/ "$TARGET:/opt/alphaloop/backend/app/"

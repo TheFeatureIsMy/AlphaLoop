@@ -13,6 +13,13 @@ class Settings(BaseSettings):
     # Optional BYPASSRLS role for command workers / schedulers. Falls back to
     # database_url when unset (single-role development and tests).
     database_url_worker: str | None = None
+    # SQLAlchemy pool tuning (ignored for SQLite). Sized conservatively so
+    # api + worker + migrate stay comfortably under Postgres max_connections=80.
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_recycle_s: int = 1800
+    db_pool_timeout_s: int = 30
+    run_migrations_on_start: bool = False
     # Optional fairness cap per tenant for provider health checks (0 = no cap).
     provider_health_per_tenant_limit: int = 0
     # Root for per-tenant runtime data (config, SQLite, rules).

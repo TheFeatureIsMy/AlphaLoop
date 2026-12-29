@@ -6,11 +6,12 @@ import logging
 import signal
 
 from app.config import settings
-from app.logging import setup_logging
+from app.logging import install_log_secret_redaction, setup_logging
 from app.runtime_loops import BackgroundLoops
 
 
 async def _run() -> None:
+    install_log_secret_redaction()
     setup_logging(level=settings.log_level, fmt=settings.log_format)
     logger = logging.getLogger("app.worker")
     problems = settings.security_problems()
@@ -20,37 +21,16 @@ async def _run() -> None:
     from app.services.system_trust import ensure_system_trust
 
     ensure_system_trust()
-    # Importing the API module registers every ORM model via its routers.
-    import app.main  # noqa: F401
-    # Register every ORM model before create_all so a worker started without
-    # migrations still creates the full schema.
-    import app.models.user  # noqa: F401
-    import app.models.tenant  # noqa: F401
-    import app.models.strategy  # noqa: F401
-    import app.models.agent_signal  # noqa: F401
-    import app.models.ai  # noqa: F401
-    import app.models.research  # noqa: F401
-    import app.models.research_v2  # noqa: F401
-    import app.models.dryrun  # noqa: F401
-    import app.models.provider_config  # noqa: F401
-    import app.domain.shadow_strategy  # noqa: F401
-    import app.domain.archive  # noqa: F401
-    import app.domain.feature  # noqa: F401
-    import app.domain.trade_intent  # noqa: F401
-    import app.domain.execution  # noqa: F401
-    import app.domain.order  # noqa: F401
-    import app.domain.reconciliation  # noqa: F401
-    import app.domain.risk  # noqa: F401
-    import app.domain.provider  # noqa: F401
-    import app.domain.growth  # noqa: F401
-    import app.domain.manipulation  # noqa: F401
-    import app.domain.inference  # noqa: F401
-    import app.domain.mcp  # noqa: F401
-    import app.models.v3_execution  # noqa: F401
 
-    from app.database import init_db
+    # Register ORM models directly without importing app.main (avoids loading
+    # 60+ HTTP routers and FastAPI middleware into the memory-bounded worker).
+    from app.database import init_db, should_init_db
+    from app.database.models_registry import register_all_models
 
-    init_db()
+    register_all_models()
+    if should_init_db():
+        init_db()
+
     from app.services.account_risk_firewall import AccountRiskFirewall
 
     AccountRiskFirewall.load_persisted_block()
@@ -71,6 +51,9 @@ async def _run() -> None:
         await stop.wait()
     finally:
         await loops.stop()
+        from app.routers.websocket import manager as ws_manager
+
+        await ws_manager.stop_redis_bridge()
         logger.info("worker loops stopped")
 
 
