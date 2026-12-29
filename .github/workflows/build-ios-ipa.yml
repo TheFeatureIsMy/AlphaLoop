@@ -68,11 +68,12 @@ jobs:
       bundle_id: ${{ steps.sign.outputs.bundle_id }}
       version: ${{ steps.sign.outputs.version }}
       build_number: ${{ steps.sign.outputs.build_number }}
-      commit_msg: ${{ steps.sign.outputs.commit_msg }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install xcodegen
 
       - name: Generate Xcode project
@@ -129,7 +130,6 @@ jobs:
 
           echo "version=${MARKETING_VERSION}" >> "$GITHUB_OUTPUT"
           echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "commit_msg=${COMMIT_MSG}" >> "$GITHUB_OUTPUT"
 
           if [[ -n "$IOS_P12_BASE64" && -n "$IOS_PROVISION_PROFILE_BASE64" ]]; then
             SIGN_DIR="$RUNNER_TEMP/ios-sign"
@@ -168,20 +168,42 @@ jobs:
               fi
             fi
 
-            # Create ephemeral keychain and import certificate
+            # Create ephemeral keychain, import Apple WWDR G3 intermediate + .p12
             KEYCHAIN_PATH="$SIGN_DIR/build-ota.keychain-db"
             KEYCHAIN_PASS="$(openssl rand -hex 16)"
             security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security import "$SIGN_DIR/cert.p12" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+            curl -fsSL "https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer" -o "$SIGN_DIR/AppleWWDRCAG3.cer" || true
+            if [ -s "$SIGN_DIR/AppleWWDRCAG3.cer" ]; then
+              security import "$SIGN_DIR/AppleWWDRCAG3.cer" -k "$KEYCHAIN_PATH" || true
+            fi
+
+            OPENSSL_BIN="openssl"
+            for cand in /usr/local/opt/openssl@3/bin/openssl /opt/homebrew/opt/openssl@3/bin/openssl; do
+              if [ -x "$cand" ]; then
+                OPENSSL_BIN="$cand"
+                break
+              fi
+            done
+
+            if ! security import "$SIGN_DIR/cert.p12" -P "$IOS_P12_PASSWORD" -A -f pkcs12 -k "$KEYCHAIN_PATH" 2>/dev/null; then
+              echo "Re-packaging OpenSSL 3.x PKCS#12 into macOS legacy format..."
+              "$OPENSSL_BIN" pkcs12 -in "$SIGN_DIR/cert.p12" -passin "env:IOS_P12_PASSWORD" -nodes -out "$SIGN_DIR/all.pem"
+              "$OPENSSL_BIN" pkcs12 -export -legacy -in "$SIGN_DIR/all.pem" -out "$SIGN_DIR/legacy.p12" -passout "pass:${KEYCHAIN_PASS}"
+              security import "$SIGN_DIR/legacy.p12" -P "$KEYCHAIN_PASS" -A -f pkcs12 -k "$KEYCHAIN_PATH"
+            fi
             security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
 
-            SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk 'NR==1{print $2}')
+            SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/1\)/{print $2; exit}')
+            if [[ -z "$SIGN_IDENTITY" ]]; then
+              SIGN_IDENTITY=$(security find-identity -p codesigning "$KEYCHAIN_PATH" | awk '/1\)/{print $2; exit}')
+            fi
             if [[ -z "$SIGN_IDENTITY" ]]; then
               echo "::error::No valid codesigning identity found in IOS_P12_BASE64"
-              security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true
+              security find-identity -p codesigning "$KEYCHAIN_PATH" || true
               exit 1
             fi
             echo "Signing with identity SHA-1: $SIGN_IDENTITY"
@@ -189,9 +211,10 @@ jobs:
             # Sign any embedded frameworks/extensions first, then main app bundle
             if [ -d "$APP_DIR/Frameworks" ]; then
               find "$APP_DIR/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) -print0 | \
-                xargs -0 -I {} codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "{}"
+                xargs -0 -I {} codesign --force --sign "$SIGN_IDENTITY" --keychain "$KEYCHAIN_PATH" --timestamp=none "{}"
             fi
             codesign --force --sign "$SIGN_IDENTITY" \
+              --keychain "$KEYCHAIN_PATH" \
               --entitlements "$SIGN_DIR/entitlements.plist" \
               --timestamp=none \
               --generate-entitlement-der \
@@ -258,7 +281,6 @@ jobs:
       IPA_FILENAME: ${{ needs.build-and-sign.outputs.ipa_filename }}
       APP_VERSION: ${{ needs.build-and-sign.outputs.version }}
       BUILD_NUM: ${{ needs.build-and-sign.outputs.build_number }}
-      COMMIT_MSG: ${{ needs.build-and-sign.outputs.commit_msg }}
       BARK_URL: ${{ secrets.BARK_URL }}
     steps:
       - uses: actions/checkout@v4
@@ -294,6 +316,7 @@ jobs:
 
       - name: Send Bark Push Notification to iPhone
         run: |
+          COMMIT_MSG="$(git log -1 --pretty=%s | tr '\n' ' ' | cut -c1-120)"
           python3 scripts/notify-bark-ios-ota.py \
             --title "AlphaLoop iOS v${APP_VERSION} (#${BUILD_NUM}) 可安装" \
             --body "点击打开 Safari 一键安装 · ${COMMIT_MSG}" \
