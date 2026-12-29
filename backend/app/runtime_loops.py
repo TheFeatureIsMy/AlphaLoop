@@ -18,6 +18,19 @@ _RENEW_INTERVAL_S = 20
 
 VALID_WORKER_ROLES = frozenset({"all", "exec", "data", "compute", "realtime", "background"})
 
+# Atomic compare-and-expire / compare-and-delete Lua scripts so leader lease
+# renewal and release never race with another worker acquiring the lock.
+_RENEW_LEADER_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('expire', KEYS[1], tonumber(ARGV[2])) "
+    "else return 0 end"
+)
+_RELEASE_LEADER_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) "
+    "else return 0 end"
+)
+
 
 def resolve_worker_role(raw_role: str | None = None) -> str:
     role = (raw_role if raw_role is not None else getattr(settings, "worker_role", "all") or "all").strip().lower()
@@ -74,6 +87,11 @@ class BackgroundLoops:
             )
             if acquired:
                 return True
+            if hasattr(self._redis, "eval"):
+                renewed = self._redis.eval(
+                    _RENEW_LEADER_LUA, 1, self._leader_key, self._instance_id, str(_LEADER_TTL_S),
+                )
+                return bool(renewed)
             current = self._redis.get(self._leader_key)
             if current == self._instance_id:
                 self._redis.expire(self._leader_key, _LEADER_TTL_S)
@@ -87,7 +105,9 @@ class BackgroundLoops:
         if self._redis is None or not self._is_leader:
             return
         try:
-            if self._redis.get(self._leader_key) == self._instance_id:
+            if hasattr(self._redis, "eval"):
+                self._redis.eval(_RELEASE_LEADER_LUA, 1, self._leader_key, self._instance_id)
+            elif self._redis.get(self._leader_key) == self._instance_id:
                 self._redis.delete(self._leader_key)
         except Exception:
             pass

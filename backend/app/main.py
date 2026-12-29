@@ -7,7 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
-from app.database import init_db
+from app.database import init_db, should_init_db
+from app.database.models_registry import register_all_models
 from app.logging import setup_logging
 from app.middleware import (
     ErrorHandlerMiddleware,
@@ -70,27 +71,10 @@ async def lifespan(app: FastAPI):
     if problems and settings.auth_required:
         for problem in problems:
             logger.warning("SECURITY: %s", problem)
-    # Ensure all ORM models are registered before create_all
-    import app.models.user  # noqa: F401
-    import app.models.tenant  # noqa: F401
-    import app.models.strategy  # noqa: F401
-    import app.models.agent_signal  # noqa: F401
-    import app.models.ai  # noqa: F401
-    import app.models.research  # noqa: F401
-    import app.models.research_v2  # noqa: F401
-    import app.models.research_extensions  # noqa: F401
-    import app.models.dryrun  # noqa: F401
-    import app.models.provider_config  # noqa: F401
-    import app.domain.strategy_group  # noqa: F401
-    import app.domain.shadow_strategy  # noqa: F401
-    import app.domain.archive  # noqa: F401
-    import app.domain.feature  # noqa: F401  # feature_snapshots
-    import app.domain.manipulation  # noqa: F401
-    import app.domain.paper_signal  # noqa: F401
-    import app.models.scanner  # noqa: F401
-    import app.models.v3_execution  # noqa: F401
-    import app.models.telemetry  # noqa: F401
-    init_db()
+    # Ensure all ORM models are registered before create_all / queries
+    register_all_models()
+    if should_init_db():
+        init_db()
     # Restore the manual "block new entries" lock; a restart must not re-enable
     # trading silently.
     from app.services.account_risk_firewall import AccountRiskFirewall
@@ -101,6 +85,9 @@ async def lifespan(app: FastAPI):
     # Heal credentials written before per-tenant key derivation.
     from app.services.providers.key_migration import reencrypt_legacy_provider_credentials
     reencrypt_legacy_provider_credentials()
+    # Bridge WebSocket broadcasts from the separate worker container via Redis Pub/Sub.
+    from app.routers.websocket import manager as ws_manager
+    await ws_manager.start_redis_bridge()
     # Background loops can run in-process (single-container) or in the
     # dedicated worker process (production compose).
     loops = None
@@ -112,6 +99,7 @@ async def lifespan(app: FastAPI):
     yield
     if loops is not None:
         await loops.stop()
+    await ws_manager.stop_redis_bridge()
 
 
 install_log_secret_redaction()
