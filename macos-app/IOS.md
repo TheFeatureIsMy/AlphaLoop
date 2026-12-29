@@ -47,25 +47,31 @@ xcodebuild -project AlphaLoopIOS.xcodeproj \
 Desktop-only authoring workflows (DAG Canvas, 90-day backtest grids, tenant
 billing/member/audit administration) are intentionally excluded from iOS.
 
-## Sideload / Third-Party Re-Signing (Unsigned Release IPA)
+## Automated OTA Signing, `itms-services://` Install & Bark Push
 
-For installing on a real iPhone via third-party signing tools (e.g. ESign /
-Feather / 万能签) without an Apple Developer signing account:
+The workflow [`.github/workflows/build-ios-ipa.yml`](../.github/workflows/build-ios-ipa.yml)
+automates end-to-end device delivery with zero Xcode on your local Mac:
 
-1. Run or download from the GitHub Actions workflow
-   **`Build iOS Unsigned IPA (Sideload / Re-Sign)`**
-   (`.github/workflows/build-ios-ipa.yml`).
-2. Download the `AlphaLoop-iOS-Unsigned-IPA` artifact (`AlphaLoop-latest-unsigned.ipa`).
-   It is a true `arm64` Release device binary with `APIBaseURL` pre-set to
-   `https://api.novspaceai.xyz` and an opaque 1024px Obsidian AppIcon.
-3. Import the `.ipa` into your signing tool, sign with your personal/enterprise
-   certificate, and install on iPhone.
-4. Notes for re-signed builds:
-   - **Keychain session persistence** and **Face ID** work out of the box (no
-     custom Keychain Access Group or special entitlements required).
-   - **Real-time updates** run via 15-second active foreground refresh; alerts
-     continue delivering via backend Telegram / WeCom / DingTalk / WxPusher
-     channels without requiring an Apple APNs certificate.
+1. Triggers automatically after `CI` succeeds on `main` (when `macos-app/`
+   changes) or manually via **Run workflow** (`workflow_dispatch`).
+2. Builds an `arm64` Release device binary pointing to `https://api.novspaceai.xyz`.
+3. Signs it using your certificate & provisioning profile stored in GitHub
+   **`production` Environment Secrets**:
+   - `IOS_P12_BASE64` — Base64-encoded `.p12` certificate
+   - `IOS_P12_PASSWORD` — `.p12` password
+   - `IOS_PROVISION_PROFILE_BASE64` — Base64-encoded `.mobileprovision`
+   - `BARK_URL` — your Bark push URL (e.g. `https://api.day.app/<key>`)
+   (Helper script: `bash scripts/prepare-ios-ota-secrets.sh cert.p12 profile.mobileprovision`)
+4. Automatically adapts `CFBundleIdentifier` & entitlements to match either
+   explicit or wildcard provisioning profiles.
+5. Publishes the signed `.ipa`, `manifest.plist`, `icon.png`, and an Obsidian
+   1-tap **`install.html`** (`itms-services://?action=download-manifest&url=...`)
+   to `https://api.novspaceai.xyz/ios-ota/`.
+6. Pushes a Time-Sensitive **Bark** notification straight to your iPhone — tap
+   it to open Safari and install in one tap.
+
+When signing secrets are not set, the workflow falls back cleanly to uploading
+an unsigned `arm64` `.ipa` artifact for manual sideloading.
 
 ## UI Tests
 

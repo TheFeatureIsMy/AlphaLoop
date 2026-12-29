@@ -240,3 +240,7 @@ app.include_router(v3_platform_router_module.router)
 # Superadmin Platform Observatory & Frontend Crash/Error Beacon
 from app.routers import platform_observatory as platform_observatory_router_module
 app.include_router(platform_observatory_router_module.router)
+
+# Public iOS OTA installer (/ios-ota/*)
+from app.routers import ios_ota as ios_ota_router_module
+app.include_router(ios_ota_router_module.router)

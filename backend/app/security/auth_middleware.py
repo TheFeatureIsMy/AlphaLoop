@@ -29,8 +29,9 @@ PUBLIC_PATHS = {
     "/api/v1/billing/plans",
     "/api/v1/billing/webhook",
     "/api/v2/execution/sidecar/fills",
+    "/ios-ota",
 }
-PUBLIC_PREFIXES = ("/auth/",)
+PUBLIC_PREFIXES = ("/auth/", "/ios-ota/")
 
 _UNAUTHORIZED_BODY = {
     "detail": "Not authenticated",

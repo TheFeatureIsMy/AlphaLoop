@@ -1,32 +1,70 @@
-name: Build iOS Unsigned IPA (Sideload / Re-Sign)
+name: Build & Publish iOS OTA IPA (Auto-Sign + Bark)
 
 on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: "Default production API Base URL baked into Release Info.plist"
+        description: "Production API Base URL baked into Release Info.plist"
         required: false
         default: "https://api.novspaceai.xyz"
       marketing_version:
         description: "CFBundleShortVersionString (e.g. 3.0.0)"
         required: false
         default: "3.0.0"
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
-    paths:
-      - "macos-app/AlphaLoop/**"
-      - "macos-app/AlphaLoopIOS/**"
-      - "macos-app/project.yml"
-      - ".github/workflows/build-ios-ipa.yml"
+
+permissions:
+  contents: read
 
 concurrency:
-  group: build-ios-ipa
+  group: build-ios-ota-ipa
   cancel-in-progress: true
 
 jobs:
-  build-unsigned-ipa:
-    name: Build arm64 Release Unsigned IPA
+  check-changes:
+    name: Check if iOS changed
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Decide whether to build iOS OTA
+        id: check
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${{ github.event.workflow_run.conclusion }}" != "success" ]]; then
+            echo "CI did not succeed; skipping iOS OTA build."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only HEAD~1 HEAD | grep -qE '^(macos-app/|scripts/generate-ios-ota-assets\.py|scripts/notify-bark-ios-ota\.py|\.github/workflows/build-ios-ipa\.yml)'; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No iOS files changed in latest commit; skipping iOS OTA build."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-sign:
+    name: Build & Sign arm64 Release IPA
+    needs: [check-changes]
+    if: ${{ needs.check-changes.outputs.should_run == 'true' }}
     runs-on: macos-15
+    environment: production
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+      ipa_filename: ${{ steps.sign.outputs.ipa_filename }}
+      bundle_id: ${{ steps.sign.outputs.bundle_id }}
+      version: ${{ steps.sign.outputs.version }}
+      build_number: ${{ steps.sign.outputs.build_number }}
+      commit_msg: ${{ steps.sign.outputs.commit_msg }}
     steps:
       - uses: actions/checkout@v4
 
@@ -37,7 +75,7 @@ jobs:
         working-directory: macos-app
         run: xcodegen generate --spec project.yml
 
-      - name: Build arm64 Release device app (unsigned)
+      - name: Build arm64 Release device app (unsigned base)
         working-directory: macos-app
         env:
           API_BASE_URL: ${{ inputs.api_base_url || 'https://api.novspaceai.xyz' }}
@@ -58,38 +96,203 @@ jobs:
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             build
 
-      - name: Package Payload into unsigned .ipa & verify arm64
-        working-directory: macos-app
+      - name: Sign with certificate & package OTA assets
+        id: sign
         env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_BUNDLE_ID_OVERRIDE: ${{ vars.IOS_BUNDLE_ID || '' }}
+          OTA_BASE_URL: ${{ vars.IOS_OTA_BASE_URL || 'https://api.novspaceai.xyz/ios-ota' }}
           MARKETING_VERSION: ${{ inputs.marketing_version || '3.0.0' }}
         run: |
-          APP_PATH=".ios-release/Build/Products/Release-iphoneos/AlphaLoopIOS.app"
-          if [ ! -d "$APP_PATH" ]; then
-            echo "::error::Built .app not found at $APP_PATH"
-            ls -la .ios-release/Build/Products/Release-iphoneos/ || true
+          set -euo pipefail
+          APP_SRC="macos-app/.ios-release/Build/Products/Release-iphoneos/AlphaLoopIOS.app"
+          if [ ! -d "$APP_SRC" ]; then
+            echo "::error::Built .app not found at $APP_SRC"
             exit 1
           fi
 
-          # Verify real arm64 iOS binary & baked APIBaseURL
-          file "$APP_PATH/AlphaLoopIOS"
-          /usr/libexec/PlistBuddy -c "Print :APIBaseURL" "$APP_PATH/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          file "$APP_SRC/AlphaLoopIOS"
+          COMMIT_MSG="$(git log -1 --pretty=%s | tr '\n' ' ' | cut -c1-120)"
+          OUT_DIR="macos-app/dist-ota"
+          WORK_DIR="$RUNNER_TEMP/ios-ota-work"
+          rm -rf "$OUT_DIR" "$WORK_DIR"
+          mkdir -p "$OUT_DIR" "$WORK_DIR/Payload"
+          cp -R "$APP_SRC" "$WORK_DIR/Payload/AlphaLoopIOS.app"
+          APP_DIR="$WORK_DIR/Payload/AlphaLoopIOS.app"
+          rm -rf "$APP_DIR/_CodeSignature"
 
-          rm -rf dist-ipa Payload
-          mkdir -p dist-ipa Payload
-          cp -R "$APP_PATH" Payload/AlphaLoopIOS.app
-          # Strip any stray code signature directory so third-party signers re-sign cleanly
-          rm -rf Payload/AlphaLoopIOS.app/_CodeSignature
-          IPA_NAME="AlphaLoop-v${MARKETING_VERSION}-b${GITHUB_RUN_NUMBER}-unsigned.ipa"
-          zip -qry "dist-ipa/${IPA_NAME}" Payload
-          cp "dist-ipa/${IPA_NAME}" "dist-ipa/AlphaLoop-latest-unsigned.ipa"
-          ls -lh dist-ipa/
-          shasum -a 256 "dist-ipa/${IPA_NAME}" > "dist-ipa/${IPA_NAME}.sha256"
-          cat "dist-ipa/${IPA_NAME}.sha256"
+          echo "version=${MARKETING_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "commit_msg=${COMMIT_MSG}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Unsigned IPA Artifact
+          if [[ -n "$IOS_P12_BASE64" && -n "$IOS_PROVISION_PROFILE_BASE64" ]]; then
+            SIGN_DIR="$RUNNER_TEMP/ios-sign"
+            mkdir -p "$SIGN_DIR"
+            echo "$IOS_P12_BASE64" | tr -d '\n\r ' | base64 --decode > "$SIGN_DIR/cert.p12"
+            echo "$IOS_PROVISION_PROFILE_BASE64" | tr -d '\n\r ' | base64 --decode > "$SIGN_DIR/profile.mobileprovision"
+
+            # Decode provisioning profile to inspect Team ID, App ID, and entitlements
+            security cms -D -i "$SIGN_DIR/profile.mobileprovision" > "$SIGN_DIR/profile.plist"
+            TEAM_ID=$(/usr/libexec/PlistBuddy -c "Print :TeamIdentifier:0" "$SIGN_DIR/profile.plist")
+            RAW_APP_ID=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "$SIGN_DIR/profile.plist")
+            PROFILE_BUNDLE_ID="${RAW_APP_ID#${TEAM_ID}.}"
+
+            if [[ "$PROFILE_BUNDLE_ID" == "*" ]]; then
+              FINAL_BUNDLE_ID="${IOS_BUNDLE_ID_OVERRIDE:-com.alphaloop.ios}"
+            elif [[ "$PROFILE_BUNDLE_ID" == *"*" ]]; then
+              PREFIX="${PROFILE_BUNDLE_ID%\*}"
+              FINAL_BUNDLE_ID="${IOS_BUNDLE_ID_OVERRIDE:-${PREFIX}alphaloop}"
+            else
+              FINAL_BUNDLE_ID="$PROFILE_BUNDLE_ID"
+            fi
+
+            echo "Resolved Team ID: $TEAM_ID"
+            echo "Resolved Bundle ID: $FINAL_BUNDLE_ID (profile: $RAW_APP_ID)"
+
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $FINAL_BUNDLE_ID" "$APP_DIR/Info.plist"
+            cp "$SIGN_DIR/profile.mobileprovision" "$APP_DIR/embedded.mobileprovision"
+
+            # Extract profile entitlements and resolve wildcard application-identifier if needed
+            /usr/libexec/PlistBuddy -x -c "Print :Entitlements" "$SIGN_DIR/profile.plist" > "$SIGN_DIR/entitlements.plist"
+            /usr/libexec/PlistBuddy -c "Set :application-identifier ${TEAM_ID}.${FINAL_BUNDLE_ID}" "$SIGN_DIR/entitlements.plist"
+            if /usr/libexec/PlistBuddy -c "Print :keychain-access-groups:0" "$SIGN_DIR/entitlements.plist" >/dev/null 2>&1; then
+              KAG=$(/usr/libexec/PlistBuddy -c "Print :keychain-access-groups:0" "$SIGN_DIR/entitlements.plist")
+              if [[ "$KAG" == *"*" ]]; then
+                /usr/libexec/PlistBuddy -c "Set :keychain-access-groups:0 ${TEAM_ID}.${FINAL_BUNDLE_ID}" "$SIGN_DIR/entitlements.plist"
+              fi
+            fi
+
+            # Create ephemeral keychain and import certificate
+            KEYCHAIN_PATH="$SIGN_DIR/build-ota.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 16)"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$SIGN_DIR/cert.p12" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+            SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk 'NR==1{print $2}')
+            if [[ -z "$SIGN_IDENTITY" ]]; then
+              echo "::error::No valid codesigning identity found in IOS_P12_BASE64"
+              security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true
+              exit 1
+            fi
+            echo "Signing with identity SHA-1: $SIGN_IDENTITY"
+
+            # Sign any embedded frameworks/extensions first, then main app bundle
+            if [ -d "$APP_DIR/Frameworks" ]; then
+              find "$APP_DIR/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) -print0 | \
+                xargs -0 -I {} codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "{}"
+            fi
+            codesign --force --sign "$SIGN_IDENTITY" \
+              --entitlements "$SIGN_DIR/entitlements.plist" \
+              --timestamp=none \
+              --generate-entitlement-der \
+              "$APP_DIR"
+            codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+            IPA_NAME="AlphaLoop-v${MARKETING_VERSION}-b${GITHUB_RUN_NUMBER}-signed.ipa"
+            (cd "$WORK_DIR" && zip -qry "$GITHUB_WORKSPACE/$OUT_DIR/$IPA_NAME" Payload)
+
+            SHA256=$(shasum -a 256 "$OUT_DIR/$IPA_NAME" | awk '{print $1}')
+            SIZE_BYTES=$(stat -f%z "$OUT_DIR/$IPA_NAME")
+            SIZE_MB=$(python3 -c "print(f'{${SIZE_BYTES}/1024/1024:.2f} MB')")
+            cp macos-app/AlphaLoopIOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png "$OUT_DIR/icon.png"
+
+            python3 scripts/generate-ios-ota-assets.py \
+              --out-dir "$OUT_DIR" \
+              --base-url "$OTA_BASE_URL" \
+              --ipa-filename "$IPA_NAME" \
+              --bundle-id "$FINAL_BUNDLE_ID" \
+              --version "$MARKETING_VERSION" \
+              --build-number "$GITHUB_RUN_NUMBER" \
+              --commit-sha "$GITHUB_SHA" \
+              --commit-msg "$COMMIT_MSG" \
+              --sha256 "$SHA256" \
+              --size-mb "$SIZE_MB"
+
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "ipa_filename=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+            echo "bundle_id=${FINAL_BUNDLE_ID}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::IOS_P12_BASE64 / IOS_PROVISION_PROFILE_BASE64 not configured; producing unsigned IPA artifact."
+            IPA_NAME="AlphaLoop-v${MARKETING_VERSION}-b${GITHUB_RUN_NUMBER}-unsigned.ipa"
+            (cd "$WORK_DIR" && zip -qry "$GITHUB_WORKSPACE/$OUT_DIR/$IPA_NAME" Payload)
+            cp "$OUT_DIR/$IPA_NAME" "$OUT_DIR/AlphaLoop-latest-unsigned.ipa"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "ipa_filename=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+            echo "bundle_id=com.alphaloop.ios" >> "$GITHUB_OUTPUT"
+          fi
+          ls -lh "$OUT_DIR"
+
+      - name: Clean up temporary signing keychain & secrets
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/ios-sign/build-ota.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/ios-sign/build-ota.keychain-db" || true
+          fi
+          rm -rf "$RUNNER_TEMP/ios-sign" "$RUNNER_TEMP/ios-ota-work"
+
+      - name: Upload iOS IPA / OTA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AlphaLoop-iOS-Unsigned-IPA
-          path: macos-app/dist-ipa/*.ipa
+          name: AlphaLoop-iOS-OTA-Package
+          path: macos-app/dist-ota/*
           retention-days: 30
+
+  publish-ota-and-bark:
+    name: Publish HTTPS OTA & Notify iPhone via Bark
+    needs: [build-and-sign]
+    if: ${{ needs.build-and-sign.outputs.signed == 'true' }}
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      OTA_BASE_URL: ${{ vars.IOS_OTA_BASE_URL || 'https://api.novspaceai.xyz/ios-ota' }}
+      IPA_FILENAME: ${{ needs.build-and-sign.outputs.ipa_filename }}
+      APP_VERSION: ${{ needs.build-and-sign.outputs.version }}
+      BUILD_NUM: ${{ needs.build-and-sign.outputs.build_number }}
+      COMMIT_MSG: ${{ needs.build-and-sign.outputs.commit_msg }}
+      BARK_URL: ${{ secrets.BARK_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download signed OTA package
+        uses: actions/download-artifact@v4
+        with:
+          name: AlphaLoop-iOS-OTA-Package
+          path: dist-ota
+
+      - name: Upload OTA assets to ECS (/opt/alphaloop/deploy-state/ios-ota)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.ECS_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ vars.ECS_SSH_PORT || '22' }}" -H "${{ secrets.ECS_HOST }}" >> ~/.ssh/known_hosts
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          SCP_OPTS="-i ~/.ssh/id_deploy -P ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
+
+          ssh $SSH_OPTS "$TARGET" "mkdir -p /opt/alphaloop/deploy-state/ios-ota"
+          scp $SCP_OPTS dist-ota/* "${TARGET}:/opt/alphaloop/deploy-state/ios-ota/"
+
+          # Keep latest 3 signed IPAs to prevent disk bloat
+          ssh $SSH_OPTS "$TARGET" "cd /opt/alphaloop/deploy-state/ios-ota && ls -1t AlphaLoop-*-signed.ipa | tail -n +4 | xargs -r rm -f && ls -lh"
+
+      - name: Verify public HTTPS OTA endpoints
+        run: |
+          curl -fsS --retry 5 --retry-delay 2 "${OTA_BASE_URL}/manifest.plist" | grep -q "software-package"
+          curl -fsS --retry 5 --retry-delay 2 "${OTA_BASE_URL}/install.html" | grep -q "itms-services://"
+
+      - name: Send Bark Push Notification to iPhone
+        run: |
+          python3 scripts/notify-bark-ios-ota.py \
+            --title "AlphaLoop iOS v${APP_VERSION} (#${BUILD_NUM}) 可安装" \
+            --body "点击打开 Safari 一键安装 · ${COMMIT_MSG}" \
+            --url "${OTA_BASE_URL}/install.html" \
+            --icon "${OTA_BASE_URL}/icon.png" \
+            --group "AlphaLoop-iOS"

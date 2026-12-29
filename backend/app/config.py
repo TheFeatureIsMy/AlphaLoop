@@ -150,6 +150,9 @@ class Settings(BaseSettings):
     compute_cloudrun_secret: str = ""
     compute_cloudrun_timeout_s: float = 120.0
 
+    # Directory containing signed iOS OTA artifacts (manifest.plist, .ipa, install.html)
+    ios_ota_dir: str = "/var/lib/alphaloop/deploy/ios-ota"
+
     log_level: str = "INFO"
     log_format: str = "json"
 
