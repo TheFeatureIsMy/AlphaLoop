@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter
 
 from app.config import settings
@@ -32,15 +34,21 @@ async def _redis_ready() -> bool:
                 pass
 
 
+async def _freqtrade_ready() -> bool:
+    try:
+        return bool(await freqtrade_client.ping())
+    except Exception:
+        return False
+
+
 @router.get("/readiness", response_model=ReadinessResponse)
 async def readiness():
     """Deploy probe: DB and Redis are required, Freqtrade is reported separately."""
-    db_ok = check_db()
-    redis_ok = await _redis_ready()
-    try:
-        freqtrade_ok = await freqtrade_client.ping()
-    except Exception:
-        freqtrade_ok = False
+    db_ok, redis_ok, freqtrade_ok = await asyncio.gather(
+        asyncio.to_thread(check_db),
+        _redis_ready(),
+        _freqtrade_ready(),
+    )
 
     reasons: list[str] = []
     if not db_ok:

@@ -151,14 +151,14 @@ def get_command_queue(
 
 
 @router.get("/dependencies")
-async def get_dependencies():
+def get_dependencies():
     from app.services.dependency_checker import check_all_dependencies
 
     return check_all_dependencies()
 
 
 @router.get("/fast-track-health")
-async def get_fast_track_health():
+def get_fast_track_health():
     """Fast-track latency / data-freshness health for the Structure page."""
     import time
 
@@ -364,7 +364,7 @@ def _extract_image_tag(image_ref: str | None) -> str:
 
 
 @router.get("/release-status")
-async def get_release_status():
+def get_release_status():
     """Return running backend release metadata plus live/last deploy progress from deploy-release.sh."""
     import json
     from pathlib import Path

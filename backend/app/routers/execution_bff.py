@@ -605,7 +605,7 @@ async def force_close_all_positions(
 # ---------------------------------------------------------------------------
 
 @router.get("/trades/{trade_id}/trace")
-async def get_trade_source_trace(
+def get_trade_source_trace(
     trade_id: str,
     db: Session = Depends(get_db),
     _admin=Depends(require_tenant_admin),
@@ -737,7 +737,7 @@ async def get_trade_source_trace(
 
 
 @router.post("/trades/{trade_id}/labels")
-async def add_trade_review_label(
+def add_trade_review_label(
     trade_id: str,
     body: dict,
     db: Session = Depends(get_db),
@@ -789,7 +789,7 @@ async def add_trade_review_label(
 
 
 @router.get("/trades/{trade_id}/labels")
-async def get_trade_labels(
+def get_trade_labels(
     trade_id: str,
     db: Session = Depends(get_db),
     _admin=Depends(require_tenant_admin),
@@ -819,7 +819,7 @@ async def get_trade_labels(
 
 
 @router.get("/trades/{trade_id}/review")
-async def get_trade_review(
+def get_trade_review(
     trade_id: str,
     db: Session = Depends(get_db),
     _admin=Depends(require_tenant_admin),

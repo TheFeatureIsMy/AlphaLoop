@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 @router.get("/bus", response_model=ReconciliationBusResponse)
-async def get_reconciliation_bus(db: Session = Depends(get_db)):
+def get_reconciliation_bus(db: Session = Depends(get_db)):
     try:
         from app.domain.command import CommandBusCommand
         from app.domain.reconciliation import ReconciliationEvent
@@ -88,7 +88,7 @@ async def get_reconciliation_bus(db: Session = Depends(get_db)):
 
 
 @router.get("/runs")
-async def get_reconciliation_runs(db: Session = Depends(get_db)):
+def get_reconciliation_runs(db: Session = Depends(get_db)):
     try:
         from app.domain.reconciliation import ReconciliationEvent
 
@@ -119,7 +119,7 @@ async def get_reconciliation_runs(db: Session = Depends(get_db)):
 
 
 @router.post("/runs/{run_id}/retry")
-async def retry_reconciliation_run(run_id: str, db: Session = Depends(get_db)):
+def retry_reconciliation_run(run_id: str, db: Session = Depends(get_db)):
     try:
         from app.services.reconciliation_service import ReconciliationService
 
@@ -132,7 +132,7 @@ async def retry_reconciliation_run(run_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/retry")
-async def retry_reconciliation_batch(db: Session = Depends(get_db)):
+def retry_reconciliation_batch(db: Session = Depends(get_db)):
     try:
         from app.services.reconciliation_service import ReconciliationService
 

@@ -54,13 +54,13 @@ def _save_routing_rules(rules: list[dict[str, str]]) -> None:
 
 
 @router.get("/routing-rules")
-async def get_routing_rules():
+def get_routing_rules():
     """Get AI task routing rules (task→provider mapping)."""
     return {"rules": _load_routing_rules()}
 
 
 @router.put("/routing-rules")
-async def update_routing_rules(body: RoutingRuleUpdateRequest):
+def update_routing_rules(body: RoutingRuleUpdateRequest):
     """Update AI task routing rules."""
     rules = [r.model_dump() for r in body.rules]
     _save_routing_rules(rules)
@@ -103,13 +103,13 @@ def _save_privacy_rules(rules: list[dict[str, Any]]) -> None:
 
 
 @router.get("/privacy-rules")
-async def get_privacy_rules():
+def get_privacy_rules():
     """Get data privacy rules for AI processing."""
     return {"rules": _load_privacy_rules()}
 
 
 @router.put("/privacy-rules")
-async def update_privacy_rules(body: PrivacyRulesUpdateRequest):
+def update_privacy_rules(body: PrivacyRulesUpdateRequest):
     """Update data privacy rules."""
     rules = [r.model_dump() for r in body.rules]
     _save_privacy_rules(rules)
@@ -120,7 +120,7 @@ async def update_privacy_rules(body: PrivacyRulesUpdateRequest):
 
 
 @router.get("/models/status")
-async def models_status():
+def models_status():
     """Check which ML models are loaded / available."""
     statuses: dict[str, Any] = {}
 

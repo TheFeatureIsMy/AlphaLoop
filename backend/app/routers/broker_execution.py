@@ -73,7 +73,7 @@ async def get_broker_status(
 
 
 @router.get("/signal-push/config")
-async def get_signal_push_settings(
+def get_signal_push_settings(
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
@@ -86,7 +86,7 @@ async def get_signal_push_settings(
 
 
 @router.put("/signal-push/config")
-async def update_signal_push_settings(
+def update_signal_push_settings(
     body: SignalPushConfigUpdate,
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
