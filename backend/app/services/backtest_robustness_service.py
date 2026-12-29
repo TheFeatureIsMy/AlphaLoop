@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 from sqlalchemy.orm import Session
 
+from app.services.compute_client import compute_client
 from app.services.universe_backtest_service import UniverseBacktestService
 
 
@@ -72,8 +73,25 @@ def run_robustness_suite(
             "data_source_mode": ds_mode,
         }
 
-    stake = round((initial_capital * 0.99) / max(1, max_open_trades), 2)
     split = max(0.5, min(float(is_ratio or 0.7), 0.85))
+    if compute_client.is_enabled:
+        remote_result = compute_client.run_robustness(
+            dsl=dsl,
+            candles_map=candles_map,
+            timeframe=tf,
+            data_source_mode=ds_mode,
+            initial_capital=initial_capital,
+            max_open_trades=max_open_trades,
+            fee=fee,
+            slippage_bps=slippage_bps,
+            is_ratio=split,
+            stoploss_grid=stoploss_grid,
+            take_profit_grid=take_profit_grid,
+        )
+        if remote_result is not None:
+            return remote_result
+
+    stake = round((initial_capital * 0.99) / max(1, max_open_trades), 2)
     is_candles = _slice_candles(candles_map, 0.0, split)
     oos_candles = _slice_candles(candles_map, split, 1.0)
 

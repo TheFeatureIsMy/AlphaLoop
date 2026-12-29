@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from app.services import factor_research as fr
+from app.services.compute_client import compute_client
 
 # Serialize CPU/memory-heavy Qlib training so concurrent calls never spike container RAM
 # or starve FastAPI's asyncio event loop (/readiness stays sub-20ms).
@@ -474,6 +475,17 @@ class QlibAlpha158Engine:
                 "message": f"仅拉取到 {len(ohlcv_map)}/{len(clean_universe)} 只标的的有效日线行情（至少需要 {self.MIN_UNIVERSE} 只）",
             }
 
+        if compute_client.is_enabled:
+            remote_res = await compute_client.run_qlib_rank(
+                ohlcv_map=ohlcv_map,
+                market=market,
+                period=period,
+                forward_days=forward_days,
+                train_ratio=train_ratio,
+            )
+            if remote_res is not None:
+                return remote_res
+
         async with _QLIB_COMPUTE_SEM:
             return await asyncio.to_thread(
                 self._compute_and_rank_sync,
@@ -514,6 +526,7 @@ class QlibAdapter:
             "engine": "qlib_alpha158_lightgbm" if lgb_ok else "qlib_alpha158_ridge",
             "lightgbm_available": lgb_ok,
             "pyqlib_native_available": self.available,
+            "cloud_run_enabled": compute_client.is_enabled,
             "alpha158_feature_count": len(ALPHA158_FEATURE_DESC),
             "supported_markets": ["crypto", "a_share", "hk_stock", "us_stock"],
         }
