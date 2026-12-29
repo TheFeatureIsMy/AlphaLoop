@@ -3,14 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
 import { AppSidebar } from "@/components/shell/AppSidebar";
-import { CommandPalette } from "@/components/shell/CommandPalette";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { GlobalStatusBar } from "@/components/shell/GlobalStatusBar";
 import { ReleaseUpdateBanner } from "@/components/shell/ReleaseUpdateBanner";
-import { LiveIgnitionDrawer } from "@/components/shell/LiveIgnitionDrawer";
 import { PageHeader } from "@/components/shell/PageHeader";
 import { VoltTickerTape } from "@/components/shell/VoltTickerTape";
-import { InviteAcceptPage, LoginPage } from "@/features/auth";
 import { ActiveContextProvider } from "@/lib/activeContext";
 import { getAuthToken } from "@/lib/api";
 import { MarketScopeProvider } from "@/lib/market";
@@ -18,40 +15,37 @@ import { ALL_ROUTES } from "@/lib/nav";
 import { ThesisProvider } from "@/lib/thesisStore";
 import { ToastProvider } from "@/lib/toast";
 import { ZenProvider } from "@/lib/zen";
-import { LandingPage } from "@/pages/Landing/LandingPage";
 import { useTheme } from "@/theme/ThemeProvider";
+
+const CommandPalette = lazy(() =>
+  import("@/components/shell/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+const LiveIgnitionDrawer = lazy(() =>
+  import("@/components/shell/LiveIgnitionDrawer").then((m) => ({ default: m.LiveIgnitionDrawer }))
+);
+const LandingPage = lazy(() =>
+  import("@/pages/Landing/LandingPage").then((m) => ({ default: m.LandingPage }))
+);
+const LoginPage = lazy(() =>
+  import("@/features/auth/LoginPage").then((m) => ({ default: m.LoginPage }))
+);
+const InviteAcceptPage = lazy(() =>
+  import("@/features/auth/InviteAcceptPage").then((m) => ({ default: m.InviteAcceptPage }))
+);
 
 const DesignPreviews = import.meta.env.DEV
   ? lazy(() => import("@/pages/Previews/DesignPreviews"))
   : null;
 
-const CombatTerminalPage = lazy(() =>
-  import("@/features/workbenches").then((m) => ({ default: m.CombatTerminalPage }))
-);
-const QuantFactoryPage = lazy(() =>
-  import("@/features/workbenches").then((m) => ({ default: m.QuantFactoryPage }))
-);
-const TradeRiskPage = lazy(() =>
-  import("@/features/workbenches").then((m) => ({ default: m.TradeRiskPage }))
-);
-const ResearchStatsPage = lazy(() =>
-  import("@/features/workbenches").then((m) => ({ default: m.ResearchStatsPage }))
-);
-const JournalWorkbenchPage = lazy(() =>
-  import("@/features/workbenches").then((m) => ({ default: m.JournalWorkbenchPage }))
-);
-const SettingsHubPage = lazy(() =>
-  import("@/features/workbenches").then((m) => ({ default: m.SettingsHubPage }))
-);
-const AIEnginePage = lazy(() =>
-  import("@/features/workbenches").then((m) => ({ default: m.AIEnginePage }))
-);
-const KnowledgeVaultPage = lazy(() =>
-  import("@/features/knowledge").then((m) => ({ default: m.KnowledgeVaultPage }))
-);
-const ManipulationRadarPage = lazy(() =>
-  import("@/features/manipulation").then((m) => ({ default: m.ManipulationRadarPage }))
-);
+const CombatTerminalPage = lazy(() => import("@/features/workbenches/CombatTerminalPage"));
+const QuantFactoryPage = lazy(() => import("@/features/workbenches/QuantFactoryPage"));
+const TradeRiskPage = lazy(() => import("@/features/workbenches/TradeRiskPage"));
+const ResearchStatsPage = lazy(() => import("@/features/workbenches/ResearchStatsPage"));
+const JournalWorkbenchPage = lazy(() => import("@/features/workbenches/JournalWorkbenchPage"));
+const SettingsHubPage = lazy(() => import("@/features/workbenches/SettingsHubPage"));
+const AIEnginePage = lazy(() => import("@/features/workbenches/AIEnginePage"));
+const KnowledgeVaultPage = lazy(() => import("@/features/knowledge/KnowledgeVaultPage"));
+const ManipulationRadarPage = lazy(() => import("@/features/manipulation/ManipulationRadarPage"));
 
 function PageLoader() {
   return (
@@ -226,12 +220,20 @@ function ShellFrame({
         </div>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        onOpenIgnition={() => setIgnitionOpen(true)}
-      />
-      <LiveIgnitionDrawer open={ignitionOpen} onClose={() => setIgnitionOpen(false)} />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            onOpenIgnition={() => setIgnitionOpen(true)}
+          />
+        </Suspense>
+      )}
+      {ignitionOpen && (
+        <Suspense fallback={null}>
+          <LiveIgnitionDrawer open={ignitionOpen} onClose={() => setIgnitionOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 
@@ -315,29 +317,37 @@ export default function App() {
   const inviteToken = new URLSearchParams(window.location.search).get("invite_token");
   if (inviteToken) {
     return (
-      <InviteAcceptPage
-        token={inviteToken}
-        onDone={(loggedIn) => {
-          window.history.replaceState({}, "", "/");
-          setLaunched(true);
-          setAuthed(Boolean(loggedIn));
-        }}
-      />
+      <Suspense fallback={<PageLoader />}>
+        <InviteAcceptPage
+          token={inviteToken}
+          onDone={(loggedIn) => {
+            window.history.replaceState({}, "", "/");
+            setLaunched(true);
+            setAuthed(Boolean(loggedIn));
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (!launched) {
     return (
-      <LandingPage
-        onDone={() => {
-          sessionStorage.setItem("alphaloop-launched", "1");
-          setLaunched(true);
-        }}
-      />
+      <Suspense fallback={<PageLoader />}>
+        <LandingPage
+          onDone={() => {
+            sessionStorage.setItem("alphaloop-launched", "1");
+            setLaunched(true);
+          }}
+        />
+      </Suspense>
     );
   }
   if (!preview && !authed) {
-    return <LoginPage onSuccess={() => setAuthed(true)} />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <LoginPage onSuccess={() => setAuthed(true)} />
+      </Suspense>
+    );
   }
   return (
     <BrowserRouter>
