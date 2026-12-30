@@ -7,8 +7,6 @@ import {
   Cpu,
   Layers,
   Menu,
-  Pause,
-  Play,
   RefreshCw,
   Shield,
   ShieldAlert,
@@ -17,7 +15,14 @@ import {
   Sparkles,
   TrendingUp,
 } from "lucide-react";
+import BorderGlow from "@/components/BorderGlow";
 import CountUp from "@/components/CountUp";
+import RubberSegment from "@/components/RubberSegment";
+import SpotlightCard from "@/components/SpotlightCard";
+import SquishSwitch from "@/components/SquishSwitch";
+import StatusMark from "@/components/StatusMark";
+import ClickSpark from "@/components/reactbits/ClickSpark/ClickSpark";
+import { EquityChartV5, type ChartPoint, type EquityChartHover } from "@/components/charts/EquityChartV5";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard, VoltCardTitle } from "@/components/shell/VoltCard";
@@ -46,8 +51,6 @@ import { useTheme } from "@/theme/ThemeProvider";
 
 type DetailTab = "positions" | "orders" | "fills";
 
-const TAB_SPRING = { type: "spring" as const, stiffness: 460, damping: 36 };
-
 function formatUsd(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return "--";
   const sign = v < 0 ? "-" : "";
@@ -66,76 +69,66 @@ function formatSignedUsd(v: number | null | undefined): string {
   })}`;
 }
 
-function TerminalEquityCurve({ points, isCyber }: { points: number[]; isCyber: boolean }) {
-  const w = 640;
-  const h = 132;
-  const padY = 14;
-
-  if (points.length < 2) {
+function CockpitEquityPanel({
+  series,
+  isCyber,
+  hover,
+  onHover,
+}: {
+  series: ChartPoint[];
+  isCyber: boolean;
+  hover: EquityChartHover | null;
+  onHover: (h: EquityChartHover | null) => void;
+}) {
+  if (series.length < 2) {
     return (
       <div
         className={cn(
-          "relative flex h-[132px] flex-col items-center justify-center overflow-hidden border border-border bg-surface/50 px-4 text-center",
+          "relative flex h-[156px] flex-col items-center justify-center overflow-hidden border border-border bg-surface/45 px-4 text-center",
           isCyber ? "rounded-[4px]" : "rounded-[10px]"
         )}
       >
-        <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full opacity-25">
-          {[32, 66, 100].map((y) => (
-            <line key={y} x1="0" y1={y} x2={w} y2={y} stroke="var(--border-hover)" strokeDasharray="3 5" strokeWidth="1" />
-          ))}
-          <path d={`M 0,88 Q 160,84 320,76 T ${w},66`} fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeDasharray="4 4" />
-        </svg>
-        <span className="relative z-10 font-mono text-[11px] font-semibold tracking-wide text-text-2">
+        <div
+          className="pointer-events-none absolute inset-0 opacity-45"
+          style={{
+            backgroundImage: "radial-gradient(var(--grid-dot) 1px, transparent 1px)",
+            backgroundSize: "16px 16px",
+          }}
+        />
+        <span className="relative z-10 font-mono text-[11px] font-semibold tracking-wider text-text-2">
           AWAITING FIRST SETTLEMENT · 净值曲线就绪
         </span>
-        <span className="relative z-10 mt-1 text-[11px] text-text-3">
-          策略产生首笔成交或结算后自动绘制实时资金曲线
+        <span className="relative z-10 mt-1 text-[11.5px] text-text-3">
+          策略产生首笔成交或结算后自动启用 TradingView 交互式资金曲线
         </span>
       </div>
     );
   }
 
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const span = Math.max(max - min, 1);
-  const pts = points.map((v, idx) => {
-    const x = (idx / (points.length - 1)) * w;
-    const y = h - padY - ((v - min) / span) * (h - padY * 2);
-    return { x, y };
-  });
-  const coords = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`);
-  const last = pts[pts.length - 1];
-  const rising = points[points.length - 1] >= points[0];
-  const stroke = rising ? "var(--bull)" : "var(--bear)";
-  const areaD = `M 0,${h} L ${coords.join(" L ")} L ${w},${h} Z`;
-  const lineD = `M ${coords.join(" L ")}`;
+  const positive = series[series.length - 1].value >= series[0].value;
+  const hoverVal = hover ? Object.values(hover.values)[0] : undefined;
 
   return (
     <div
       className={cn(
-        "relative h-[132px] w-full overflow-hidden border border-border bg-surface/45",
+        "relative overflow-hidden border border-border bg-card/85",
         isCyber ? "rounded-[4px]" : "rounded-[10px]"
       )}
     >
-      <div className="pointer-events-none absolute top-2 left-2.5 z-10 flex items-center gap-3 font-mono text-[10px] text-text-3">
-        <span>H {formatUsd(max)}</span>
-        <span>L {formatUsd(min)}</span>
-      </div>
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-full w-full">
-        <defs>
-          <linearGradient id="voltCockpitEqFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={stroke} stopOpacity="0.24" />
-            <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
-        {[34, 66, 98].map((y) => (
-          <line key={y} x1="0" y1={y} x2={w} y2={y} stroke="var(--border)" strokeDasharray="3 5" strokeWidth="1" />
-        ))}
-        <path d={areaD} fill="url(#voltCockpitEqFill)" />
-        <path d={lineD} fill="none" stroke={stroke} strokeWidth="2.2" vectorEffect="non-scaling-stroke" />
-        <circle cx={last.x} cy={last.y} r="4.5" fill={stroke} />
-        <circle cx={last.x} cy={last.y} r="10" fill={stroke} opacity="0.2" />
-      </svg>
+      {hover && hoverVal != null && (
+        <div className="pointer-events-none absolute top-2 left-2.5 z-20 inline-flex items-center gap-2 rounded-[6px] border border-border bg-bg/90 px-2 py-0.5 font-mono text-[10.5px] backdrop-blur-md">
+          <span className="text-text-3">{hover.date}</span>
+          <strong className="text-accent-text tnum">{formatUsd(hoverVal)}</strong>
+        </div>
+      )}
+      <EquityChartV5
+        mode="equity"
+        primaryData={series}
+        positive={positive}
+        height={156}
+        valueSuffix=""
+        onHover={onHover}
+      />
     </div>
   );
 }
@@ -148,6 +141,7 @@ export default function AILiteCockpitPage() {
   const { accountMode, setAccountMode } = useActiveContext();
 
   const [detailTab, setDetailTab] = useState<DetailTab>("positions");
+  const [chartHover, setChartHover] = useState<EquityChartHover | null>(null);
 
   const isPaper = accountMode === "paper";
   const effectiveAccountMode =
@@ -204,13 +198,21 @@ export default function AILiteCockpitPage() {
       riskOverview?.emergency_locked
   );
 
-  const chartPoints = useMemo(() => {
+  const chartSeries = useMemo<ChartPoint[]>(() => {
     const jPoints = (journalOverview?.equity_curve ?? [])
-      .map((p) => (isPaper ? p.paper_equity_usd : p.total_equity_usd))
-      .filter((v) => Number.isFinite(v) && v > 0);
+      .map((p) => ({
+        date: p.date,
+        value: isPaper ? p.paper_equity_usd : p.total_equity_usd,
+      }))
+      .filter((p) => Boolean(p.date) && Number.isFinite(p.value) && p.value > 0);
     if (jPoints.length >= 2) return jPoints;
-    return (eqCurve ?? []).map((p) => p.value).filter((v) => Number.isFinite(v) && v > 0);
+    return (eqCurve ?? [])
+      .map((p) => ({ date: p.date, value: p.value }))
+      .filter((p) => Boolean(p.date) && Number.isFinite(p.value) && p.value > 0);
   }, [journalOverview, eqCurve, isPaper]);
+
+  const accentHex = isCyber ? "#00ff9d" : "#d8ff3d";
+  const accentHsl = isCyber ? "157 100 50" : "72 100 62";
 
   const openPositions = useMemo(() => {
     if (isPaper) {
@@ -374,10 +376,19 @@ export default function AILiteCockpitPage() {
 
       {/* Main Content Container */}
       <div className="mx-auto flex w-full max-w-[1360px] flex-1 flex-col gap-5 px-4 py-5 pb-24 lg:px-6">
-        {/* ── 1. VOLT / CYBER PORTFOLIO TELEMETRY HERO ── */}
-        <VoltCard voltBorder circuit spotlight className="p-5">
-          <div className="grid items-center gap-5 lg:grid-cols-12">
-            {/* Left: Primary Account Equity + Telemetry Strip */}
+        {/* ── 1. REACTBITS BORDERGLOW PORTFOLIO TELEMETRY HERO ── */}
+        <BorderGlow
+          glowColor={accentHsl}
+          backgroundColor={isCyber ? "#0f1014" : "#121216"}
+          borderRadius={isCyber ? 8 : 16}
+          glowRadius={36}
+          glowIntensity={0.62}
+          fillOpacity={0.22}
+          colors={isCyber ? ["#00ff9d", "#38bdf8", "#a855f7"] : ["#d8ff3d", "#3df584", "#8b7cff"]}
+          className="w-full"
+        >
+          <div className="grid items-center gap-5 p-5 lg:grid-cols-12">
+            {/* Left: Primary Account Equity + ReactBits Spotlight Telemetry Strip */}
             <div className="flex flex-col justify-between gap-4 lg:col-span-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -408,9 +419,15 @@ export default function AILiteCockpitPage() {
                 </span>
               </div>
 
-              {/* 3-Column Telemetry Sub-Strip */}
+              {/* 3-Column ReactBits SpotlightCard Telemetry Sub-Strip */}
               <div className="grid grid-cols-3 gap-2.5">
-                <div className={cn("border border-border bg-surface/70 px-3 py-2.5", isCyber ? "rounded-[4px]" : "rounded-[10px]")}>
+                <SpotlightCard
+                  spotlightColor={unrealizedPnl >= 0 ? "#3df584" : "#ff4d6d"}
+                  intensity={0.14}
+                  spotlightSize={160}
+                  borderGlow={0.5}
+                  className={cn("!p-3 !shadow-none", isCyber ? "!rounded-[4px]" : "!rounded-[10px]")}
+                >
                   <div className="font-mono text-[10px] uppercase tracking-wider text-text-3">浮盈 / 已实现</div>
                   <div className={cn("mt-1 font-mono text-[13.5px] font-bold tnum", unrealizedPnl >= 0 ? "text-bull" : "text-bear")}>
                     {formatSignedUsd(unrealizedPnl)}
@@ -418,9 +435,15 @@ export default function AILiteCockpitPage() {
                   <div className="mt-0.5 font-mono text-[10px] text-text-3 tnum">
                     实结 {formatSignedUsd(realizedPnl)}
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className={cn("border border-border bg-surface/70 px-3 py-2.5", isCyber ? "rounded-[4px]" : "rounded-[10px]")}>
+                <SpotlightCard
+                  spotlightColor={accentHex}
+                  intensity={0.14}
+                  spotlightSize={160}
+                  borderGlow={0.5}
+                  className={cn("!p-3 !shadow-none", isCyber ? "!rounded-[4px]" : "!rounded-[10px]")}
+                >
                   <div className="font-mono text-[10px] uppercase tracking-wider text-text-3">在跑策略 / 持仓</div>
                   <div className="mt-1 font-mono text-[13.5px] font-bold text-text tnum">
                     {activeDepCount} <span className="text-[11px] font-normal text-text-3">/ {deployments.length}</span>
@@ -428,9 +451,15 @@ export default function AILiteCockpitPage() {
                   <div className="mt-0.5 font-mono text-[10px] text-text-3 tnum">
                     {openPositions.length} 持仓 · {openOrders.length} 挂单
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className={cn("border border-border bg-surface/70 px-3 py-2.5", isCyber ? "rounded-[4px]" : "rounded-[10px]")}>
+                <SpotlightCard
+                  spotlightColor={maxDrawdown > 5 ? "#ff4d6d" : "#3df584"}
+                  intensity={0.14}
+                  spotlightSize={160}
+                  borderGlow={0.5}
+                  className={cn("!p-3 !shadow-none", isCyber ? "!rounded-[4px]" : "!rounded-[10px]")}
+                >
                   <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-text-3">
                     <span>胜率 / 回撤</span>
                     <span className={maxDrawdown > 5 ? "text-bear" : "text-bull"}>
@@ -443,31 +472,38 @@ export default function AILiteCockpitPage() {
                   <div className="volt-bar mt-1.5">
                     <i className="volt-bar-fill" style={{ width: `${ddMeterPct}%` }} />
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
             </div>
 
-            {/* Right: Live Equity Curve + Quick AI Trigger */}
+            {/* Right: Real Interactive TradingView EquityChartV5 + ClickSpark AI Trigger */}
             <div className="flex flex-col gap-2.5 lg:col-span-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <VoltCardTitle icon={<TrendingUp />}>实时净值曲线</VoltCardTitle>
                 <div className="flex items-center gap-2">
-                  <VoltButton
-                    size="sm"
-                    variant={pendingApprovalCount > 0 ? "accent" : "secondary"}
-                    icon={<Sparkles />}
-                    onClick={() => setCopilotOpen(true)}
-                  >
-                    {pendingApprovalCount > 0 ? `AI 待审批 (${pendingApprovalCount})` : "唤醒 AI 管家"}
-                  </VoltButton>
+                  <ClickSpark sparkColor={accentHex} sparkCount={8} sparkRadius={18}>
+                    <VoltButton
+                      size="sm"
+                      variant={pendingApprovalCount > 0 ? "accent" : "secondary"}
+                      icon={<Sparkles />}
+                      onClick={() => setCopilotOpen(true)}
+                    >
+                      {pendingApprovalCount > 0 ? `AI 待审批 (${pendingApprovalCount})` : "唤醒 AI 管家"}
+                    </VoltButton>
+                  </ClickSpark>
                 </div>
               </div>
-              <TerminalEquityCurve points={chartPoints} isCyber={isCyber} />
+              <CockpitEquityPanel
+                series={chartSeries}
+                isCyber={isCyber}
+                hover={chartHover}
+                onHover={setChartHover}
+              />
             </div>
           </div>
-        </VoltCard>
+        </BorderGlow>
 
-        {/* ── 2. RUNNING STRATEGIES MATRIX ── */}
+        {/* ── 2. RUNNING STRATEGIES MATRIX (REACTBITS SPOTLIGHT + SQUISHSWITCH + STATUSMARK) ── */}
         <VoltCard className="p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -477,16 +513,18 @@ export default function AILiteCockpitPage() {
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <VoltButton
-                size="sm"
-                variant="accent"
-                icon={<Sparkles />}
-                onClick={() =>
-                  triggerCopilotPrompt("帮我生成一个 SOL 1h 趋势突破策略，止损 2.5%，并启动模拟盘")
-                }
-              >
-                AI 一键新建并运行
-              </VoltButton>
+              <ClickSpark sparkColor={accentHex} sparkCount={8} sparkRadius={18}>
+                <VoltButton
+                  size="sm"
+                  variant="accent"
+                  icon={<Sparkles />}
+                  onClick={() =>
+                    triggerCopilotPrompt("帮我生成一个 SOL 1h 趋势突破策略，止损 2.5%，并启动模拟盘")
+                  }
+                >
+                  AI 一键新建并运行
+                </VoltButton>
+              </ClickSpark>
               <Link to="/factory" className="no-underline">
                 <VoltButton size="sm" variant="secondary" icon={<SlidersHorizontal />}>
                   策略工坊
@@ -519,14 +557,15 @@ export default function AILiteCockpitPage() {
                 const running = d.status === "active";
                 const primarySymbol = d.symbols[0] || "BTC/USDT";
                 return (
-                  <div
+                  <SpotlightCard
                     key={d.id}
+                    spotlightColor={running ? "#3df584" : accentHex}
+                    intensity={running ? 0.16 : 0.1}
+                    spotlightSize={220}
+                    borderGlow={running ? 0.72 : 0.4}
                     className={cn(
-                      "flex flex-col justify-between border p-3.5 transition-colors",
-                      isCyber ? "rounded-[6px]" : "rounded-[12px]",
-                      running
-                        ? "border-bull/30 bg-surface/75 hover:border-bull/50"
-                        : "border-border bg-surface/35 hover:border-border-hover"
+                      "flex flex-col justify-between !p-4 !shadow-none",
+                      isCyber ? "!rounded-[6px]" : "!rounded-[12px]"
                     )}
                   >
                     <div>
@@ -535,7 +574,13 @@ export default function AILiteCockpitPage() {
                           <SymbolIcon symbol={primarySymbol} size="md" />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className={running ? "volt-led-bull" : "size-1.5 rounded-full bg-text-3"} />
+                              <StatusMark
+                                status={running ? "running" : "pending"}
+                                size={14}
+                                color={running ? "#3df584" : "#767c8a"}
+                                doneColor="#3df584"
+                                spinDuration={2600}
+                              />
                               <span className="truncate font-display text-[13.5px] font-bold text-text">
                                 {d.name}
                               </span>
@@ -572,7 +617,7 @@ export default function AILiteCockpitPage() {
                         </div>
                       </div>
 
-                      <div className={cn("mt-3 grid grid-cols-3 gap-2 border border-border/70 bg-card/70 px-2.5 py-1.5 font-mono text-[10.5px]", isCyber ? "rounded-[3px]" : "rounded-[8px]")}>
+                      <div className={cn("mt-3 grid grid-cols-3 gap-2 border border-border/70 bg-bg/55 px-2.5 py-1.5 font-mono text-[10.5px]", isCyber ? "rounded-[3px]" : "rounded-[8px]")}>
                         <div>
                           <span className="text-text-3">止损</span>
                           <div className="font-bold text-bear tnum">-{d.stop_loss_pct}%</div>
@@ -589,28 +634,35 @@ export default function AILiteCockpitPage() {
                     </div>
 
                     <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-                      <div className="flex items-center gap-1.5">
-                        <VoltButton
-                          size="sm"
-                          variant={running ? "secondary" : "primary"}
-                          icon={running ? <Pause /> : <Play />}
+                      <div className="flex items-center gap-2.5">
+                        <SquishSwitch
+                          checked={running}
                           disabled={controlDeployment.isPending}
-                          onClick={() =>
+                          width={46}
+                          height={24}
+                          radius={12}
+                          trackColor="#26262c"
+                          trackOnColor="#3df584"
+                          thumbColor="#e4e4e7"
+                          thumbOnColor="#0a0a0c"
+                          ariaLabel={running ? `暂停策略 ${d.name}` : `启动策略 ${d.name}`}
+                          onChange={(nextOn) =>
                             controlDeployment.mutate(
-                              { id: d.id, action: running ? "pause" : "resume" },
+                              { id: d.id, action: nextOn ? "resume" : "pause" },
                               {
                                 onSuccess: () =>
                                   notify(
-                                    running ? "策略已暂停" : "策略已启动",
+                                    nextOn ? "策略已启动" : "策略已暂停",
                                     `${d.name} 状态已更新`,
-                                    running ? "amber" : "bull"
+                                    nextOn ? "bull" : "amber"
                                   ),
                               }
                             )
                           }
-                        >
-                          {running ? "暂停" : "启动"}
-                        </VoltButton>
+                        />
+                        <span className="font-mono text-[10.5px] font-semibold text-text-3">
+                          {running ? "运行中" : "已暂停"}
+                        </span>
                         <VoltButton
                           size="sm"
                           variant="ghost"
@@ -638,54 +690,33 @@ export default function AILiteCockpitPage() {
                         <ArrowUpRight className="size-3" />
                       </Link>
                     </div>
-                  </div>
+                  </SpotlightCard>
                 );
               })}
             </div>
           )}
         </VoltCard>
 
-        {/* ── 3. UNIFIED LIVE TRADING LEDGER (POSITIONS / ORDERS / FILLS) ── */}
+        {/* ── 3. UNIFIED LIVE TRADING LEDGER (RUBBERSEGMENT TABS) ── */}
         <VoltCard className="p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className={cn("inline-flex border border-border bg-surface p-1 text-[12px]", isCyber ? "rounded-[4px]" : "rounded-[9px]")}>
-              {(
-                [
-                  { id: "positions", label: "当前持仓", count: openPositions.length },
-                  { id: "orders", label: "当前挂单", count: openOrders.length },
-                  { id: "fills", label: "成交明细", count: recentFills.length },
-                ] as const
-              ).map((tab) => {
-                const active = detailTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setDetailTab(tab.id)}
-                    className={cn(
-                      "relative inline-flex cursor-pointer items-center gap-1.5 px-3 py-1 font-display font-bold transition-colors",
-                      isCyber ? "rounded-[2px]" : "rounded-[6px]",
-                      active ? "text-on-nav-sel" : "text-text-2 hover:text-text"
-                    )}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="cockpit-ledger-tab"
-                        transition={TAB_SPRING}
-                        className={cn(
-                          "absolute inset-0 -z-0 bg-nav-sel shadow-card",
-                          isCyber ? "cyber-nav-active rounded-[2px]" : "volt-nav-active rounded-[6px]"
-                        )}
-                      />
-                    )}
-                    <span className="relative z-10">{tab.label}</span>
-                    <span className="relative z-10 rounded bg-card/80 px-1.5 py-0.2 font-mono text-[10px] text-accent-text tnum">
-                      {tab.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <RubberSegment
+              aria-label="交易明细切换"
+              size="sm"
+              radius={isCyber ? 4 : 9}
+              trackColor="var(--surface)"
+              thumbColor="var(--accent)"
+              textColor="var(--text-2)"
+              activeTextColor="var(--on-accent)"
+              equalSlots={false}
+              value={detailTab}
+              onChange={(val) => setDetailTab(val as DetailTab)}
+              items={[
+                { value: "positions", label: `当前持仓 (${openPositions.length})` },
+                { value: "orders", label: `当前挂单 (${openOrders.length})` },
+                { value: "fills", label: `成交明细 (${recentFills.length})` },
+              ]}
+            />
 
             <div className="flex items-center gap-2 font-mono text-[11px] text-text-3">
               <Activity className="size-3.5 text-accent-text" />

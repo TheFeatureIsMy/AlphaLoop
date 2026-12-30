@@ -1,6 +1,7 @@
 import { useId, type MouseEvent } from "react";
 import { motion } from "motion/react";
 import { Cpu, History, PlayCircle, Rocket, Trash2 } from "lucide-react";
+import SpotlightCard from "@/components/SpotlightCard";
 import { CyberDepthCard } from "@/components/shell/CyberDepthCard";
 import { useStrategyWorkspace } from "@/lib/hooks";
 import { statusTone } from "@/lib/statusTone";
@@ -451,9 +452,13 @@ function StrategyCard({
   }
 
   return (
-    <div
+    <SpotlightCard
       role="button"
       tabIndex={0}
+      spotlightColor={ret != null && ret < 0 ? "#ff4d6d" : "#d8ff3d"}
+      intensity={0.13}
+      spotlightSize={260}
+      borderGlow={0.55}
       onClick={() => onOpen(strategy.id, "studio")}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -461,10 +466,10 @@ function StrategyCard({
           onOpen(strategy.id, "studio");
         }
       }}
-      className="quant-card quant-card-interactive group flex h-full cursor-pointer flex-col rounded-[14px] p-5 font-sans"
+      className="quant-card quant-card-interactive group flex h-full cursor-pointer flex-col !rounded-[14px] !p-5 font-sans"
     >
       {cardInner}
-    </div>
+    </SpotlightCard>
   );
 }
 

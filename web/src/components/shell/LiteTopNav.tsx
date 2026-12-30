@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Terminal,
 } from "lucide-react";
+import RubberSegment from "@/components/RubberSegment";
 import { logout } from "@/lib/api";
 import { useActiveContext } from "@/lib/activeContext";
 import { useAppMode } from "@/lib/appMode";
@@ -150,52 +151,25 @@ export function LiteTopNav({
           </nav>
         </div>
 
-        {/* Right: Paper/Live, Risk LED Pill, Animated Lite/Pro Switch, Theme Swatch, Utilities */}
+        {/* Right: RubberSegment Paper/Live & Lite/Pro, Risk LED Pill, Theme Swatch, Utilities */}
         <div className="flex shrink-0 items-center gap-2">
-          {/* Animated Paper / Live Segmented Switch */}
-          <div
-            className={cn(
-              "hidden border border-border bg-card p-0.5 font-mono text-[11px] sm:inline-flex",
-              ctrlRadius
-            )}
-          >
-            {(
-              [
-                { id: "paper", label: "模拟盘" },
-                { id: "live", label: "实盘" },
-              ] as const
-            ).map((m) => {
-              const active = m.id === "paper" ? isPaper : !isPaper;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setAccountMode(m.id)}
-                  className={cn(
-                    "relative cursor-pointer px-2.5 py-1 font-bold transition-colors",
-                    innerRadius,
-                    active
-                      ? m.id === "live"
-                        ? "text-bull"
-                        : "text-on-accent"
-                      : "text-text-2 hover:text-text"
-                  )}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="lite-acct-pill"
-                      transition={SPRING}
-                      className={cn(
-                        "absolute inset-0 -z-0",
-                        innerRadius,
-                        m.id === "live" ? "bg-bull-soft ring-1 ring-bull/35" : "bg-accent"
-                      )}
-                    />
-                  )}
-                  <span className="relative z-10">{m.label}</span>
-                </button>
-              );
-            })}
+          {/* Draggable RubberSegment Paper / Live Switch */}
+          <div className="hidden sm:inline-flex">
+            <RubberSegment
+              aria-label="模拟盘与实盘切换"
+              size="sm"
+              radius={isCyber ? 3 : 8}
+              trackColor="var(--card)"
+              thumbColor={isPaper ? "var(--accent)" : "var(--bull)"}
+              textColor="var(--text-2)"
+              activeTextColor="var(--on-accent)"
+              value={isPaper ? "paper" : "live"}
+              onChange={(v) => setAccountMode(v === "live" ? "live" : "paper")}
+              items={[
+                { value: "paper", label: "模拟盘" },
+                { value: "live", label: "实盘" },
+              ]}
+            />
           </div>
 
           {/* Risk Guard LED Pill */}
@@ -217,49 +191,22 @@ export function LiteTopNav({
             <span>{newEntriesBlocked ? "已禁止开新仓" : "护栏正常"}</span>
           </Link>
 
-          {/* Animated OKX-Style Lite <-> Pro Switch */}
-          <div
-            role="group"
+          {/* Draggable RubberSegment OKX-Style Lite <-> Pro Switch */}
+          <RubberSegment
             aria-label="Lite 与 Pro 模式切换"
-            className={cn(
-              "inline-flex border border-border bg-card p-0.5 font-mono text-[11px]",
-              ctrlRadius
-            )}
-          >
-            {(["lite", "pro"] as const).map((mode) => {
-              const active = appMode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setAppMode(mode)}
-                  title={mode === "pro" ? "展开 Pro 专业版全部工作台" : "Lite 极简版"}
-                  className={cn(
-                    "relative cursor-pointer px-2.5 py-1 font-bold uppercase transition-colors",
-                    innerRadius,
-                    active
-                      ? mode === "lite"
-                        ? "text-on-accent"
-                        : "text-accent-text"
-                      : "text-text-2 hover:text-text"
-                  )}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="lite-mode-pill"
-                      transition={SPRING}
-                      className={cn(
-                        "absolute inset-0 -z-0",
-                        innerRadius,
-                        mode === "lite" ? "bg-accent" : "bg-nav-sel ring-1 ring-accent/35"
-                      )}
-                    />
-                  )}
-                  <span className="relative z-10">{mode === "lite" ? "Lite" : "Pro"}</span>
-                </button>
-              );
-            })}
-          </div>
+            size="sm"
+            radius={isCyber ? 3 : 8}
+            trackColor="var(--card)"
+            thumbColor="var(--accent)"
+            textColor="var(--text-2)"
+            activeTextColor="var(--on-accent)"
+            value={appMode}
+            onChange={(v) => setAppMode(v as "lite" | "pro")}
+            items={[
+              { value: "lite", label: "Lite" },
+              { value: "pro", label: "Pro" },
+            ]}
+          />
 
           {/* Theme Palette Swatch (VOLT <-> Cyber) */}
           <button

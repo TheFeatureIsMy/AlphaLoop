@@ -4,22 +4,20 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ArrowRight,
   ArrowUpRight,
-  Brain,
   Check,
-  ChevronDown,
-  ChevronRight,
-  Clock,
   Cpu,
   KeyRound,
-  Loader2,
   Send,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Wrench,
   X,
 } from "lucide-react";
+import Magnet from "@/components/Magnet";
+import StatusMark from "@/components/StatusMark";
+import ThoughtLine from "@/components/ThoughtLine";
+import ClickSpark from "@/components/reactbits/ClickSpark/ClickSpark";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltPopoverMenu, type VoltPopoverOption } from "@/components/shell/VoltPopoverMenu";
 import { useActiveContext } from "@/lib/activeContext";
@@ -183,39 +181,23 @@ function ThinkingBlock({
   thinking?: CopilotThinkingTrace;
   toolChain?: CopilotToolChainItem[];
 }) {
-  const [expanded, setExpanded] = useState(false);
   if (!thinking && (!toolChain || toolChain.length === 0)) return null;
 
   return (
     <div className="mb-2 space-y-1.5">
       {thinking && (
-        <div className="rounded-xl border border-border/75 bg-bg/65">
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-mono text-[10.5px] text-text-2 transition hover:text-text"
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <Brain className="size-3 shrink-0 text-accent-text" />
-              <span className="truncate font-semibold">推理思考</span>
-              <span className="truncate text-text-3">· {thinking.summary}</span>
-            </span>
-            {expanded ? (
-              <ChevronDown className="size-3 shrink-0 text-text-3" />
-            ) : (
-              <ChevronRight className="size-3 shrink-0 text-text-3" />
-            )}
-          </button>
-          {expanded && (
-            <div className="space-y-1 border-t border-border/60 px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-text-3">
-              {thinking.steps.map((s, idx) => (
-                <div key={idx} className="flex gap-1.5">
-                  <span className="text-accent-text/80">{idx + 1}.</span>
-                  <span>{s}</span>
-                </div>
-              ))}
-            </div>
-          )}
+        <div className="rounded-xl border border-border/75 bg-bg/65 px-2.5 py-1.5">
+          <ThoughtLine
+            working={false}
+            doneLabel={`推理思考 · ${thinking.summary}`}
+            steps={thinking.steps}
+            collapsible
+            collapseOnSettle
+            showTimer={false}
+            fontSize={11.5}
+            color="var(--text-2)"
+            glyphColor="var(--accent)"
+          />
         </div>
       )}
 
@@ -237,11 +219,13 @@ function ThinkingBlock({
                 )}
               >
                 <span className="flex min-w-0 items-center gap-1.5">
-                  {isPending ? (
-                    <Clock className="size-3 shrink-0 text-warn" />
-                  ) : (
-                    <Wrench className="size-3 shrink-0 text-bull" />
-                  )}
+                  <StatusMark
+                    status={isPending ? "pending" : isErr ? "failed" : "done"}
+                    size={13}
+                    doneColor="#3df584"
+                    errorColor="#ff4d6d"
+                    color="#ffb84d"
+                  />
                   <span className="truncate font-semibold">mcp.{tc.tool}()</span>
                   <span className="rounded bg-surface px-1 py-0.2 text-[9.5px] text-text-3">
                     {tc.tier}
@@ -631,9 +615,14 @@ export function FloatingMascotCopilot() {
               ))}
 
               {sendChat.isPending && (
-                <div className="flex items-center gap-2 rounded-xl border border-border/70 bg-surface/65 px-3 py-2 font-mono text-[11px] text-text-2">
-                  <Loader2 className="size-3.5 animate-spin text-accent-text" />
-                  <span>正在推理并编排 AlphaLoop MCP 工具…</span>
+                <div className="rounded-xl border border-border/70 bg-surface/65 px-3 py-2">
+                  <ThoughtLine
+                    working
+                    label="正在推理并编排 AlphaLoop MCP 工具…"
+                    fontSize={12}
+                    color="var(--text-2)"
+                    glyphColor="var(--accent)"
+                  />
                 </div>
               )}
 
@@ -691,15 +680,17 @@ export function FloatingMascotCopilot() {
                           <X className="size-3" />
                           <span>拒绝</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={confirmAction.isPending}
-                          onClick={() => void handleConfirm(act.action_id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-[11.5px] font-bold text-on-accent hover:bg-accent-light"
-                        >
-                          <Check className="size-3.5" />
-                          <span>确认执行</span>
-                        </button>
+                        <ClickSpark sparkColor={isCyber ? "#00ff9d" : "#d8ff3d"} sparkCount={8} sparkRadius={16}>
+                          <button
+                            type="button"
+                            disabled={confirmAction.isPending}
+                            onClick={() => void handleConfirm(act.action_id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-[11.5px] font-bold text-on-accent hover:bg-accent-light"
+                          >
+                            <Check className="size-3.5" />
+                            <span>确认执行</span>
+                          </button>
+                        </ClickSpark>
                       </div>
                     </div>
                   ))}
@@ -788,33 +779,34 @@ export function FloatingMascotCopilot() {
           </button>
         )}
 
-        <motion.button
-          ref={fabRef}
-          type="button"
-          whileHover={reduceMotion ? undefined : { scale: 1.06, y: -2 }}
-          whileTap={reduceMotion ? undefined : { scale: 0.96 }}
-          onClick={() => setCopilotOpen(!copilotOpen)}
-          aria-label={copilotOpen ? "收起 AlphaLoop AI 管家" : "打开 AlphaLoop AI 管家"}
-          title={copilotOpen ? "收起 AI 管家" : "唤醒 AlphaLoop AI 管家"}
-          className={cn(
-            "relative flex size-[62px] items-center justify-center rounded-full border bg-card/90 backdrop-blur-xl transition-colors",
-            copilotOpen
-              ? "border-accent shadow-[0_0_24px_rgba(216,255,61,0.35)]"
-              : "border-border/90 shadow-[0_12px_32px_rgba(0,0,0,0.45)] hover:border-accent/70"
-          )}
-        >
-          <MascotOrbSvg
-            size={50}
-            eyeOffset={eyeOffset}
-            blinking={blinking}
-            busy={sendChat.isPending}
-          />
-          {pendingActions.length > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 flex size-5 items-center justify-center rounded-full bg-warn font-mono text-[10.5px] font-extrabold text-black ring-2 ring-bg">
-              {pendingActions.length}
-            </span>
-          )}
-        </motion.button>
+        <Magnet padding={36} magnetStrength={3.5} tilt={10} scale={1.05} disabled={Boolean(reduceMotion)}>
+          <motion.button
+            ref={fabRef}
+            type="button"
+            whileTap={reduceMotion ? undefined : { scale: 0.95 }}
+            onClick={() => setCopilotOpen(!copilotOpen)}
+            aria-label={copilotOpen ? "收起 AlphaLoop AI 管家" : "打开 AlphaLoop AI 管家"}
+            title={copilotOpen ? "收起 AI 管家" : "唤醒 AlphaLoop AI 管家"}
+            className={cn(
+              "relative flex size-[62px] cursor-pointer items-center justify-center rounded-full border bg-card/90 backdrop-blur-xl transition-colors",
+              copilotOpen
+                ? "border-accent shadow-[0_0_24px_rgba(216,255,61,0.35)]"
+                : "border-border/90 shadow-[0_12px_32px_rgba(0,0,0,0.45)] hover:border-accent/70"
+            )}
+          >
+            <MascotOrbSvg
+              size={50}
+              eyeOffset={eyeOffset}
+              blinking={blinking}
+              busy={sendChat.isPending}
+            />
+            {pendingActions.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 flex size-5 items-center justify-center rounded-full bg-warn font-mono text-[10.5px] font-extrabold text-black ring-2 ring-bg">
+                {pendingActions.length}
+              </span>
+            )}
+          </motion.button>
+        </Magnet>
       </div>
 
       <AntigravityAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
