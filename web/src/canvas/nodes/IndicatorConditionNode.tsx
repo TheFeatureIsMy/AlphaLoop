@@ -1,6 +1,6 @@
 import { Position, useReactFlow, type NodeProps } from '@xyflow/react'
 import type { DSLError } from '../types'
-import { NodeShell } from './NodeShell'
+import { NodeShell, type NodeRow } from './NodeShell'
 import { NodeNumber, NodeSelect } from './EditableControls'
 
 const INDICATORS = ['rsi', 'macd', 'ema', 'sma', 'bollinger', 'atr', 'stochastic', 'adx', 'obv', 'vwap', 'roc', 'cci', 'willr', 'momentum']
@@ -18,10 +18,13 @@ export function IndicatorConditionNode({ id, data, selected }: NodeProps) {
   const maxValue = data.maxValue as number | undefined
   const params = (data.params ?? {}) as Record<string, number>
   const period = params.period ?? 14
+  const rhsIndicator = data.rhsIndicator as string | undefined
+  const rhsParams = (data.rhsParams ?? {}) as Record<string, number>
+  const book = data.book as string | undefined
 
   const set = (patch: Record<string, unknown>) => updateNodeData(id, patch)
 
-  const rows = [
+  const rows: NodeRow[] = [
     {
       k: '指标',
       edit: true,
@@ -73,10 +76,15 @@ export function IndicatorConditionNode({ id, data, selected }: NodeProps) {
     v: <NodeNumber value={period} ariaLabel="周期" onChange={v => set({ params: { ...params, period: v } })} />,
   })
 
+  if (rhsIndicator) {
+    const detail = Object.entries(rhsParams).map(([k, v]) => `${k}=${v}`).join(', ')
+    rows.push({ k: '对比', v: detail ? `${rhsIndicator}(${detail})` : rhsIndicator })
+  }
+
   return (
     <NodeShell
       type="indicatorCondition"
-      title="指标条件"
+      title={book === 'short' ? '做空条件' : '指标条件'}
       dotColor="var(--pa-node-condition)"
       rows={rows}
       selected={selected}

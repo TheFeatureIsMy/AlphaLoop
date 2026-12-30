@@ -820,7 +820,8 @@ CRYPTO_MANIP_HIGHVOL_1H_DSL: dict[str, Any] = {
 CRYPTO_WHOLE_MARKET_ALPHA_1H_DSL: dict[str, Any] = {
     "schema_version": "2.5",
     "timeframe": "1h",
-    "symbols": ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT"],
+    # No fixed basket. The 1h runner scans universe.mode=dynamic_screener every cycle.
+    "symbols": [],
     "entry": {
         "logic": "AND",
         "rules": [
@@ -992,13 +993,8 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
     "schema_version": "2.5",
     "timeframe": "4h",
     "engine_profile": "apex_512_monster_4h",
-    "symbols": [
-        "MAGMA/USDT",
-        "AKE/USDT",
-        "LSK/USDT",
-        "FIGHT/USDT",
-        "IRYS/USDT",
-    ],
+    # The engine scans every USDT perp. These names were historical examples, not a basket.
+    "symbols": [],
     "apex_config": {
         "pre_qv_max_m": 8.0,
         "min_qv_4h": 2_000_000.0,
@@ -1034,6 +1030,30 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
                 "operator": ">",
                 "rhs_indicator": "volume_sma",
                 "rhs_params": {"period": 20, "multiplier": 5.0},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 9},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 21},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 42},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 120},
             },
         ],
     },
@@ -1079,7 +1099,7 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
             "exclude_stables": True,
             "exclude_leveraged_tokens": True,
         },
-        "rank_by": "composite",
+        "rank_by": "volume_surge",
         "rank_direction": "desc",
         "top_k": 45,
         "rebalance_interval": "4h",

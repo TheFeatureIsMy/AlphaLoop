@@ -35,6 +35,9 @@ export interface SignalInputData {
   timeframe: string
   symbols: string[]
   universe?: UniverseDSLConfig
+  engineProfile?: string
+  apexConfig?: Record<string, unknown>
+  metadata?: Record<string, unknown>
 }
 
 export interface IndicatorConditionData {
@@ -49,6 +52,10 @@ export interface IndicatorConditionData {
   crossIndicator?: string
   crossParams?: Record<string, number>
   direction?: 'crosses_above' | 'crosses_below'
+  rhsIndicator?: string
+  rhsParams?: Record<string, number>
+  /** long is the default book. short routes back to short_entry / short_exit. */
+  book?: 'long' | 'short'
 }
 
 export interface FilterData {
@@ -63,6 +70,9 @@ export interface FilterData {
   maxExposurePct?: number
   minConfidence?: number
   missingDataPolicy?: string
+  minValue?: number
+  maxValue?: number
+  sourceRule?: DSLRule
 }
 
 export interface PositionSizingData {
@@ -79,6 +89,8 @@ export interface RiskPolicyData {
   trailingStopPositive?: number
   trailingStopPositiveOffset?: number
   cooldown?: number
+  leverage?: number
+  minimalRoi?: Record<string, number>
 }
 
 export interface ExecutionOutputData {
@@ -160,6 +172,8 @@ export interface DSLRule {
   cross_indicator?: string
   cross_params?: Record<string, number>
   direction?: string
+  rhs_indicator?: string
+  rhs_params?: Record<string, number>
   min_score?: number
   max_score?: number
   allowed_stages?: string[]
@@ -180,8 +194,12 @@ export interface RulePackageDSL {
   timeframe: string
   symbols: string[]
   universe?: UniverseDSLConfig
+  engine_profile?: string
+  apex_config?: Record<string, unknown>
   entry: RuleGroup
   exit: RuleGroup
+  short_entry?: RuleGroup
+  short_exit?: RuleGroup
   filters: DSLRule[]
   position_sizing: { type: 'fixed_pct'; position_pct: number }
   risk: {
@@ -191,6 +209,8 @@ export interface RulePackageDSL {
     trailing_stop_positive?: number
     trailing_stop_positive_offset?: number
     cooldown?: number
+    leverage?: number
+    minimal_roi?: Record<string, number>
   }
   metadata: Record<string, unknown>
 }

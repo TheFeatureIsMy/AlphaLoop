@@ -265,7 +265,12 @@ class DSLValidator:
 
     def _check_symbols(self, dsl: dict, errors: list[DSLError]):
         syms = dsl.get("symbols")
-        if not syms or not isinstance(syms, list) or len(syms) == 0:
+        universe = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
+        mode = str(universe.get("mode") or "explicit")
+        dynamic = mode in ("dynamic_screener", "scanner_replay")
+        if not isinstance(syms, list) or len(syms) == 0:
+            if dynamic:
+                return
             errors.append(DSLError("DSL_MISSING_REQUIRED_FIELD", "symbols", "symbols must be a non-empty list"))
             return
         for i, sym in enumerate(syms):

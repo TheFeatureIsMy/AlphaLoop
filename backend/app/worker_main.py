@@ -32,6 +32,10 @@ async def _run() -> None:
     if should_init_db():
         init_db()
 
+    from app.services.workshop_preset_seed import sync_workshop_presets_on_startup
+
+    sync_workshop_presets_on_startup()
+
     from app.services.account_risk_firewall import AccountRiskFirewall
 
     AccountRiskFirewall.load_persisted_block()

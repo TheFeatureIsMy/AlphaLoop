@@ -293,7 +293,8 @@ class RulePackage(BaseModel):
     strategy_version_id: Optional[str] = None
     dsl_hash: Optional[str] = None
     timeframe: str
-    symbols: list[str] = Field(default_factory=lambda: ["BTC/USDT"], min_length=1)
+    # Empty only when universe.mode scans the market. A fixed list is not required.
+    symbols: list[str] = Field(default_factory=lambda: ["BTC/USDT"], min_length=0)
     universe: Optional[UniverseConfig] = None
     entry: RuleGroup
     exit: RuleGroup
@@ -314,6 +315,17 @@ class RulePackage(BaseModel):
     def _validate_timeframe(self):
         if self.timeframe not in ALLOWED_TIMEFRAMES:
             raise ValueError(f"timeframe '{self.timeframe}' not allowed; allowed: {sorted(ALLOWED_TIMEFRAMES)}")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_symbols_or_dynamic_universe(self):
+        if self.symbols:
+            return self
+        mode = self.universe.mode if self.universe is not None else "explicit"
+        if mode not in ("dynamic_screener", "scanner_replay"):
+            raise ValueError(
+                "symbols must be a non-empty list unless universe.mode is dynamic_screener or scanner_replay"
+            )
         return self
 
 # ── DSL v3.0 Models ─────────────────────────────────────────────────

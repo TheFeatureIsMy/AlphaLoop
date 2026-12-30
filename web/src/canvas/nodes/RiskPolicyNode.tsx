@@ -10,6 +10,7 @@ export function RiskPolicyNode({ id, data, selected }: NodeProps) {
   const stoploss = (data.stoploss as number) ?? -0.05
   const maxOpenTrades = (data.maxOpenTrades as number) ?? 3
   const trailingStop = (data.trailingStop as boolean) ?? false
+  const leverage = data.leverage as number | undefined
 
   const set = (patch: Record<string, unknown>) => updateNodeData(id, patch)
 
@@ -43,6 +44,12 @@ export function RiskPolicyNode({ id, data, selected }: NodeProps) {
             />
           ),
         },
+        ...(leverage != null
+          ? [{
+              k: '杠杆',
+              v: `${leverage}x 逐仓`,
+            }]
+          : []),
         {
           k: '追踪止损',
           edit: true,

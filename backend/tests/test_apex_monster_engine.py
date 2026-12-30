@@ -77,6 +77,7 @@ def _make_apex_4h_df(
 def test_apex_preset_registered():
     keys = [p["key"] for p in CRYPTO_CORE_SATELLITE_PRESETS]
     assert "crypto_apex_512_monster_4h" in keys
+    assert CRYPTO_APEX_512_MONSTER_4H_DSL["symbols"] == []
     assert CRYPTO_APEX_512_MONSTER_4H_DSL["engine_profile"] == "apex_512_monster_4h"
     assert CRYPTO_APEX_512_MONSTER_4H_DSL["risk"]["trailing_stop"] is False
     assert CRYPTO_APEX_512_MONSTER_4H_DSL["risk"]["stoploss"] == -0.105

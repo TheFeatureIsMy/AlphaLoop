@@ -35,6 +35,7 @@ export function SignalInputNode({ id, data, selected }: NodeProps) {
   const symbols = (data.symbols as string[]) ?? ['BTC/USDT']
   const universe = (data.universe as UniverseDSLConfig | undefined)
   const mode = universe?.mode ?? 'explicit'
+  const engineProfile = data.engineProfile as string | undefined
 
   const set = (patch: Record<string, unknown>) => updateNodeData(id, patch)
   const setUniverse = (patch: Partial<UniverseDSLConfig>) => {
@@ -99,6 +100,18 @@ export function SignalInputNode({ id, data, selected }: NodeProps) {
           },
         ]
       : [
+          {
+            k: '标的',
+            v: symbols.length > 0 ? symbols.join(', ') : '不锁定名单，按筛选实时扫描',
+          },
+          ...(engineProfile
+            ? [{
+                k: '引擎',
+                v: engineProfile === 'apex_512_monster_4h'
+                  ? '全部 USDT 永续，实时筛选'
+                  : '全市场动态池',
+              }]
+            : []),
           {
             k: '筛选因子',
             edit: true,

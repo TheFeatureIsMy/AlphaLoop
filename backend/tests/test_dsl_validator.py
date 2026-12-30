@@ -230,6 +230,26 @@ class TestSymbolFormat:
         assert result.valid is False
         assert len(_find_error(result, "DSL_SYMBOL_NOT_ALLOWED")) == 1
 
+    def test_empty_symbols_allowed_when_universe_is_dynamic(self):
+        dsl = _load("minimal.json")
+        dsl["symbols"] = []
+        dsl["universe"] = {
+            "mode": "dynamic_screener",
+            "market_id": "crypto",
+            "exchange": "binance",
+            "rebalance_interval": "1h",
+            "top_k": 50,
+        }
+        result = DSLValidator().validate(dsl)
+        assert result.valid is True, result.errors
+
+    def test_empty_symbols_rejected_without_dynamic_universe(self):
+        dsl = _load("minimal.json")
+        dsl["symbols"] = []
+        result = DSLValidator().validate(dsl)
+        assert result.valid is False
+        assert _find_error(result, "DSL_MISSING_REQUIRED_FIELD")
+
     def test_multiple_symbols_one_invalid(self):
         dsl = _load("minimal.json")
         dsl["symbols"] = ["BTC/USDT", "ETHUSDT", "SOL/USDT"]

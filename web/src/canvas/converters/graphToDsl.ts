@@ -76,20 +76,26 @@ function graphToDslV25(nodes: Node[], edges: Edge[]): ConvertResult {
   const riskEdge = edges.find(e => e.target === outputId && e.targetHandle === 'risk')
 
   const entryRules: DSLRule[] = []
+  const shortEntryRules: DSLRule[] = []
   for (const edge of entryEdges) {
     const cond = conditionNodes.find(n => n.id === edge.source)
     if (cond) {
-      entryRules.push(conditionToRule(asData<IndicatorConditionData>(cond)))
+      const data = asData<IndicatorConditionData>(cond)
+      const bucket = data.book === 'short' ? shortEntryRules : entryRules
+      bucket.push(conditionToRule(data))
     } else {
       const altNode = filterNodes.find(n => n.id === edge.source)
       if (altNode) entryRules.push(nodeToFilterRule(altNode))
     }
   }
   const exitRules: DSLRule[] = []
+  const shortExitRules: DSLRule[] = []
   for (const edge of exitEdges) {
     const cond = conditionNodes.find(n => n.id === edge.source)
     if (cond) {
-      exitRules.push(conditionToRule(asData<IndicatorConditionData>(cond)))
+      const data = asData<IndicatorConditionData>(cond)
+      const bucket = data.book === 'short' ? shortExitRules : exitRules
+      bucket.push(conditionToRule(data))
     } else {
       const altNode = filterNodes.find(n => n.id === edge.source)
       if (altNode) exitRules.push(nodeToFilterRule(altNode))
@@ -128,6 +134,8 @@ function graphToDslV25(nodes: Node[], edges: Edge[]): ConvertResult {
       if (d.trailingStopPositive != null) r.trailing_stop_positive = d.trailingStopPositive
       if (d.trailingStopPositiveOffset != null) r.trailing_stop_positive_offset = d.trailingStopPositiveOffset
       if (d.cooldown != null) r.cooldown = d.cooldown
+      if (d.leverage != null) r.leverage = d.leverage
+      if (d.minimalRoi != null) r.minimal_roi = d.minimalRoi
       risk = r
     }
   } else if (riskNodes.length > 0) {
@@ -145,17 +153,23 @@ function graphToDslV25(nodes: Node[], edges: Edge[]): ConvertResult {
 
   if (errors.length > 0) return { dsl: null, errors, warnings }
 
+  const dynamicUniverse = Boolean(signalData.universe && signalData.universe.mode && signalData.universe.mode !== 'explicit')
+  const symbols = (signalData.symbols ?? []).filter(Boolean)
   const dsl: RulePackageDSL = {
     schema_version: '2.5',
     timeframe: signalData.timeframe,
-    symbols: signalData.symbols.length > 0 ? signalData.symbols : ['BTC/USDT'],
+    symbols: dynamicUniverse ? symbols : (symbols.length > 0 ? symbols : ['BTC/USDT']),
     ...(signalData.universe ? { universe: signalData.universe } : {}),
+    ...(signalData.engineProfile ? { engine_profile: signalData.engineProfile } : {}),
+    ...(signalData.apexConfig ? { apex_config: signalData.apexConfig } : {}),
     entry: { logic: outputData.entryLogic, rules: entryRules },
     exit: { logic: outputData.exitLogic, rules: exitRules },
+    ...(shortEntryRules.length > 0 ? { short_entry: { logic: outputData.entryLogic, rules: shortEntryRules } } : {}),
+    ...(shortExitRules.length > 0 ? { short_exit: { logic: outputData.exitLogic, rules: shortExitRules } } : {}),
     filters,
     position_sizing: positionSizing,
     risk,
-    metadata: {},
+    metadata: signalData.metadata ?? {},
   }
 
   return { dsl, errors: [], warnings }
@@ -353,6 +367,9 @@ function graphToDslV3(nodes: Node[], edges: Edge[]): ConvertResult {
 // ─── Shared helpers ──────────────────────────────────────────────────
 
 function conditionToRule(data: IndicatorConditionData): DSLRule {
+  const rhs = data.rhsIndicator
+    ? { rhs_indicator: data.rhsIndicator, rhs_params: data.rhsParams ?? {} }
+    : {}
   if (data.ruleType === 'indicator_cross') {
     return {
       type: 'indicator_cross',
@@ -361,6 +378,7 @@ function conditionToRule(data: IndicatorConditionData): DSLRule {
       cross_indicator: data.crossIndicator,
       cross_params: data.crossParams ?? {},
       direction: data.direction ?? 'crosses_above',
+      ...rhs,
     }
   }
   const rule: DSLRule = {
@@ -368,6 +386,7 @@ function conditionToRule(data: IndicatorConditionData): DSLRule {
     indicator: data.indicator,
     params: data.params ?? {},
     operator: data.operator,
+    ...rhs,
   }
   if (['between', 'not_between'].includes(data.operator)) {
     rule.min_value = data.minValue
@@ -380,6 +399,10 @@ function conditionToRule(data: IndicatorConditionData): DSLRule {
 
 /** 把 filter 类节点（含另类数据节点）转为 DSL filter 规则。 */
 function nodeToFilterRule(node: Node): DSLRule {
+  const raw = (node.data as { sourceRule?: DSLRule }).sourceRule
+  if (raw && typeof raw === 'object' && typeof raw.type === 'string') {
+    return raw
+  }
   const type = node.type as string
   const d = node.data as Record<string, unknown>
   switch (type) {

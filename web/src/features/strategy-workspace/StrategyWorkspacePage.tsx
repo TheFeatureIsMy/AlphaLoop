@@ -94,7 +94,7 @@ const STARTER_TEMPLATES: {
       schema_version: "2.5",
       timeframe: "4h",
       engine_profile: "apex_512_monster_4h",
-      symbols: ["MAGMA/USDT", "AKE/USDT", "LSK/USDT", "FIGHT/USDT", "IRYS/USDT"],
+      symbols: [],
       apex_config: {
         pre_qv_max_m: 8.0,
         min_qv_4h: 2_000_000.0,
@@ -130,6 +130,30 @@ const STARTER_TEMPLATES: {
             operator: ">",
             rhs_indicator: "volume_sma",
             rhs_params: { period: 20, multiplier: 5.0 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 9 },
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 21 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 21 },
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 42 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "close",
+            params: {},
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 120 },
           },
         ],
       },
@@ -175,7 +199,7 @@ const STARTER_TEMPLATES: {
           exclude_stables: true,
           exclude_leveraged_tokens: true,
         },
-        rank_by: "composite",
+        rank_by: "volume_surge",
         rank_direction: "desc",
         top_k: 45,
         rebalance_interval: "4h",
@@ -200,7 +224,7 @@ const STARTER_TEMPLATES: {
     dsl: {
       schema_version: "2.5",
       timeframe: "1h",
-      symbols: ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT"],
+      symbols: [],
       entry: {
         logic: "AND",
         rules: [

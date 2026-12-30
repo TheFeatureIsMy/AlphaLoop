@@ -75,6 +75,9 @@ async def lifespan(app: FastAPI):
     register_all_models()
     if should_init_db():
         init_db()
+    from app.services.workshop_preset_seed import sync_workshop_presets_on_startup
+
+    sync_workshop_presets_on_startup()
     # Restore the manual "block new entries" lock; a restart must not re-enable
     # trading silently.
     from app.services.account_risk_firewall import AccountRiskFirewall

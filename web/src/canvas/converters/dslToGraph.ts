@@ -55,8 +55,11 @@ function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
     position: { x: 0, y: 250 },
     data: {
       timeframe: dsl.timeframe,
-      symbols: [...dsl.symbols],
+      symbols: Array.isArray(dsl.symbols) ? [...dsl.symbols] : [],
       ...(dsl.universe ? { universe: dsl.universe } : {}),
+      ...(dsl.engine_profile ? { engineProfile: dsl.engine_profile } : {}),
+      ...(dsl.apex_config ? { apexConfig: dsl.apex_config } : {}),
+      ...(dsl.metadata ? { metadata: dsl.metadata } : {}),
     } satisfies SignalInputData,
   })
 
@@ -73,36 +76,12 @@ function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
   })
 
   let yEntry = 50
-  for (const rule of dsl.entry.rules) {
-    const nodeId = nextId()
-    nodes.push({
-      id: nodeId,
-      type: 'indicatorCondition',
-      position: { x: 300, y: yEntry },
-      data: ruleToConditionData(rule),
-    })
-    edges.push(
-      { id: `e_${signalId}_${nodeId}`, source: signalId, target: nodeId, sourceHandle: 'signal', targetHandle: 'signal' },
-      { id: `e_${nodeId}_${outputId}_entry`, source: nodeId, target: outputId, sourceHandle: 'condition', targetHandle: 'entryConditions' },
-    )
-    yEntry += 140
-  }
+  yEntry = appendConditionNodes(dsl.entry.rules, 'long', 'entryConditions', signalId, outputId, nodes, edges, yEntry)
+  yEntry = appendConditionNodes(dsl.short_entry?.rules ?? [], 'short', 'entryConditions', signalId, outputId, nodes, edges, yEntry)
 
   let yExit = yEntry + 40
-  for (const rule of dsl.exit.rules) {
-    const nodeId = nextId()
-    nodes.push({
-      id: nodeId,
-      type: 'indicatorCondition',
-      position: { x: 300, y: yExit },
-      data: ruleToConditionData(rule),
-    })
-    edges.push(
-      { id: `e_${signalId}_${nodeId}`, source: signalId, target: nodeId, sourceHandle: 'signal', targetHandle: 'signal' },
-      { id: `e_${nodeId}_${outputId}_exit`, source: nodeId, target: outputId, sourceHandle: 'condition', targetHandle: 'exitConditions' },
-    )
-    yExit += 140
-  }
+  yExit = appendConditionNodes(dsl.exit.rules, 'long', 'exitConditions', signalId, outputId, nodes, edges, yExit)
+  yExit = appendConditionNodes(dsl.short_exit?.rules ?? [], 'short', 'exitConditions', signalId, outputId, nodes, edges, yExit)
 
   let yFilter = 50
   for (const rule of dsl.filters ?? []) {
@@ -111,7 +90,12 @@ function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
       id: nodeId,
       type: filterRuleToNodeType(rule),
       position: { x: 550, y: yFilter },
-      data: ruleToFilterData(rule),
+      data: {
+        ...ruleToFilterData(rule),
+        ...((rule.operator === 'between' || rule.min_value != null || rule.max_value != null)
+          ? { sourceRule: rule }
+          : {}),
+      },
     })
     edges.push(
       { id: `e_${signalId}_${nodeId}`, source: signalId, target: nodeId, sourceHandle: 'signal', targetHandle: 'signal' },
@@ -145,6 +129,8 @@ function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
   if (dsl.risk.trailing_stop_positive != null) riskData.trailingStopPositive = dsl.risk.trailing_stop_positive
   if (dsl.risk.trailing_stop_positive_offset != null) riskData.trailingStopPositiveOffset = dsl.risk.trailing_stop_positive_offset
   if (dsl.risk.cooldown != null) riskData.cooldown = dsl.risk.cooldown
+  if (dsl.risk.leverage != null) riskData.leverage = dsl.risk.leverage
+  if (dsl.risk.minimal_roi != null) riskData.minimalRoi = dsl.risk.minimal_roi
 
   nodes.push({
     id: riskId,
@@ -393,7 +379,42 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
 
 // ─── Shared helpers ──────────────────────────────────────────────────
 
+function appendConditionNodes(
+  rules: DSLRule[],
+  book: 'long' | 'short',
+  handle: 'entryConditions' | 'exitConditions',
+  signalId: string,
+  outputId: string,
+  nodes: Node[],
+  edges: Edge[],
+  y: number,
+): number {
+  for (const rule of rules) {
+    const nodeId = nextId()
+    const data = ruleToConditionData(rule)
+    if (book === 'short') data.book = 'short'
+    nodes.push({
+      id: nodeId,
+      type: 'indicatorCondition',
+      position: { x: 300, y },
+      data,
+    })
+    edges.push(
+      { id: `e_${signalId}_${nodeId}`, source: signalId, target: nodeId, sourceHandle: 'signal', targetHandle: 'signal' },
+      { id: `e_${nodeId}_${outputId}_${handle}`, source: nodeId, target: outputId, sourceHandle: 'condition', targetHandle: handle },
+    )
+    y += 140
+  }
+  return y
+}
+
 function ruleToConditionData(rule: DSLRule): IndicatorConditionData {
+  const rhs = rule.rhs_indicator
+    ? {
+        rhsIndicator: rule.rhs_indicator,
+        rhsParams: (rule.rhs_params ?? {}) as Record<string, number>,
+      }
+    : {}
   if (rule.type === 'indicator_cross') {
     return {
       ruleType: 'indicator_cross',
@@ -403,6 +424,7 @@ function ruleToConditionData(rule: DSLRule): IndicatorConditionData {
       crossIndicator: rule.cross_indicator,
       crossParams: (rule.cross_params ?? {}) as Record<string, number>,
       direction: (rule.direction as 'crosses_above' | 'crosses_below') ?? 'crosses_above',
+      ...rhs,
     }
   }
   const data: IndicatorConditionData = {
@@ -410,6 +432,7 @@ function ruleToConditionData(rule: DSLRule): IndicatorConditionData {
     indicator: rule.indicator ?? 'rsi',
     params: (rule.params ?? {}) as Record<string, number>,
     operator: rule.operator ?? '>',
+    ...rhs,
   }
   if (['between', 'not_between'].includes(rule.operator ?? '')) {
     data.minValue = rule.min_value
