@@ -6,8 +6,9 @@ import logging
 import signal
 
 from app.config import settings
-from app.logging import install_log_secret_redaction, setup_logging
+from app.logging import setup_logging
 from app.runtime_loops import BackgroundLoops
+from app.security.secret_redactor import install_log_secret_redaction
 
 
 async def _run() -> None:

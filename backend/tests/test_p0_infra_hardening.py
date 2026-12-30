@@ -131,6 +131,13 @@ class TestDatabasePoolAndWorkerSlimming:
         monkeypatch.setattr(settings, "run_migrations_on_start", False)
         assert should_init_db() is True
 
+    def test_worker_main_imports_cleanly(self):
+        import importlib
+
+        mod = importlib.import_module("app.worker_main")
+        assert callable(getattr(mod, "main", None))
+        assert callable(getattr(mod, "_run", None))
+
     def test_worker_main_does_not_import_app_main(self):
         worker_file = Path(__file__).resolve().parents[1] / "app" / "worker_main.py"
         tree = ast.parse(worker_file.read_text(encoding="utf-8"))
