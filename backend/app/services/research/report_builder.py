@@ -257,23 +257,94 @@ async def _fetch_equity_gtimg_klines(symbol: str, limit: int = 120) -> list:
     ]
 
 
-async def fetch_public_klines(symbol: str, timeframe: str, limit: int = 120) -> list:
-    """Fetch public live klines across Crypto (Binance/Bitget) and Equities (Eastmoney/Tencent)."""
+_OKX_BAR_MAP = {
+    "1m": "1m",
+    "3m": "3m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1H",
+    "2h": "2H",
+    "4h": "4H",
+    "6h": "6H",
+    "12h": "12H",
+    "1d": "1Dutc",
+    "1w": "1Wutc",
+}
+
+
+async def _fetch_okx_public_klines(
+    session: aiohttp.ClientSession,
+    symbol: str,
+    interval: str,
+    limit: int,
+) -> list:
+    clean = symbol.strip().upper().split(":")[0]
+    base, quote = clean.split("/", 1) if "/" in clean else (clean, "USDT")
+    okx_bar = _OKX_BAR_MAP.get(interval, "1H")
+    capped = max(10, min(int(limit or 120), 300))
+    # Prefer OKX Perpetual SWAP first, then OKX Spot
+    for inst_id in (f"{base}-{quote}-SWAP", f"{base}-{quote}"):
+        url = f"https://www.okx.com/api/v5/market/candles?instId={inst_id}&bar={okx_bar}&limit={capped}"
+        try:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    continue
+                payload = json.loads(await resp.text())
+                rows = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(rows, list) and len(rows) >= 2:
+                    return [
+                        [int(c[0]), float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5])]
+                        for c in reversed(rows)
+                        if isinstance(c, list) and len(c) >= 6
+                    ]
+        except Exception:
+            continue
+    return []
+
+
+async def fetch_public_klines(
+    symbol: str,
+    timeframe: str,
+    limit: int = 120,
+    *,
+    exchange: str = "binance",
+) -> list:
+    """Fetch public live klines across Crypto (Binance Perp/Spot & OKX SWAP/Spot) and Equities."""
     if _is_equity(symbol):
         return await _fetch_equity_gtimg_klines(symbol, limit=limit)
     pair = _spot_symbol(symbol)
     interval = _kline_interval(timeframe)
-    url = f"{LIVE_REST_BASE}/v3/klines?symbol={pair}&interval={interval}&limit={limit}"
     timeout = aiohttp.ClientTimeout(total=12)
     connector = aiohttp.TCPConnector(ssl=client_ssl_context())
+    ex_low = (exchange or "binance").strip().lower()
+    binance_urls = (
+        f"https://fapi.binance.com/fapi/v1/klines?symbol={pair}&interval={interval}&limit={limit}",
+        f"{LIVE_REST_BASE}/v3/klines?symbol={pair}&interval={interval}&limit={limit}",
+    )
+
     try:
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-            async with session.get(url) as resp:
-                text = await resp.text()
-                if resp.status == 200:
-                    rows = json.loads(text)
-                    if isinstance(rows, list) and len(rows) >= 2:
-                        return rows
+            if ex_low == "okx":
+                okx_rows = await _fetch_okx_public_klines(session, symbol, interval, limit)
+                if okx_rows:
+                    return okx_rows
+
+            for url in binance_urls:
+                try:
+                    async with session.get(url) as resp:
+                        if resp.status != 200:
+                            continue
+                        rows = json.loads(await resp.text())
+                        if isinstance(rows, list) and len(rows) >= 2:
+                            return rows
+                except Exception:
+                    continue
+
+            if ex_low != "okx":
+                okx_rows = await _fetch_okx_public_klines(session, symbol, interval, limit)
+                if okx_rows:
+                    return okx_rows
     except Exception:
         pass
     # Fallback via MarketDataService (OKX / Bitget / SQLite cache)

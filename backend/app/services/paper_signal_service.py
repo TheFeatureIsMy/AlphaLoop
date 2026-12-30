@@ -40,7 +40,8 @@ def _fetch_binance_batch_prices(symbols: list[str]) -> dict[str, float]:
         merged: dict[str, float] = {}
         ctx = client_ssl_context()
         headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
-        # Fetch Spot first, then Futures overwrites so perp contracts use live mark/last perp price
+        # Fetch Spot first, then Binance Futures overwrites so perp contracts use live perp price;
+        # also fetch OKX SWAP as fallback for OKX-only contracts.
         for url in (
             "https://data-api.binance.vision/api/v3/ticker/price",
             "https://fapi.binance.com/fapi/v1/ticker/price",
@@ -64,6 +65,33 @@ def _fetch_binance_batch_prices(symbols: list[str]) -> dict[str, float]:
                                 continue
             except Exception as exc:
                 logger.debug("Batch crypto price fetch skipped (%s): %s", url, exc)
+
+        # Fill any OKX-only SWAP contracts not present on Binance
+        missing_keys = {_binance_symbol_key(s) for s in symbols} - set(merged.keys())
+        if missing_keys or not merged:
+            try:
+                req = urllib.request.Request(
+                    "https://www.okx.com/api/v5/market/tickers?instType=SWAP",
+                    headers=headers,
+                )
+                with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+                    if getattr(resp, "status", 200) == 200:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        for item in (payload.get("data") or []):
+                            inst_id = str(item.get("instId") or "").upper()
+                            if not inst_id.endswith("-USDT-SWAP"):
+                                continue
+                            sym_key = inst_id[:-len("-USDT-SWAP")] + "USDT"
+                            if sym_key in merged:
+                                continue
+                            try:
+                                px = float(item.get("last") or 0)
+                                if px > 0:
+                                    merged[sym_key] = px
+                            except (TypeError, ValueError):
+                                continue
+            except Exception as exc:
+                logger.debug("OKX SWAP batch price fallback skipped: %s", exc)
         if merged:
             _CRYPTO_PRICE_CACHE_MAP = merged
             _CRYPTO_PRICE_CACHE_TS = now
@@ -233,26 +261,103 @@ class PaperSignalService:
         self._db.flush()
         return True
 
-    def mark_to_market(self, pos: PaperSignalPosition, market_price: float) -> PaperSignalPosition:
+    def _load_deployment_trailing_configs(
+        self,
+        rows: list[PaperSignalPosition],
+    ) -> dict[str, dict[str, float]]:
+        """Load trailing_stop parameters from StrategyDeployment.dsl_snapshot.risk for deployment rows."""
+        dep_ids: set[int] = set()
+        for r in rows:
+            src = str(r.source_type or "")
+            if src.startswith("deployment:"):
+                try:
+                    dep_ids.add(int(src.split(":", 2)[1]))
+                except (IndexError, ValueError):
+                    pass
+        if not dep_ids:
+            return {}
+
+        dep_cfg: dict[int, dict[str, float]] = {}
+        try:
+            from app.models.v3_execution import StrategyDeployment
+
+            deps = self._db.query(StrategyDeployment).filter(StrategyDeployment.id.in_(dep_ids)).all()
+            for d in deps:
+                dsl = d.dsl_snapshot if isinstance(d.dsl_snapshot, dict) else {}
+                risk = dsl.get("risk") if isinstance(dsl.get("risk"), dict) else {}
+                if not risk.get("trailing_stop"):
+                    continue
+                try:
+                    dist = float(risk.get("trailing_stop_positive") or 0.025)
+                    offset = float(risk.get("trailing_stop_positive_offset") or 0.0)
+                    if dist > 0:
+                        dep_cfg[d.id] = {
+                            "distance": max(0.002, min(dist, 0.5)),
+                            "offset": max(0.0, min(offset, 5.0)),
+                        }
+                except (TypeError, ValueError):
+                    continue
+        except Exception as exc:
+            logger.debug("Deployment trailing config lookup skipped: %s", exc)
+
+        out: dict[str, dict[str, float]] = {}
+        for r in rows:
+            src = str(r.source_type or "")
+            if src.startswith("deployment:"):
+                try:
+                    did = int(src.split(":", 2)[1])
+                    if did in dep_cfg:
+                        out[str(r.id)] = dep_cfg[did]
+                except (IndexError, ValueError):
+                    pass
+        return out
+
+    def mark_to_market(
+        self,
+        pos: PaperSignalPosition,
+        market_price: float,
+        *,
+        trailing_cfg: dict[str, float] | None = None,
+    ) -> PaperSignalPosition:
         if pos.status != "open" or market_price <= 0:
             return pos
         pos.current_price = float(market_price)
         pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(pos.side, pos.entry_price, market_price, pos.size_usdt)
 
+        # 1. Check SL / TP trigger against current stop_loss first
         hit_reason = None
         if pos.side == "long":
             if pos.stop_loss and market_price <= pos.stop_loss:
-                hit_reason = "stop_loss"
+                hit_reason = "trailing_stop" if (pos.entry_price > 0 and pos.stop_loss > pos.entry_price) else "stop_loss"
             elif pos.take_profit and market_price >= pos.take_profit:
                 hit_reason = "take_profit"
         else:
             if pos.stop_loss and market_price >= pos.stop_loss:
-                hit_reason = "stop_loss"
+                hit_reason = "trailing_stop" if (pos.entry_price > 0 and pos.stop_loss < pos.entry_price) else "stop_loss"
             elif pos.take_profit and market_price <= pos.take_profit:
                 hit_reason = "take_profit"
 
         if hit_reason:
             self._finalize_close(pos, market_price, hit_reason)
+            self._db.flush()
+            return pos
+
+        # 2. Ratchet trailing stop in the profitable direction once unrealized return >= offset
+        if trailing_cfg and pos.entry_price > 0:
+            offset = float(trailing_cfg.get("offset") or 0.0)
+            dist = max(0.002, float(trailing_cfg.get("distance") or 0.025))
+            raw_ret = (market_price - pos.entry_price) / pos.entry_price
+            signed_ret = -raw_ret if pos.side == "short" else raw_ret
+            if signed_ret >= offset:
+                if pos.side == "long":
+                    cand_sl = round(market_price * (1.0 - dist), 6)
+                    if pos.stop_loss is None or cand_sl > pos.stop_loss:
+                        pos.stop_loss = cand_sl
+                else:
+                    cand_sl = round(market_price * (1.0 + dist), 6)
+                    if pos.stop_loss is None or cand_sl < pos.stop_loss:
+                        pos.stop_loss = cand_sl
+
         self._db.flush()
         return pos
 
@@ -325,6 +430,9 @@ class PaperSignalService:
             price_cache = self._batch_fetch_prices(
                 [r.symbol for r in rows if r.status in ("open", "pending")]
             )
+            trailing_map = self._load_deployment_trailing_configs(
+                [r for r in rows if r.status == "open"]
+            )
             for r in rows:
                 px = price_cache.get(r.symbol)
                 if not px or px <= 0:
@@ -332,7 +440,7 @@ class PaperSignalService:
                 if r.status == "pending":
                     self.evaluate_pending_order(r, float(px))
                 elif r.status == "open":
-                    self.mark_to_market(r, float(px))
+                    self.mark_to_market(r, float(px), trailing_cfg=trailing_map.get(str(r.id)))
 
         return [self.to_dict(r) for r in rows]
 
@@ -404,6 +512,9 @@ class PaperSignalService:
             return {"open": 0, "pending": 0, "filled": 0, "updated": 0, "closed": 0}
 
         price_map = self._batch_fetch_prices([r.symbol for r in rows])
+        trailing_map = self._load_deployment_trailing_configs(
+            [r for r in rows if r.status == "open"]
+        )
         open_count = 0
         pending_count = 0
         filled = 0
@@ -420,7 +531,7 @@ class PaperSignalService:
             elif r.status == "open":
                 open_count += 1
                 if px and px > 0:
-                    self.mark_to_market(r, px)
+                    self.mark_to_market(r, px, trailing_cfg=trailing_map.get(str(r.id)))
                     updated += 1
                     if r.status == "closed":
                         closed += 1

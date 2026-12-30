@@ -479,3 +479,140 @@ async def test_3tier_dynamic_universe_filtering_and_leverage_wiring(session):
         assert len(scanned) == 50
     finally:
         _SNAPSHOT_CACHE.pop("crypto:binance", None)
+
+
+def test_paper_trailing_stop_ratchets_and_closes_in_profit(session):
+    """PaperSignalService dynamically ratchets stop_loss and exits with trailing_stop."""
+    from app.domain.signal import SignalIdentity
+    from app.services.paper_signal_service import PaperSignalService
+
+    dep = _make_rsi_deployment(session, symbols=["SOL/USDT"])
+    dep.dsl_snapshot = {
+        **dep.dsl_snapshot,
+        "risk": {
+            "stoploss": -0.054,
+            "trailing_stop": True,
+            "trailing_stop_positive": 0.028,
+            "trailing_stop_positive_offset": 0.056,
+            "max_open_trades": 13,
+            "leverage": 5.0,
+        },
+    }
+    session.flush()
+
+    sig_l = SignalIdentity()
+    sig_s = SignalIdentity()
+    session.add_all([sig_l, sig_s])
+    session.flush()
+
+    pos_long = PaperSignalPosition(
+        tenant_id=1,
+        signal_id=sig_l.id,
+        symbol="SOL/USDT",
+        source_type=f"deployment:{dep.id}",
+        side="long",
+        entry_price=100.0,
+        current_price=100.0,
+        stop_loss=94.6,
+        take_profit=118.0,
+        size_usdt=385.0,
+        status="open",
+    )
+    pos_short = PaperSignalPosition(
+        tenant_id=1,
+        signal_id=sig_s.id,
+        symbol="DASH/USDT",
+        source_type=f"deployment:{dep.id}",
+        side="short",
+        entry_price=100.0,
+        current_price=100.0,
+        stop_loss=105.4,
+        take_profit=82.0,
+        size_usdt=385.0,
+        status="open",
+    )
+    session.add_all([pos_long, pos_short])
+    session.commit()
+
+    svc = PaperSignalService(session)
+    tmap = svc._load_deployment_trailing_configs([pos_long, pos_short])
+    assert str(pos_long.id) in tmap
+    cfg = tmap[str(pos_long.id)]
+    assert cfg["offset"] == pytest.approx(0.056)
+    assert cfg["distance"] == pytest.approx(0.028)
+
+    # Below +5.6% offset: SL must NOT move
+    svc.mark_to_market(pos_long, 104.0, trailing_cfg=cfg)
+    assert pos_long.stop_loss == pytest.approx(94.6)
+
+    # Above +5.6% offset (+10%): SL ratchets up to 110 * (1 - 0.028) = 106.92
+    svc.mark_to_market(pos_long, 110.0, trailing_cfg=cfg)
+    assert pos_long.stop_loss == pytest.approx(106.92)
+    assert pos_long.status == "open"
+
+    # Pullback to 108: SL must NEVER loosen back down
+    svc.mark_to_market(pos_long, 108.0, trailing_cfg=cfg)
+    assert pos_long.stop_loss == pytest.approx(106.92)
+    assert pos_long.status == "open"
+
+    # Breach ratcheted SL at 106.5: closes in profit with exit_reason='trailing_stop'
+    svc.mark_to_market(pos_long, 106.5, trailing_cfg=cfg)
+    assert pos_long.status == "closed"
+    assert pos_long.exit_reason == "trailing_stop"
+    assert pos_long.pnl_usdt > 0
+
+    # Short side: price drops -10% to 90 -> SL ratchets down to 90 * 1.028 = 92.52
+    svc.mark_to_market(pos_short, 90.0, trailing_cfg=cfg)
+    assert pos_short.stop_loss == pytest.approx(92.52)
+    svc.mark_to_market(pos_short, 93.0, trailing_cfg=cfg)
+    assert pos_short.status == "closed"
+    assert pos_short.exit_reason == "trailing_stop"
+    assert pos_short.pnl_usdt > 0
+
+
+def test_okx_deployment_enforces_okx_swap_universe_and_normalization(session):
+    """OKX deployments always scan OKX SWAP universe (no Binance-only mismatch)."""
+    from app.services.market_snapshot_service import MarketSnapshotService
+
+    dep_okx = _make_rsi_deployment(session, symbols=["BTC/USDT"])
+    dep_okx.broker_provider = "okx"
+    dsl_binance = {"universe": {"mode": "dynamic_screener", "exchange": "binance"}}
+    assert LiveDSLStrategyRunner._resolve_universe_exchange(dep_okx, dsl_binance) == "okx"
+
+    dep_paper = _make_rsi_deployment(session, symbols=["BTC/USDT"])
+    dep_paper.broker_provider = "paper"
+    assert LiveDSLStrategyRunner._resolve_universe_exchange(dep_paper, dsl_binance) == "binance"
+    assert LiveDSLStrategyRunner._resolve_universe_exchange(
+        dep_paper, {"universe": {"mode": "dynamic_screener", "exchange": "okx"}}
+    ) == "okx"
+
+    fake_okx_payload = {
+        "code": "0",
+        "data": [
+            {
+                "instId": "SOL-USDT-SWAP",
+                "last": "150.0",
+                "open24h": "140.0",
+                "high24h": "155.0",
+                "low24h": "138.0",
+                "bidPx": "149.98",
+                "askPx": "150.02",
+                "volCcy24h": "2000000",
+                "ts": "1798628000000",
+            },
+            {
+                "instId": "BTC-USD-SWAP",  # inverse contract should be ignored
+                "last": "50000.0",
+                "open24h": "49000.0",
+                "volCcy24h": "100",
+            },
+        ],
+    }
+    svc = MarketSnapshotService()
+    with patch.object(MarketSnapshotService, "_rest_get_json", return_value=fake_okx_payload):
+        items = svc._fetch_okx_swap_rest_tickers()
+    assert len(items) == 1
+    assert items[0]["symbol"] == "SOL/USDT"
+    assert items[0]["exchange"] == "okx"
+    assert items[0]["funding_rate"] is not None
+    assert items[0]["quote_volume_24h"] == pytest.approx(300_000_000.0)

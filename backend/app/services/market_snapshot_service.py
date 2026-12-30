@@ -391,11 +391,165 @@ class MarketSnapshotService:
 
         return [], "unavailable", None
 
+    @staticmethod
+    def _rest_get_json(url: str, timeout: float = 8.0) -> Any:
+        import json
+        import urllib.request
+        from app.services.system_trust import client_ssl_context
+
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout, context=client_ssl_context()) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return None
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _fetch_binance_rest_tickers(self) -> list[dict[str, Any]]:
+        """Lightweight REST fetch combining Binance Futures (USDT-M Perps) + Spot (zero CCXT RAM spike)."""
+        raw_tickers: dict[str, dict[str, Any]] = {}
+        funding_map: dict[str, float] = {}
+
+        # 1. Funding rates from Binance Futures premiumIndex
+        try:
+            prem = self._rest_get_json("https://fapi.binance.com/fapi/v1/premiumIndex", timeout=6.0)
+            if isinstance(prem, list):
+                for row in prem:
+                    sym = row.get("symbol")
+                    fr = row.get("lastFundingRate")
+                    if sym and fr is not None:
+                        try:
+                            funding_map[str(sym).upper()] = float(fr)
+                        except (TypeError, ValueError):
+                            pass
+        except Exception as exc:
+            logger.debug("Binance premiumIndex fetch skipped: %s", exc)
+
+        # 2. Binance Spot 24h tickers (base layer)
+        for spot_url in (
+            "https://data-api.binance.vision/api/v3/ticker/24hr",
+            "https://api.binance.com/api/v3/ticker/24hr",
+        ):
+            try:
+                rows = self._rest_get_json(spot_url, timeout=8.0)
+                if isinstance(rows, list) and rows:
+                    for r in rows:
+                        sym = str(r.get("symbol") or "").upper()
+                        if not sym.endswith("USDT") or len(sym) <= 4:
+                            continue
+                        pair = f"{sym[:-4]}/USDT"
+                        raw_tickers[pair] = {
+                            "last": _safe_float(r.get("lastPrice")),
+                            "bid": _safe_float(r.get("bidPrice")),
+                            "ask": _safe_float(r.get("askPrice")),
+                            "high": _safe_float(r.get("highPrice")),
+                            "low": _safe_float(r.get("lowPrice")),
+                            "percentage": _safe_float(r.get("priceChangePercent")),
+                            "quoteVolume": _safe_float(r.get("quoteVolume")),
+                            "timestamp": int(r.get("closeTime") or time.time() * 1000),
+                        }
+                    break
+            except Exception as exc:
+                logger.debug("Binance Spot ticker fetch skipped (%s): %s", spot_url, exc)
+
+        # 3. Binance Futures 24h tickers (adds perp-only contracts like MAGMA/USDT & uses perp volume/price)
+        try:
+            fapi_rows = self._rest_get_json("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout=8.0)
+            if isinstance(fapi_rows, list) and fapi_rows:
+                for r in fapi_rows:
+                    sym = str(r.get("symbol") or "").upper()
+                    if not sym.endswith("USDT") or len(sym) <= 4:
+                        continue
+                    pair = f"{sym[:-4]}/USDT"
+                    last = _safe_float(r.get("lastPrice"))
+                    if last <= 0:
+                        continue
+                    if sym not in funding_map:
+                        funding_map[sym] = 0.0
+                    existing = raw_tickers.get(pair) or {}
+                    raw_tickers[pair] = {
+                        "last": last,
+                        "bid": existing.get("bid") or last,
+                        "ask": existing.get("ask") or last,
+                        "high": _safe_float(r.get("highPrice")),
+                        "low": _safe_float(r.get("lowPrice")),
+                        "percentage": _safe_float(r.get("priceChangePercent")),
+                        "quoteVolume": _safe_float(r.get("quoteVolume")),
+                        "timestamp": int(r.get("closeTime") or time.time() * 1000),
+                    }
+        except Exception as exc:
+            logger.debug("Binance FAPI 24h ticker fetch skipped: %s", exc)
+
+        if not raw_tickers:
+            return []
+        return normalize_ccxt_tickers(
+            raw_tickers,
+            market_id="crypto",
+            exchange="binance",
+            funding_rates=funding_map,
+        )
+
+    def _fetch_okx_swap_rest_tickers(self) -> list[dict[str, Any]]:
+        """Lightweight REST fetch of all live OKX USDT-SWAP perpetual contracts (exact OKX tradable universe)."""
+        raw_tickers: dict[str, dict[str, Any]] = {}
+        funding_map: dict[str, float] = {}
+
+        payload = self._rest_get_json("https://www.okx.com/api/v5/market/tickers?instType=SWAP", timeout=8.0)
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or not rows:
+            return []
+
+        for r in rows:
+            inst_id = str(r.get("instId") or "").upper()
+            if not inst_id.endswith("-USDT-SWAP"):
+                continue
+            base = inst_id[:-len("-USDT-SWAP")]
+            if not base:
+                continue
+            last = _safe_float(r.get("last"))
+            if last <= 0:
+                continue
+            open24 = _safe_float(r.get("open24h"))
+            pct = ((last - open24) / open24 * 100.0) if open24 > 0 else 0.0
+            # On OKX SWAP tickers, volCcy24h is denominated in the base coin (e.g. BTC), so USD vol = volCcy24h * last
+            vol_base = _safe_float(r.get("volCcy24h"))
+            quote_vol = vol_base * last if vol_base > 0 else 0.0
+            pair = f"{base}/USDT"
+            raw_tickers[pair] = {
+                "last": last,
+                "bid": _safe_float(r.get("bidPx")) or last,
+                "ask": _safe_float(r.get("askPx")) or last,
+                "high": _safe_float(r.get("high24h")) or last,
+                "low": _safe_float(r.get("low24h")) or last,
+                "percentage": pct,
+                "quoteVolume": quote_vol,
+                "timestamp": int(r.get("ts") or time.time() * 1000),
+            }
+            funding_map[f"{base}USDT"] = 0.0
+
+        return normalize_ccxt_tickers(
+            raw_tickers,
+            market_id="crypto",
+            exchange="okx",
+            funding_rates=funding_map,
+        )
+
     def fetch_live_crypto_tickers(self, exchange_id: str = "binance") -> list[dict[str, Any]]:
-        """Synchronously fetch full-market CCXT tickers (+ funding rates when supported)."""
+        """Synchronously fetch full-market Crypto tickers (Perp + Spot via lightweight REST, CCXT fallback)."""
+        ex_low = exchange_id.lower().strip()
+        if ex_low == "binance":
+            items = self._fetch_binance_rest_tickers()
+            if items:
+                return items
+        elif ex_low == "okx":
+            items = self._fetch_okx_swap_rest_tickers()
+            if items:
+                return items
+
         import ccxt
 
-        cls = getattr(ccxt, exchange_id.lower(), None)
+        cls = getattr(ccxt, ex_low, None)
         if cls is None:
             raise ValueError(f"Unsupported CCXT exchange: {exchange_id}")
 
@@ -407,7 +561,7 @@ class MarketSnapshotService:
         ex = cls(cfg)
         raw_tickers = ex.fetch_tickers()
         funding_map: dict[str, float] = {}
-        if exchange_id.lower() == "binance" and hasattr(ex, "fapiPublicGetPremiumIndex"):
+        if ex_low == "binance" and hasattr(ex, "fapiPublicGetPremiumIndex"):
             try:
                 prem = ex.fapiPublicGetPremiumIndex()
                 if isinstance(prem, list):
@@ -422,7 +576,7 @@ class MarketSnapshotService:
         return normalize_ccxt_tickers(
             raw_tickers,
             market_id="crypto",
-            exchange=exchange_id.lower(),
+            exchange=ex_low,
             funding_rates=funding_map,
         )
 

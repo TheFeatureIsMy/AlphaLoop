@@ -76,11 +76,17 @@ class SharedMarketDataBus:
         limit: int = 120,
         *,
         ttl_s: float = 20.0,
+        exchange: str = "binance",
     ) -> list[dict[str, Any]]:
         """Fetch multi-market OHLCV candles with single-flight coalescing."""
         clean_sym = symbol.strip().upper()
         tf = (timeframe or "1h").strip()
-        cache_key = f"alphaloop:mdb:candles:{clean_sym}:{tf}:{limit}"
+        ex_low = (exchange or "binance").strip().lower()
+        cache_key = (
+            f"alphaloop:mdb:candles:{ex_low}:{clean_sym}:{tf}:{limit}"
+            if ex_low != "binance"
+            else f"alphaloop:mdb:candles:{clean_sym}:{tf}:{limit}"
+        )
         cached = self._read_cache(cache_key)
         if isinstance(cached, list) and cached:
             return cached
@@ -95,7 +101,7 @@ class SharedMarketDataBus:
         try:
             from app.services.research.report_builder import fetch_public_klines
 
-            rows = await fetch_public_klines(clean_sym, tf)
+            rows = await fetch_public_klines(clean_sym, tf, limit=limit, exchange=ex_low)
             normalized: list[dict[str, Any]] = []
             for r in (rows or [])[-limit:]:
                 if isinstance(r, dict):

@@ -101,7 +101,20 @@ class LiveDSLStrategyRunner:
         return lev, margin_mode
 
     @staticmethod
-    def _scan_dynamic_universe_sync(db: Session | None, dsl: dict[str, Any]) -> list[str]:
+    def _resolve_universe_exchange(deployment: StrategyDeployment, dsl: dict[str, Any]) -> str:
+        broker = str(deployment.broker_provider or "").strip().lower()
+        if broker in ("okx", "binance", "bitget"):
+            return broker
+        univ = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
+        return str(univ.get("exchange") or "binance").strip().lower()
+
+    @staticmethod
+    def _scan_dynamic_universe_sync(
+        db: Session | None,
+        dsl: dict[str, Any],
+        *,
+        exchange_override: str | None = None,
+    ) -> list[str]:
         univ = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
         if str(univ.get("mode") or "explicit") not in ("dynamic_screener", "scanner_replay"):
             return []
@@ -114,7 +127,7 @@ class LiveDSLStrategyRunner:
 
         filters = univ.get("filters") if isinstance(univ.get("filters"), dict) else {}
         market_id = str(univ.get("market_id") or "crypto")
-        exchange = str(univ.get("exchange") or "binance")
+        exchange = (exchange_override or str(univ.get("exchange") or "binance")).strip().lower()
         quote_asset = str(filters.get("quote_asset") or "USDT")
         snap = MarketSnapshotService(cache_ttl_s=120.0).get_or_refresh_snapshot(
             db=db,
@@ -166,9 +179,15 @@ class LiveDSLStrategyRunner:
         ]
         dynamic_symbols: list[str] = []
         univ = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
+        eff_exchange = self._resolve_universe_exchange(deployment, dsl)
         if str(univ.get("mode") or "explicit") in ("dynamic_screener", "scanner_replay"):
             try:
-                dynamic_symbols = await asyncio.to_thread(self._scan_dynamic_universe_sync, None, dsl)
+                dynamic_symbols = await asyncio.to_thread(
+                    self._scan_dynamic_universe_sync,
+                    None,
+                    dsl,
+                    exchange_override=eff_exchange,
+                )
             except Exception as exc:
                 logger.debug("Dynamic universe scan skipped for deployment=%s: %s", deployment.id, exc)
 
@@ -225,7 +244,7 @@ class LiveDSLStrategyRunner:
 
         async def _fetch_symbol_bundle(sym: str) -> dict[str, Any]:
             async with sem:
-                candles = await market_data_bus.get_candles(sym, tf, limit=120, ttl_s=20.0)
+                candles = await market_data_bus.get_candles(sym, tf, limit=120, ttl_s=20.0, exchange=eff_exchange)
                 if len(candles) < min_bars:
                     return {"symbol": sym, "candles": candles, "skip": "insufficient_bars"}
                 df_local = pd.DataFrame(candles)
@@ -249,7 +268,7 @@ class LiveDSLStrategyRunner:
 
                 async def _get_htf(htf_name: str) -> None:
                     try:
-                        htf_rows = await market_data_bus.get_candles(sym, htf_name, limit=120, ttl_s=60.0)
+                        htf_rows = await market_data_bus.get_candles(sym, htf_name, limit=120, ttl_s=60.0, exchange=eff_exchange)
                         if htf_rows:
                             htf_dfs_local[htf_name] = pd.DataFrame(htf_rows)
                     except Exception as exc:

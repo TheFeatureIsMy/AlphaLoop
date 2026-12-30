@@ -81,10 +81,13 @@ class MarketDataService:
         ctx = client_ssl_context()
         headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
 
-        # 1. Binance public Spot klines (fast, ~0.1s, <1 MiB RAM)
-        for host in _BINANCE_REST_MIRRORS:
+        # 1. Binance Futures (perp-first) then Binance Spot klines (fast, ~0.1s, <1 MiB RAM)
+        for endpoint in (
+            "https://fapi.binance.com/fapi/v1/klines",
+            *(f"{host}/api/v3/klines" for host in _BINANCE_REST_MIRRORS),
+        ):
             url = (
-                f"{host}/api/v3/klines?"
+                f"{endpoint}?"
                 + urllib.parse.urlencode(
                     {"symbol": binance_sym, "interval": timeframe, "limit": capped_limit}
                 )
@@ -111,37 +114,38 @@ class MarketDataService:
             except Exception:
                 continue
 
-        # 2. OKX public market candles fallback (returns newest-first, max 300 per page)
+        # 2. OKX public market candles fallback (SWAP perp first, then Spot; newest-first, max 300/page)
         okx_bar = _OKX_BAR_MAP.get(timeframe, "1Dutc")
-        okx_url = (
-            "https://www.okx.com/api/v5/market/candles?"
-            + urllib.parse.urlencode(
-                {"instId": okx_sym, "bar": okx_bar, "limit": min(capped_limit, 300)}
+        for okx_inst in (f"{okx_sym}-SWAP", okx_sym):
+            okx_url = (
+                "https://www.okx.com/api/v5/market/candles?"
+                + urllib.parse.urlencode(
+                    {"instId": okx_inst, "bar": okx_bar, "limit": min(capped_limit, 300)}
+                )
             )
-        )
-        try:
-            req = urllib.request.Request(okx_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
-                if getattr(resp, "status", 200) == 200:
-                    payload = json.loads(resp.read().decode("utf-8"))
-                    rows = payload.get("data") if isinstance(payload, dict) else None
-                    if isinstance(rows, list) and len(rows) >= 2:
-                        parsed = [
-                            [
-                                int(c[0]),
-                                float(c[1]),
-                                float(c[2]),
-                                float(c[3]),
-                                float(c[4]),
-                                float(c[5]),
+            try:
+                req = urllib.request.Request(okx_url, headers=headers)
+                with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
+                    if getattr(resp, "status", 200) == 200:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        rows = payload.get("data") if isinstance(payload, dict) else None
+                        if isinstance(rows, list) and len(rows) >= 2:
+                            parsed = [
+                                [
+                                    int(c[0]),
+                                    float(c[1]),
+                                    float(c[2]),
+                                    float(c[3]),
+                                    float(c[4]),
+                                    float(c[5]),
+                                ]
+                                for c in reversed(rows)
+                                if isinstance(c, list) and len(c) >= 6
                             ]
-                            for c in reversed(rows)
-                            if isinstance(c, list) and len(c) >= 6
-                        ]
-                        if parsed:
-                            return parsed
-        except Exception:
-            pass
+                            if parsed:
+                                return parsed
+            except Exception:
+                continue
 
         return []
 
