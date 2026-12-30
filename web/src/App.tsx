@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { GlobalStatusBar } from "@/components/shell/GlobalStatusBar";
@@ -41,6 +41,7 @@ const DesignPreviews = import.meta.env.DEV
   : null;
 
 const AILiteCockpitPage = lazy(() => import("@/features/cockpit/AILiteCockpitPage"));
+const LiteRiskCenterPage = lazy(() => import("@/features/cockpit/LiteRiskCenterPage"));
 const CombatTerminalPage = lazy(() => import("@/features/workbenches/CombatTerminalPage"));
 const QuantFactoryPage = lazy(() => import("@/features/workbenches/QuantFactoryPage"));
 const TradeRiskPage = lazy(() => import("@/features/workbenches/TradeRiskPage"));
@@ -89,7 +90,8 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
 ];
 
 function RiskCenterRoute() {
-  return <TradeRiskPage defaultTab="risk" />;
+  const { isLite } = useAppMode();
+  return isLite ? <LiteRiskCenterPage /> : <TradeRiskPage defaultTab="risk" />;
 }
 
 const EXTRA_ROUTES: Record<string, ComponentType> = {
@@ -123,7 +125,8 @@ function ShellFrame({
   ignitionOpen: boolean;
   setIgnitionOpen: (v: boolean) => void;
 }) {
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const { isLite } = useAppMode();
   const { isCyber } = useTheme();
   const reduce = useReducedMotion();
@@ -185,15 +188,16 @@ function ShellFrame({
           <main id="main-content" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <ErrorBoundary resetKey={pathname}>
               <Suspense fallback={<PageLoader />}>
-                {isCyber && !reduce ? (
+                <AnimatePresence mode="wait" initial={false}>
                   <motion.div
-                    key={pathname}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                    key={`${isLite ? "lite" : "pro"}:${pathname}`}
+                    initial={reduce ? { opacity: 1 } : { opacity: 0, y: 7 }}
+                    animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0 }}
+                    exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                    transition={{ duration: reduce ? 0.05 : 0.19, ease: [0.16, 1, 0.3, 1] }}
                     className="flex min-h-0 w-full flex-1 flex-col"
                   >
-                    <Routes>
+                    <Routes location={location}>
                       <Route path="/" element={<AILiteCockpitPage />} />
                       {ALL_ROUTES.filter((r) => r.id !== "dashboard").map((r) => {
                         const Impl = EXTRA_ROUTES[r.id];
@@ -211,27 +215,7 @@ function ShellFrame({
                       ))}
                     </Routes>
                   </motion.div>
-                ) : (
-                  <div key={pathname} className="flex min-h-0 w-full flex-1 flex-col">
-                    <Routes>
-                      <Route path="/" element={<AILiteCockpitPage />} />
-                      {ALL_ROUTES.filter((r) => r.id !== "dashboard").map((r) => {
-                        const Impl = EXTRA_ROUTES[r.id];
-                        return (
-                          <Route
-                            key={r.id}
-                            path={r.path}
-                            element={Impl ? <Impl /> : <PlaceholderPage title={r.label} />}
-                          />
-                        );
-                      })}
-                      <Route path="/journal" element={<JournalWorkbenchPage />} />
-                      {LEGACY_REDIRECTS.map(([from, to]) => (
-                        <Route key={from} path={from} element={<Navigate to={to} replace />} />
-                      ))}
-                    </Routes>
-                  </div>
-                )}
+                </AnimatePresence>
               </Suspense>
             </ErrorBoundary>
           </main>

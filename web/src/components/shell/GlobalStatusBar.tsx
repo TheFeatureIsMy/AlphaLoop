@@ -7,6 +7,7 @@ import { routeByPath } from "@/lib/nav";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import { cn } from "@/lib/utils";
 import { NotificationPopover } from "./NotificationPopover";
+import { VoltPopoverMenu } from "./VoltPopoverMenu";
 
 export function GlobalStatusBar({
   onOpenPalette,
@@ -74,18 +75,21 @@ export function GlobalStatusBar({
 
       {/* Right: VOLT Sharp Market Switcher + Utilities */}
       <div className="flex shrink-0 items-center gap-2">
-        <select
-          value={market}
-          onChange={(e) => setMarket(e.target.value as typeof market)}
-          aria-label="切换市场"
-          className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent sm:hidden"
-        >
-          {MARKET_LIST.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.shortLabel}
-            </option>
-          ))}
-        </select>
+        <div className="sm:hidden">
+          <VoltPopoverMenu
+            ariaLabel="切换市场"
+            value={market}
+            options={MARKET_LIST.map((m) => ({
+              value: m.id,
+              label: m.shortLabel,
+              description: m.description,
+            }))}
+            onChange={(v) => setMarket(v as typeof market)}
+            align="right"
+            preferAbove={false}
+            className="h-8 bg-card px-2.5 text-[11.5px] text-text"
+          />
+        </div>
 
         <div
           className="hidden items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 sm:inline-flex"

@@ -20,6 +20,8 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { VoltButton } from "@/components/shell/VoltButton";
+import { VoltPopoverMenu, type VoltPopoverOption } from "@/components/shell/VoltPopoverMenu";
 import { useActiveContext } from "@/lib/activeContext";
 import {
   COPILOT_ENGINE_META,
@@ -40,6 +42,7 @@ import {
 } from "@/lib/copilotHooks";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { useTheme } from "@/theme/ThemeProvider";
 import { AntigravityAuthModal } from "./AntigravityAuthModal";
 
 interface ChatMessage {
@@ -260,6 +263,7 @@ export function FloatingMascotCopilot() {
   const location = useLocation();
   const navigate = useNavigate();
   const reduceMotion = useReducedMotion();
+  const { isCyber } = useTheme();
   const { notify } = useToast();
   const { accountMode } = useActiveContext();
   const {
@@ -440,9 +444,34 @@ export function FloatingMascotCopilot() {
     }
   };
 
+  const engineOptions: VoltPopoverOption[] = (
+    ["auto", "antigravity", "claude-code", "qoder", "native"] as CopilotEngine[]
+  ).map((eng) => {
+    const avail = eng === "auto" || eng === "native" || Boolean(engines[eng]?.available);
+    return {
+      value: eng,
+      label: COPILOT_ENGINE_META[eng].short,
+      description: COPILOT_ENGINE_META[eng].description,
+      badge: avail ? undefined : "自动降级",
+      dotColor: avail ? "bull" : "muted",
+    };
+  });
+
+  const permissionOptions: VoltPopoverOption[] = (
+    ["approve_all", "balanced", "full_auto"] as CopilotPermissionMode[]
+  ).map((pm) => ({
+    value: pm,
+    label: PERMISSION_MODE_META[pm].short,
+    description: PERMISSION_MODE_META[pm].description,
+    dotColor: pm === "full_auto" ? "warn" : pm === "approve_all" ? "accent" : "bull",
+  }));
+
+  const dialogRadius = isCyber ? "rounded-[8px]" : "rounded-[14px]";
+  const innerRadius = isCyber ? "rounded-[4px]" : "rounded-[10px]";
+
   return (
     <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col items-end gap-3">
-      {/* ── FLOATING CLAUDE/KORUS-STYLE AI DIALOG ── */}
+      {/* ── FLOATING VOLT/CYBER CLAUDE/KORUS-STYLE AI DIALOG ── */}
       <AnimatePresence>
         {copilotOpen && (
           <motion.section
@@ -451,8 +480,11 @@ export function FloatingMascotCopilot() {
             initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 14, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.96 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="pointer-events-auto flex h-[620px] max-h-[calc(100vh-104px)] w-[430px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-border/90 bg-card/95 shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl"
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className={cn(
+              "pointer-events-auto flex h-[620px] max-h-[calc(100vh-104px)] w-[430px] max-w-[calc(100vw-24px)] flex-col overflow-hidden border border-border-hover bg-popover shadow-modal backdrop-blur-xl",
+              dialogRadius
+            )}
           >
             {/* Dialog Header */}
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-surface/75 px-3.5 py-2.5">
@@ -675,9 +707,14 @@ export function FloatingMascotCopilot() {
               )}
             </div>
 
-            {/* Claude/Korus-Style Bottom Composer with Inline Engine + Permission Controls */}
-            <div className="shrink-0 border-t border-border/80 bg-surface/80 p-3">
-              <div className="rounded-xl border border-border bg-bg/90 p-2 focus-within:border-accent/70">
+            {/* Claude/Korus-Style Bottom Composer with Custom VOLT/Cyber Popover Selectors (Zero Native iOS Pickers) */}
+            <div className="shrink-0 border-t border-border bg-surface/85 p-3">
+              <div
+                className={cn(
+                  "border border-border bg-bg/95 p-2 transition-colors focus-within:border-accent/70",
+                  innerRadius
+                )}
+              >
                 <textarea
                   rows={2}
                   value={input}
@@ -693,74 +730,45 @@ export function FloatingMascotCopilot() {
                 />
 
                 <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    {/* Inline Engine Selector */}
-                    <label className="relative inline-flex items-center gap-1 rounded-lg border border-border/80 bg-surface px-2 py-1 font-mono text-[10.5px] text-text-2">
-                      <Cpu className="size-3 shrink-0 text-accent-text" />
-                      <select
-                        aria-label="选择 AI 引擎"
-                        value={copilotEngine}
-                        onChange={(e) => setCopilotEngine(e.target.value as CopilotEngine)}
-                        className="cursor-pointer bg-transparent pr-1 font-semibold text-text focus:outline-none"
-                      >
-                        {(["auto", "antigravity", "claude-code", "qoder", "native"] as CopilotEngine[]).map(
-                          (eng) => {
-                            const avail =
-                              eng === "auto" || eng === "native" || Boolean(engines[eng]?.available);
-                            return (
-                              <option key={eng} value={eng} className="bg-card text-text">
-                                {COPILOT_ENGINE_META[eng].short}
-                                {!avail ? " (降级)" : ""}
-                              </option>
-                            );
-                          }
-                        )}
-                      </select>
-                    </label>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <VoltPopoverMenu
+                      ariaLabel="选择 AI 引擎"
+                      value={copilotEngine}
+                      options={engineOptions}
+                      onChange={(v) => setCopilotEngine(v as CopilotEngine)}
+                      icon={<Cpu className="text-accent-text" />}
+                      align="left"
+                      preferAbove
+                    />
 
-                    {/* Inline Permission Mode Selector */}
-                    <label
-                      title={PERMISSION_MODE_META[permissionMode].description}
-                      className={cn(
-                        "relative inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10.5px]",
+                    <VoltPopoverMenu
+                      ariaLabel="选择执行权限模式"
+                      value={permissionMode}
+                      options={permissionOptions}
+                      onChange={(v) => setPermissionMode(v as CopilotPermissionMode)}
+                      icon={<Shield />}
+                      tone={
                         permissionMode === "full_auto"
-                          ? "border-warn/45 bg-warn/10 text-warn"
+                          ? "warn"
                           : permissionMode === "approve_all"
-                            ? "border-info/45 bg-info/10 text-info"
-                            : "border-border/80 bg-surface text-text-2"
-                      )}
-                    >
-                      <Shield className="size-3 shrink-0" />
-                      <select
-                        aria-label="选择执行权限模式"
-                        value={permissionMode}
-                        onChange={(e) => setPermissionMode(e.target.value as CopilotPermissionMode)}
-                        className="cursor-pointer bg-transparent pr-1 font-semibold focus:outline-none"
-                      >
-                        {(["approve_all", "balanced", "full_auto"] as CopilotPermissionMode[]).map(
-                          (pm) => (
-                            <option key={pm} value={pm} className="bg-card text-text">
-                              {PERMISSION_MODE_META[pm].short}
-                            </option>
-                          )
-                        )}
-                      </select>
-                    </label>
+                            ? "info"
+                            : "default"
+                      }
+                      align="left"
+                      preferAbove
+                    />
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={!input.trim() || sendChat.isPending}
+                  <VoltButton
+                    size="sm"
+                    variant="accent"
+                    iconOnly
+                    loading={sendChat.isPending}
+                    disabled={!input.trim()}
                     onClick={() => void handleSend()}
                     aria-label="发送指令"
-                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-on-accent transition hover:bg-accent-light disabled:opacity-40"
-                  >
-                    {sendChat.isPending ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <Send className="size-3.5" />
-                    )}
-                  </button>
+                    icon={<Send />}
+                  />
                 </div>
               </div>
             </div>

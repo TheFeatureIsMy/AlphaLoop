@@ -29,6 +29,7 @@ import { statusTone } from "@/lib/statusTone";
 import type { StrategyGroup } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
+import { VoltPopoverMenu } from "@/components/shell/VoltPopoverMenu";
 import type { StrategyCardBrief } from "./StrategyCardGrid";
 import { useStrategyPrefs } from "./useStrategyPrefs";
 
@@ -530,19 +531,19 @@ export function FactoryTopBar({
 
       {/* RIGHT: Compact Market Scope Selector + Strategy More Menu + AI Studio + Primary New Strategy CTA */}
       <div className="flex shrink-0 items-center gap-1.5 font-sans">
-        <select
+        <VoltPopoverMenu
+          ariaLabel="切换策略工坊市场域"
           value={market}
-          onChange={(e) => setMarket(e.target.value as typeof market)}
-          aria-label="切换策略工坊市场域"
-          title="切换当前市场域（全市场 / A股 / 美股 / 港股 / 加密）"
-          className="h-8 cursor-pointer rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text transition-colors hover:border-border-hover focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-        >
-          {MARKET_LIST.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.shortLabel}
-            </option>
-          ))}
-        </select>
+          options={MARKET_LIST.map((m) => ({
+            value: m.id,
+            label: m.shortLabel,
+            description: m.description,
+          }))}
+          onChange={(v) => setMarket(v as typeof market)}
+          align="right"
+          preferAbove={false}
+          className="h-8 bg-card px-2.5 text-[11.5px] text-text"
+        />
 
         {activePane === "strategy" && activeStrategy && (
           <div ref={actionsRef} className="relative">
