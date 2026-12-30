@@ -172,6 +172,15 @@ class LiveDSLStrategyRunner:
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         dsl = deployment.dsl_snapshot or {}
+        if str(dsl.get("engine_profile") or "").strip().lower() == "apex_512_monster_4h":
+            from app.services.apex_monster_engine import ApexMonsterEngine
+
+            return await ApexMonsterEngine().evaluate_deployment(
+                db,
+                deployment,
+                runner=self,
+                dry_evaluate=dry_evaluate,
+            )
         static_symbols = [
             str(s).strip().upper()
             for s in (deployment.symbols or dsl.get("symbols") or [])
@@ -692,11 +701,11 @@ class LiveDSLRunnerScheduler:
     async def _loop(self) -> None:
         while True:
             try:
-                await asyncio.wait_for(self._runner.run_cycle(), timeout=90.0)
+                await asyncio.wait_for(self._runner.run_cycle(), timeout=120.0)
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError:
-                logger.warning("LiveDSLRunnerScheduler cycle timed out after 90s; will retry next interval")
+                logger.warning("LiveDSLRunnerScheduler cycle timed out after 120s; will retry next interval")
             except Exception as exc:
                 logger.warning("LiveDSLRunnerScheduler cycle failed: %s", exc)
             await asyncio.sleep(self._interval_s)

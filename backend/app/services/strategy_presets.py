@@ -988,7 +988,134 @@ CRYPTO_WHOLE_MARKET_ALPHA_1H_DSL: dict[str, Any] = {
 }
 
 
+CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "4h",
+    "engine_profile": "apex_512_monster_4h",
+    "symbols": [
+        "MAGMA/USDT",
+        "AKE/USDT",
+        "LSK/USDT",
+        "FIGHT/USDT",
+        "IRYS/USDT",
+    ],
+    "apex_config": {
+        "pre_qv_max_m": 8.0,
+        "min_qv_4h": 2_000_000.0,
+        "min_surge": 10.0,
+        "min_vol_mult": 5.0,
+        "min_cpos": 0.65,
+        "min_r4h": 0.05,
+        "max_fr": 0.0005,
+        "require_cvd_pos": True,
+        "max_breadth": 0.50,
+        "min_btc_r7d": -0.03,
+        "min_btc_r24": -0.04,
+        "perp_only_weight": 1.35,
+        "has_spot_weight": 0.70,
+        "max_retail_ls": 2.0,
+        "sl_pct": 0.105,
+        "dud_bars": 10,
+        "ladder": [
+            [2.0, 0.15],
+            [5.0, 0.25],
+            [10.0, 0.25],
+            [19.0, 0.20],
+            [49.0, 0.10],
+        ],
+    },
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 5.0},
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 9},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "funding_filter",
+            "indicator": "funding_rate",
+            "operator": "between",
+            "min_value": -0.03,
+            "max_value": 0.0005,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.10},
+    "risk": {
+        "stoploss": -0.105,
+        "trailing_stop": False,
+        "max_open_trades": 10,
+        "leverage": 1.5,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 2_000_000.0,
+            "max_spread_bps": 60.0,
+            "perp_only": True,
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "composite",
+        "rank_direction": "desc",
+        "top_k": 45,
+        "rebalance_interval": "4h",
+        "max_open_trades": 10,
+    },
+    "metadata": {
+        "name": "APEX · 全市场512冷币抓妖 (4h · 10槽 · 1.5x)",
+        "description": (
+            "覆盖 Binance 全量 505+ USDT 永续合约的 4h 冷门妖币动量与反洗盘持仓引擎："
+            "沉睡冷币放量突醒 (pre_qv <= $8M, surge >= 10x, CVD_24h >= 0, FR <= +0.05%) + "
+            "Perp-Only/OI/大户多空剪刀差优先打分 + 散户拥挤否决 (ret_ls > 2.0) + "
+            "挂单阶梯止盈 (3x/6x/11x/20x/50x) + 4h 收盘渐进防插针离场 + 40h 哑弹换仓。"
+        ),
+        "tags": [
+            "crypto",
+            "apex_512",
+            "monster_rider",
+            "4h",
+            "perp_only",
+            "ladder_tp",
+            "long_only",
+        ],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
 CRYPTO_CORE_SATELLITE_PRESETS: list[dict[str, Any]] = [
+    {
+        "key": "crypto_apex_512_monster_4h",
+        "name": CRYPTO_APEX_512_MONSTER_4H_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_APEX_512_MONSTER_4H_DSL["metadata"]["description"],
+        "dsl": CRYPTO_APEX_512_MONSTER_4H_DSL,
+    },
     {
         "key": "crypto_whole_market_alpha_1h",
         "name": CRYPTO_WHOLE_MARKET_ALPHA_1H_DSL["metadata"]["name"],

@@ -290,17 +290,81 @@ class PaperBrokerService:
                 ),
                 tenant_id,
             )
-            existing_opposite = open_q.filter(PaperSignalPosition.side != clean_side).first()
+            # Scope deployment-owned orders to their own deployment prefix so multiple active
+            # strategies can hold independent positions on the same symbol without interfering.
+            if str(source_type or "").startswith("deployment:"):
+                target_q = open_q.filter(
+                    (PaperSignalPosition.source_type == source_type)
+                    | (PaperSignalPosition.source_type.like(f"{source_type}:%"))
+                )
+            else:
+                target_q = open_q
+
+            existing_opposite = target_q.filter(PaperSignalPosition.side != clean_side).first()
             if reduce_only or existing_opposite is not None:
-                target = existing_opposite or open_q.first()
+                target = existing_opposite or target_q.first()
                 if target is not None:
                     entry = float(target.entry_price or exec_price)
                     raw_ret = (exec_price - entry) / entry if entry > 0 else 0.0
                     signed = -raw_ret if target.side == "short" else raw_ret
+                    cur_size_usdt = float(target.size_usdt or 1000.0)
+                    open_qty = (cur_size_usdt / entry) if entry > 0 else 0.0
+
+                    # Support partial reduce-only close (e.g. APEX resting limit ladder TP tranches)
+                    if reduce_only and open_qty > 0 and 0.0 < float(qty) < (open_qty * 0.98):
+                        close_fraction = float(qty) / open_qty
+                        closed_entry_notional = round(cur_size_usdt * close_fraction, 2)
+                        remaining_entry_notional = round(cur_size_usdt - closed_entry_notional, 2)
+                        if closed_entry_notional >= 1.0 and remaining_entry_notional >= 10.0:
+                            realized_pnl = round(signed * closed_entry_notional, 2)
+                            partial_identity = SignalIdentity()
+                            db.add(partial_identity)
+                            db.flush()
+                            partial_row = PaperSignalPosition(
+                                tenant_id=tenant_id,
+                                signal_id=partial_identity.id,
+                                symbol=target.symbol,
+                                side=target.side,
+                                source_type=f"{target.source_type}:partial",
+                                entry_price=entry,
+                                current_price=exec_price,
+                                exit_price=exec_price,
+                                stop_loss=target.stop_loss,
+                                take_profit=target.take_profit,
+                                size_usdt=closed_entry_notional,
+                                pnl_pct=round(signed * 100.0, 4),
+                                pnl_usdt=realized_pnl,
+                                status="closed",
+                                exit_reason="ladder_partial_tp",
+                                closed_at=datetime.now(timezone.utc),
+                            )
+                            db.add(partial_row)
+                            target.size_usdt = remaining_entry_notional
+                            target.current_price = exec_price
+                            target.pnl_pct = round(signed * 100.0, 4)
+                            target.pnl_usdt = round(signed * remaining_entry_notional, 2)
+                            db.flush()
+                            return {
+                                "provider": "paper",
+                                "order_id": f"paper-partial-{partial_row.id}",
+                                "position_id": str(target.id),
+                                "partial_position_id": str(partial_row.id),
+                                "symbol": clean_sym,
+                                "side": side,
+                                "order_type": clean_order_type,
+                                "qty": float(qty),
+                                "fill_price": exec_price,
+                                "status": "filled",
+                                "partial_close": True,
+                                "remaining_size_usdt": remaining_entry_notional,
+                                "realized_pnl": realized_pnl,
+                                "mode": "paper",
+                            }
+
                     target.current_price = exec_price
                     target.exit_price = exec_price
                     target.pnl_pct = round(signed * 100.0, 4)
-                    target.pnl_usdt = round(signed * float(target.size_usdt or 1000.0), 2)
+                    target.pnl_usdt = round(signed * cur_size_usdt, 2)
                     target.status = "closed"
                     target.exit_reason = "paper_broker_close"
                     target.closed_at = datetime.now(timezone.utc)
@@ -315,6 +379,7 @@ class PaperBrokerService:
                         "qty": qty,
                         "fill_price": exec_price,
                         "status": "filled",
+                        "partial_close": False,
                         "realized_pnl": target.pnl_usdt,
                         "mode": "paper",
                     }
