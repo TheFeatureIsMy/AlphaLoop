@@ -64,6 +64,8 @@ interface StrategyBrief {
 }
 
 type StarterTemplateId =
+  | "champion_f_1h"
+  | "crypto_core_trend_4h"
   | "rsi"
   | "smc_radar"
   | "hotspot_x"
@@ -80,6 +82,336 @@ const STARTER_TEMPLATES: {
   tag: string;
   dsl: Record<string, unknown>;
 }[] = [
+  {
+    id: "champion_f_1h",
+    name: "Champion F · 全市场双向滚雪球 (5x)",
+    desc: "动态扫 $3M+ 永续 Top 50 · 1d定势 + 1h放量回踩 · 13槽 5x逐仓",
+    risk: "高收益进阶",
+    riskTone: "text-warn bg-warn/12",
+    tag: "全市场 1h/1d",
+    dsl: {
+      schema_version: "2.5",
+      timeframe: "1h",
+      symbols: ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT"],
+      entry: {
+        logic: "AND",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "volume",
+            params: {},
+            operator: ">",
+            rhs_indicator: "volume_sma",
+            rhs_params: { period: 20, multiplier: 1.15 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: "<",
+            value: 46,
+          },
+          {
+            type: "indicator_cross",
+            indicator: "close",
+            params: {},
+            cross_indicator: "bb_lower",
+            cross_params: { period: 20, std: 1.7 },
+            direction: "crosses_above",
+          },
+        ],
+      },
+      exit: {
+        logic: "OR",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: ">",
+            value: 72,
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+        ],
+      },
+      short_entry: {
+        logic: "AND",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "volume",
+            params: {},
+            operator: ">",
+            rhs_indicator: "volume_sma",
+            rhs_params: { period: 20, multiplier: 1.15 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: ">",
+            value: 54,
+          },
+          {
+            type: "indicator_cross",
+            indicator: "close",
+            params: {},
+            cross_indicator: "bb_upper",
+            cross_params: { period: 20, std: 1.7 },
+            direction: "crosses_below",
+          },
+        ],
+      },
+      short_exit: {
+        logic: "OR",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: "<",
+            value: 28,
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+        ],
+      },
+      filters: [
+        {
+          type: "funding_filter",
+          indicator: "funding_rate",
+          operator: "between",
+          min_value: -0.0015,
+          max_value: 0.0008,
+          missing_data_policy: "degrade_to_paper_only",
+        },
+        {
+          type: "manipulation_score_filter",
+          max_score: 0.72,
+          missing_data_policy: "degrade_to_paper_only",
+        },
+      ],
+      position_sizing: { type: "fixed_pct", position_pct: 0.0769 },
+      risk: {
+        stoploss: -0.054,
+        trailing_stop: true,
+        trailing_stop_positive: 0.028,
+        trailing_stop_positive_offset: 0.056,
+        minimal_roi: { "0": 0.18 },
+        max_open_trades: 13,
+        leverage: 5.0,
+      },
+      universe: {
+        mode: "dynamic_screener",
+        market_id: "crypto",
+        exchange: "binance",
+        filters: {
+          quote_asset: "USDT",
+          min_24h_volume: 3000000,
+          max_spread_bps: 25,
+          perp_only: true,
+          exclude_stables: true,
+          exclude_leveraged_tokens: true,
+        },
+        rank_by: "composite",
+        rank_direction: "desc",
+        top_k: 50,
+        rebalance_interval: "1h",
+        max_open_trades: 13,
+      },
+      metadata: {
+        name: "主力 · 全市场高收益双向滚雪球 (Champion F 1d/1h · 13槽 5x)",
+        description:
+          "全市场动态筛选 24h 成交 ≥ $3M、点差 ≤ 25bps 的永续合约 (Top 50)，1d 定多空大势 + 1h 温和放量回踩双向执行 (13槽 · 单槽 7.69% · 5x 逐仓)。",
+      },
+    },
+  },
+  {
+    id: "crypto_core_trend_4h",
+    name: "Tier 1 · 主流大盘趋势底座 (4h/1d)",
+    desc: "BTC/ETH/SOL 等成熟池 · 1d定势 + 4h浅回踩 · 5槽 2x逐仓 0爆仓",
+    risk: "低波稳健",
+    riskTone: "text-bull bg-bull-soft",
+    tag: "主流大盘",
+    dsl: {
+      schema_version: "2.5",
+      timeframe: "4h",
+      symbols: ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "BNB/USDT"],
+      entry: {
+        logic: "AND",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: "<",
+            value: 48,
+          },
+          {
+            type: "indicator_cross",
+            indicator: "close",
+            params: {},
+            cross_indicator: "bb_lower",
+            cross_params: { period: 20, std: 1.3 },
+            direction: "crosses_above",
+          },
+        ],
+      },
+      exit: {
+        logic: "OR",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: ">",
+            value: 68,
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+        ],
+      },
+      short_entry: {
+        logic: "AND",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: ">",
+            value: 52,
+          },
+          {
+            type: "indicator_cross",
+            indicator: "close",
+            params: {},
+            cross_indicator: "bb_upper",
+            cross_params: { period: 20, std: 1.3 },
+            direction: "crosses_below",
+          },
+        ],
+      },
+      short_exit: {
+        logic: "OR",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: "<",
+            value: 32,
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "ema",
+            params: { period: 20, timeframe: "1d" },
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 50, timeframe: "1d" },
+          },
+        ],
+      },
+      filters: [
+        {
+          type: "funding_filter",
+          indicator: "funding_rate",
+          operator: "between",
+          min_value: -0.001,
+          max_value: 0.0005,
+          missing_data_policy: "degrade_to_paper_only",
+        },
+        {
+          type: "manipulation_score_filter",
+          max_score: 0.55,
+          missing_data_policy: "degrade_to_paper_only",
+        },
+      ],
+      position_sizing: { type: "fixed_pct", position_pct: 0.2 },
+      risk: {
+        stoploss: -0.045,
+        trailing_stop: true,
+        trailing_stop_positive: 0.025,
+        trailing_stop_positive_offset: 0.055,
+        minimal_roi: { "0": 0.14 },
+        max_open_trades: 5,
+        leverage: 2.0,
+      },
+      universe: {
+        mode: "dynamic_screener",
+        market_id: "crypto",
+        exchange: "binance",
+        filters: {
+          quote_asset: "USDT",
+          min_24h_volume: 18000000,
+          max_spread_bps: 15,
+          max_24h_range_pct: 10.5,
+          perp_only: true,
+          exclude_stables: true,
+          exclude_leveraged_tokens: true,
+        },
+        rank_by: "composite",
+        rank_direction: "desc",
+        top_k: 10,
+        rebalance_interval: "4h",
+        max_open_trades: 5,
+      },
+      metadata: {
+        name: "Tier 1 · 主流大盘趋势底座 (4h/1d · 5槽 2x)",
+        description: "成熟高流动性主流币，1d 定多空 + 4h 浅回踩，5 槽 2x 逐仓。",
+      },
+    },
+  },
   {
     id: "rsi",
     name: "RSI 超卖反转",
@@ -539,7 +871,10 @@ export default function StrategyWorkspacePage() {
               ? storedCleanBasket.slice(0, 6)
               : (secMeta?.tickers ?? meta.watchSymbols).slice(0, 5);
       const cleanPool = basketPool.filter((s) => !excludedList.includes(s));
-      dsl.symbols = cleanPool.length > 0 ? cleanPool : basketPool;
+      const tplHasDedicatedUniverse = Boolean(tpl?.dsl?.universe);
+      if (parsedParamSymbols.length > 0 || !tplHasDedicatedUniverse) {
+        dsl.symbols = cleanPool.length > 0 ? cleanPool : basketPool;
+      }
       if (poolMode === "universe" && !(tpl?.dsl?.universe)) {
         dsl.universe = {
           mode: "dynamic_screener",
@@ -1030,7 +1365,15 @@ export default function StrategyWorkspacePage() {
                       <button
                         key={tpl.id}
                         type="button"
-                        onClick={() => setTemplateId((cur) => (cur === tpl.id ? null : tpl.id))}
+                        onClick={() =>
+                          setTemplateId((cur) => {
+                            const next = cur === tpl.id ? null : tpl.id;
+                            if (next && !newName.trim()) {
+                              setNewName(tpl.name);
+                            }
+                            return next;
+                          })
+                        }
                         className={cn(
                           "rounded-xl border px-3 py-2 text-left transition",
                           isPicked

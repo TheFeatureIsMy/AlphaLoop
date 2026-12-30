@@ -117,6 +117,8 @@ class IndicatorThresholdRule(BaseModel):
     value: Optional[float | int] = None
     min_value: Optional[float | int] = None
     max_value: Optional[float | int] = None
+    rhs_indicator: Optional[DSLIndicator] = None
+    rhs_params: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_value_shape(self):
@@ -128,8 +130,8 @@ class IndicatorThresholdRule(BaseModel):
             if self.min_value > self.max_value:
                 raise ValueError("min_value must be <= max_value")
         else:
-            if self.value is None:
-                raise ValueError("scalar operator requires value")
+            if self.value is None and self.rhs_indicator is None:
+                raise ValueError("scalar operator requires value or rhs_indicator")
         return self
 
 
@@ -236,6 +238,7 @@ class RiskConfig(BaseModel):
     trailing_stop_positive_offset: Optional[float] = None
     max_open_trades: int = Field(ge=1)
     cooldown: Optional[int] = None
+    leverage: Optional[float] = Field(default=None, ge=1.0, le=50.0)
 
 
 class DSLMetadata(BaseModel):
@@ -249,7 +252,13 @@ class UniverseFilters(BaseModel):
     """L0 hard filters applied before cross-sectional scoring or backtesting."""
     quote_asset: str = "USDT"
     min_24h_volume: float = Field(default=10_000_000.0, ge=0.0)
+    max_24h_volume: Optional[float] = Field(default=None, gt=0.0)
     max_spread_bps: float = Field(default=30.0, gt=0.0)
+    min_24h_range_pct: Optional[float] = Field(default=None, ge=0.0)
+    max_24h_range_pct: Optional[float] = Field(default=None, gt=0.0)
+    min_volume_ratio: Optional[float] = Field(default=None, ge=0.0)
+    perp_only: bool = False
+    exclude_bases: list[str] = Field(default_factory=list)
     exclude_stables: bool = True
     exclude_leveraged_tokens: bool = True
     min_listing_days: int = Field(default=7, ge=0)
@@ -288,6 +297,8 @@ class RulePackage(BaseModel):
     universe: Optional[UniverseConfig] = None
     entry: RuleGroup
     exit: RuleGroup
+    short_entry: Optional[RuleGroup] = None
+    short_exit: Optional[RuleGroup] = None
     filters: list[DSLRule] = Field(default_factory=list)
     position_sizing: PositionSizing
     risk: RiskConfig

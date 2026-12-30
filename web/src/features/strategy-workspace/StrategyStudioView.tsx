@@ -1669,6 +1669,18 @@ export function StrategyStudioView({
             </div>
           ) : (
             <div className="mt-4 space-y-4">
+              {/* Direct One-Click Managed Deployment (Native LiveDSLRunner / Paper / Broker) */}
+              <V3RobustnessAndDeployPanel
+                compact
+                strategyId={strategyId}
+                strategyVersionId={latestVersionId}
+                strategyName={strategyName ?? "未命名策略"}
+                dsl={dsl}
+                symbols={symbols}
+                timeframe={String(dsl?.timeframe ?? "1h")}
+                initialCapital={capital}
+              />
+
               {/* Readiness Mini Progress */}
               <div className="rounded-xl border border-border bg-surface/60 p-3">
                 <div className="flex items-center justify-between text-[12px]">

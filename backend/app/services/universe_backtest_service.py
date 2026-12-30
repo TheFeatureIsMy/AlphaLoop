@@ -182,8 +182,15 @@ class UniverseBacktestService:
                 exchange=exchange,
                 quote_asset=quote_asset,
                 min_24h_volume=min_vol,
+                max_24h_volume=float(filters["max_24h_volume"]) if filters.get("max_24h_volume") is not None else None,
                 max_spread_bps=max_spread,
+                min_24h_range_pct=float(filters["min_24h_range_pct"]) if filters.get("min_24h_range_pct") is not None else None,
+                max_24h_range_pct=float(filters["max_24h_range_pct"]) if filters.get("max_24h_range_pct") is not None else None,
+                min_volume_ratio=float(filters["min_volume_ratio"]) if filters.get("min_volume_ratio") is not None else None,
+                perp_only=bool(filters.get("perp_only", False)),
+                exclude_bases=tuple(str(b).upper() for b in (filters.get("exclude_bases") or [])),
                 exclude_stables=exclude_stables,
+                exclude_leveraged_tokens=bool(filters.get("exclude_leveraged_tokens", True)),
             )
             eligible = apply_l0_filters(snap["items"], l0_cfg)
             if sector_id and sector_id != "all":
@@ -238,6 +245,26 @@ class UniverseBacktestService:
             logger.debug("MarketDataService OHLCV load skipped: %s", exc)
 
         if len(loaded) >= 2:
+            try:
+                from app.services.strategy_context_service import (
+                    dsl_requires_derivatives,
+                    enrich_ohlcv_with_derivatives_df,
+                    fetch_binance_derivatives_history_sync,
+                )
+
+                if dsl_requires_derivatives(dsl):
+                    def _enrich_one(item: tuple[str, pd.DataFrame]) -> tuple[str, pd.DataFrame]:
+                        s, frame = item
+                        try:
+                            fr_rows, oi_rows = fetch_binance_derivatives_history_sync(s, timeframe, candles_limit)
+                            return s, enrich_ohlcv_with_derivatives_df(frame, fr_rows, oi_rows)
+                        except Exception:
+                            return s, frame
+
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(loaded))) as pool:
+                        loaded = dict(pool.map(_enrich_one, loaded.items()))
+            except Exception as exc:
+                logger.debug("Derivatives enrichment in backtest skipped: %s", exc)
             return loaded, "live_exchange" if data_source_mode == "live_exchange" else "cached_ohlcv"
 
         if allow_offline_benchmark:
@@ -301,12 +328,15 @@ class UniverseBacktestService:
         if stoploss > 0:
             stoploss = -stoploss
         take_profit_pct = 0.08
-        roi_map = risk_cfg.get("minimal_roi")
+        roi_map = risk_cfg.get("minimal_roi") or dsl.get("minimal_roi")
         if isinstance(roi_map, dict) and "0" in roi_map:
             try:
                 take_profit_pct = max(0.01, float(roi_map["0"]))
             except (TypeError, ValueError):
                 pass
+        use_trailing = bool(risk_cfg.get("trailing_stop"))
+        trail_pct = max(0.005, float(risk_cfg.get("trailing_stop_positive") or abs(stoploss) * 0.6))
+        trail_offset = max(trail_pct + 0.005, float(risk_cfg.get("trailing_stop_positive_offset") or (trail_pct + 0.01)))
 
         # Align all symbols onto unified timeline
         all_symbols = sorted(candles_by_symbol.keys())
@@ -338,10 +368,14 @@ class UniverseBacktestService:
         # Precompute DSL entry/exit/filter signals per symbol strictly per-bar (causal indicators)
         entry_group = dsl.get("entry") or dsl.get("entry_logic") or {"logic": "AND", "rules": []}
         exit_group = dsl.get("exit") or dsl.get("exit_logic") or {"logic": "OR", "rules": []}
+        short_entry_group = dsl.get("short_entry") or dsl.get("short_entry_logic") or {"logic": "AND", "rules": []}
+        short_exit_group = dsl.get("short_exit") or dsl.get("short_exit_logic") or {"logic": "OR", "rules": []}
         filters_list = dsl.get("filters") or []
 
         signals_entry: dict[str, pd.Series] = {}
         signals_exit: dict[str, pd.Series] = {}
+        signals_short_entry: dict[str, pd.Series] = {}
+        signals_short_exit: dict[str, pd.Series] = {}
         vol_ratios: dict[str, pd.Series] = {}
         mom_scores: dict[str, pd.Series] = {}
         mom120_map: dict[str, pd.Series] = {}
@@ -352,14 +386,23 @@ class UniverseBacktestService:
         vol_win = min(60, max(8, len(common_index) // 3))
         max_win = min(20, max(5, len(common_index) // 6))
 
+        from app.services.strategy_context_service import dsl_requires_derivatives
+
+        needs_deriv_ctx = dsl_requires_derivatives(dsl)
         for sym, df in aligned.items():
-            cache = compute_all_indicators(df, dsl)
+            cache: dict[str, Any] = compute_all_indicators(df, dsl, base_timeframe=timeframe)
+            if needs_deriv_ctx:
+                cache["__runtime_context_injected__"] = True
             has_entry_rules = bool(entry_group.get("rules"))
+            has_short_entry_rules = bool(short_entry_group.get("rules"))
+            filters_mask = evaluate_filters(df, filters_list, cache)
             if has_entry_rules:
-                e_mask = evaluate_group(df, entry_group, cache) & evaluate_filters(df, filters_list, cache)
+                e_mask = evaluate_group(df, entry_group, cache) & filters_mask
             else:
                 e_mask = pd.Series(False, index=df.index)
             x_mask = evaluate_group(df, exit_group, cache) if exit_group.get("rules") else pd.Series(False, index=df.index)
+            se_mask = (evaluate_group(df, short_entry_group, cache) & filters_mask) if has_short_entry_rules else pd.Series(False, index=df.index)
+            sx_mask = evaluate_group(df, short_exit_group, cache) if short_exit_group.get("rules") else pd.Series(False, index=df.index)
 
             vol_sma = df["volume"].rolling(20, min_periods=5).mean().replace(0, np.nan)
             vr = (df["volume"] / vol_sma).fillna(1.0)
@@ -383,6 +426,8 @@ class UniverseBacktestService:
 
             signals_entry[sym] = e_mask.fillna(False).astype(bool)
             signals_exit[sym] = x_mask.fillna(False).astype(bool)
+            signals_short_entry[sym] = se_mask.fillna(False).astype(bool)
+            signals_short_exit[sym] = sx_mask.fillna(False).astype(bool)
             vol_ratios[sym] = vr
             mom_scores[sym] = mom
 
@@ -478,36 +523,70 @@ class UniverseBacktestService:
                 close_p = float(bar["close"])
                 entry_p = float(pos["entry_price"])
 
-                pos["max_high"] = max(pos["max_high"], high_p)
-                pos["min_low"] = min(pos["min_low"], low_p)
+                pos_side = str(pos.get("side") or "long")
+                prev_peak = float(pos["max_high"])
+                prev_trough = float(pos["min_low"])
+                pos["max_high"] = max(prev_peak, high_p)
+                pos["min_low"] = min(prev_trough, low_p)
 
-                sl_price = entry_p * (1.0 + stoploss)
-                tp_price = entry_p * (1.0 + take_profit_pct)
+                if pos_side == "short":
+                    sl_price = entry_p * (1.0 - stoploss)
+                    tp_price = entry_p * (1.0 - take_profit_pct)
+                    if use_trailing and prev_trough <= entry_p * (1.0 - trail_offset):
+                        trail_stop_px = prev_trough * (1.0 + trail_pct)
+                        if trail_stop_px < sl_price:
+                            sl_price = trail_stop_px
+                    if high_p >= sl_price:
+                        reason = "trailing_stop" if (use_trailing and sl_price < entry_p * (1.0 - stoploss)) else "stop_loss"
+                        to_close.append((sym, sl_price, reason))
+                    elif low_p <= tp_price:
+                        to_close.append((sym, tp_price, "take_profit"))
+                    elif bool(signals_short_exit[sym].iloc[i]):
+                        to_close.append((sym, close_p, "dsl_exit"))
+                else:
+                    sl_price = entry_p * (1.0 + stoploss)
+                    tp_price = entry_p * (1.0 + take_profit_pct)
 
-                if low_p <= sl_price:
-                    to_close.append((sym, sl_price, "stop_loss"))
-                elif high_p >= tp_price:
-                    to_close.append((sym, tp_price, "take_profit"))
-                elif bool(signals_exit[sym].iloc[i]):
-                    to_close.append((sym, close_p, "dsl_exit"))
+                    if use_trailing and prev_peak >= entry_p * (1.0 + trail_offset):
+                        trail_stop_px = prev_peak * (1.0 - trail_pct)
+                        if trail_stop_px > sl_price:
+                            sl_price = trail_stop_px
+
+                    if low_p <= sl_price:
+                        reason = "trailing_stop" if (use_trailing and sl_price > entry_p * (1.0 + stoploss)) else "stop_loss"
+                        to_close.append((sym, sl_price, reason))
+                    elif high_p >= tp_price:
+                        to_close.append((sym, tp_price, "take_profit"))
+                    elif bool(signals_exit[sym].iloc[i]):
+                        to_close.append((sym, close_p, "dsl_exit"))
 
             for sym, exit_p, reason in to_close:
                 pos = open_positions.pop(sym)
+                pos_side = str(pos.get("side") or "long")
                 qty = float(pos["qty"])
-                gross = qty * exit_p
-                fee_cost = gross * eff_fee
-                proceeds = gross - fee_cost
-                pnl = proceeds - float(pos["cost_basis"])
+                entry_p = float(pos["entry_price"])
+                if pos_side == "short":
+                    gross_pnl = qty * (entry_p - exit_p)
+                    exit_fee = (qty * exit_p) * eff_fee
+                    proceeds = max(0.0, float(pos["cost_basis"]) + gross_pnl - exit_fee)
+                    pnl = proceeds - float(pos["cost_basis"])
+                    mfe_pct = ((entry_p - float(pos["min_low"])) / entry_p) * 100.0
+                    mae_pct = ((entry_p - float(pos["max_high"])) / entry_p) * 100.0
+                else:
+                    gross = qty * exit_p
+                    fee_cost = gross * eff_fee
+                    proceeds = gross - fee_cost
+                    pnl = proceeds - float(pos["cost_basis"])
+                    mfe_pct = ((float(pos["max_high"]) - entry_p) / entry_p) * 100.0
+                    mae_pct = ((float(pos["min_low"]) - entry_p) / entry_p) * 100.0
                 ret_pct = (pnl / float(pos["cost_basis"])) * 100.0
                 cash += proceeds
-                mfe_pct = ((float(pos["max_high"]) - float(pos["entry_price"])) / float(pos["entry_price"])) * 100.0
-                mae_pct = ((float(pos["min_low"]) - float(pos["entry_price"])) / float(pos["entry_price"])) * 100.0
                 closed_trades.append({
                     "open_time": pos["open_time"],
                     "close_time": ts_str,
                     "pair": sym,
-                    "side": "long",
-                    "open_price": round(float(pos["entry_price"]), 8),
+                    "side": pos_side,
+                    "open_price": round(entry_p, 8),
                     "close_price": round(exit_p, 8),
                     "quantity": round(qty, 8),
                     "profit": round(pnl, 4),
@@ -520,7 +599,7 @@ class UniverseBacktestService:
 
             # 2. Check new entries strictly within active_universe (or scanner triggers)
             entry_pool = active_universe if mode == "dynamic_screener" else all_symbols
-            candidates_bar: list[tuple[str, float]] = []
+            candidates_bar: list[tuple[str, float, str]] = []
             for sym in entry_pool:
                 if sym in open_positions:
                     continue
@@ -529,10 +608,13 @@ class UniverseBacktestService:
                     continue
                 if bool(signals_entry[sym].iloc[i]):
                     signals_triggered += 1
-                    candidates_bar.append((sym, float(vol_ratios[sym].iloc[i])))
+                    candidates_bar.append((sym, float(vol_ratios[sym].iloc[i]), "long"))
+                elif bool(signals_short_entry[sym].iloc[i]):
+                    signals_triggered += 1
+                    candidates_bar.append((sym, float(vol_ratios[sym].iloc[i]), "short"))
 
             candidates_bar.sort(key=lambda x: x[1], reverse=True)
-            for sym, _ in candidates_bar:
+            for sym, _, entry_side in candidates_bar:
                 if len(open_positions) >= max_slots or cash < stake_amount * (1.0 + eff_fee):
                     signals_skipped_slot_cap += 1
                     continue
@@ -544,6 +626,7 @@ class UniverseBacktestService:
                 cost = order_val * (1.0 + eff_fee)
                 cash -= cost
                 open_positions[sym] = {
+                    "side": entry_side,
                     "entry_price": entry_p,
                     "qty": qty,
                     "cost_basis": cost,
@@ -554,10 +637,13 @@ class UniverseBacktestService:
                 }
 
             # 3. Mark-to-market equity curve
-            pos_val = sum(
-                float(pos["qty"]) * float(aligned[sym]["close"].iloc[i])
-                for sym, pos in open_positions.items()
-            )
+            pos_val = 0.0
+            for sym, pos in open_positions.items():
+                cur_px = float(aligned[sym]["close"].iloc[i])
+                if str(pos.get("side") or "long") == "short":
+                    pos_val += max(0.0, float(pos["cost_basis"]) + float(pos["qty"]) * (float(pos["entry_price"]) - cur_px))
+                else:
+                    pos_val += float(pos["qty"]) * cur_px
             equity = cash + pos_val
             peak_equity = max(peak_equity, equity)
             dd = ((peak_equity - equity) / peak_equity) if peak_equity > 0 else 0.0
@@ -571,25 +657,37 @@ class UniverseBacktestService:
         final_ts = common_index[-1].isoformat()
         for sym, pos in list(open_positions.items()):
             exit_p = float(aligned[sym]["close"].iloc[-1])
+            pos_side = str(pos.get("side") or "long")
             qty = float(pos["qty"])
-            proceeds = qty * exit_p * (1.0 - eff_fee)
-            pnl = proceeds - float(pos["cost_basis"])
+            entry_p = float(pos["entry_price"])
+            if pos_side == "short":
+                gross_pnl = qty * (entry_p - exit_p)
+                exit_fee = (qty * exit_p) * eff_fee
+                proceeds = max(0.0, float(pos["cost_basis"]) + gross_pnl - exit_fee)
+                pnl = proceeds - float(pos["cost_basis"])
+                mfe_pct = ((entry_p - float(pos["min_low"])) / entry_p) * 100.0
+                mae_pct = ((entry_p - float(pos["max_high"])) / entry_p) * 100.0
+            else:
+                proceeds = qty * exit_p * (1.0 - eff_fee)
+                pnl = proceeds - float(pos["cost_basis"])
+                mfe_pct = ((float(pos["max_high"]) - entry_p) / entry_p) * 100.0
+                mae_pct = ((float(pos["min_low"]) - entry_p) / entry_p) * 100.0
             ret_pct = (pnl / float(pos["cost_basis"])) * 100.0
             cash += proceeds
             closed_trades.append({
                 "open_time": pos["open_time"],
                 "close_time": final_ts,
                 "pair": sym,
-                "side": "long",
-                "open_price": round(float(pos["entry_price"]), 8),
+                "side": pos_side,
+                "open_price": round(entry_p, 8),
                 "close_price": round(exit_p, 8),
                 "quantity": round(qty, 8),
                 "profit": round(pnl, 4),
                 "profit_pct": round(ret_pct, 3),
                 "duration": f"{max(1, (n_bars - 1) - pos['open_bar'])} bars",
                 "exit_reason": "end_of_test",
-                "mfe_pct": round(((float(pos["max_high"]) - float(pos["entry_price"])) / float(pos["entry_price"])) * 100.0, 2),
-                "mae_pct": round(((float(pos["min_low"]) - float(pos["entry_price"])) / float(pos["entry_price"])) * 100.0, 2),
+                "mfe_pct": round(mfe_pct, 2),
+                "mae_pct": round(mae_pct, 2),
             })
 
         final_equity = cash

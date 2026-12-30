@@ -68,7 +68,13 @@ class L0FilterConfig:
     exchange: str = "binance"
     quote_asset: str = "USDT"
     min_24h_volume: float = 10_000_000.0
+    max_24h_volume: float | None = None
     max_spread_bps: float = 35.0
+    min_24h_range_pct: float | None = None
+    max_24h_range_pct: float | None = None
+    min_volume_ratio: float | None = None
+    perp_only: bool = False
+    exclude_bases: tuple[str, ...] = ()
     exclude_stables: bool = True
     exclude_leveraged_tokens: bool = True
 
@@ -153,6 +159,7 @@ def apply_l0_filters(
     """Apply L0 hard eligibility filters before scoring (supports Crypto + A-Share + US + HK)."""
     quote_target = cfg.quote_asset.upper()
     mkt_target = cfg.market_id.lower()
+    excluded = {str(b).strip().upper() for b in (cfg.exclude_bases or ()) if str(b).strip()}
     out: list[dict[str, Any]] = []
     for item in items:
         item_mkt = str(item.get("market_id") or "crypto").lower()
@@ -172,19 +179,33 @@ def apply_l0_filters(
                     continue
             elif quote_target != "*" and quote_u != quote_target:
                 continue
+            if excluded and base_u in excluded:
+                continue
             if cfg.exclude_stables and base_u in STABLE_BASES:
                 continue
             if cfg.exclude_leveraged_tokens and LEVERAGED_SUFFIX_RE.search(base_u):
+                continue
+            if cfg.perp_only and item.get("funding_rate") is None:
                 continue
         else:
             # Equities: enforce optional quote currency match only when explicitly scoped and matching market currency
             item_quote = str(item.get("quote_asset") or "").upper()
             if mkt_target != "all" and quote_target not in ("*", "USDT", "ALL") and item_quote and item_quote != quote_target:
                 continue
-        if _safe_float(item.get("quote_volume_24h")) < cfg.min_24h_volume:
+        qvol = _safe_float(item.get("quote_volume_24h"))
+        if qvol < cfg.min_24h_volume:
+            continue
+        if cfg.max_24h_volume is not None and qvol > cfg.max_24h_volume:
             continue
         spread = _safe_float(item.get("spread_bps"))
         if spread > 0 and spread > cfg.max_spread_bps:
+            continue
+        rng_24h = _safe_float(item.get("range_24h_pct"))
+        if cfg.min_24h_range_pct is not None and rng_24h < cfg.min_24h_range_pct:
+            continue
+        if cfg.max_24h_range_pct is not None and rng_24h > cfg.max_24h_range_pct:
+            continue
+        if cfg.min_volume_ratio is not None and _safe_float(item.get("volume_ratio")) < cfg.min_volume_ratio:
             continue
         out.append(item)
     return out

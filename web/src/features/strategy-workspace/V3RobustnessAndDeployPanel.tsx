@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Code2, Download, FlaskConical, Rocket, ShieldCheck } from "lucide-react";
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { VoltButton } from "@/components/shell/VoltButton";
@@ -11,6 +11,40 @@ import {
   type RobustnessResponse,
 } from "@/lib/v3Hooks";
 import { cn } from "@/lib/utils";
+
+function deriveDeployDefaultsFromDsl(
+  dsl: Record<string, unknown> | null | undefined,
+  initialCapital: number
+) {
+  const risk = (dsl?.risk as Record<string, unknown> | undefined) ?? {};
+  const univ = (dsl?.universe as Record<string, unknown> | undefined) ?? {};
+  const sizing = (dsl?.position_sizing as Record<string, unknown> | undefined) ?? {};
+
+  const rawStop = Number(risk.stoploss);
+  const slPct = Number.isFinite(rawStop) && rawStop !== 0 ? Math.round(Math.abs(rawStop) * 1000) / 10 : 3.0;
+
+  const roiObj = (risk.minimal_roi as Record<string, unknown> | undefined) ?? {};
+  const rawRoi = Number(roiObj["0"]);
+  const tpPct = Number.isFinite(rawRoi) && rawRoi > 0 ? Math.round(rawRoi * 1000) / 10 : 6.0;
+
+  const rawSlots = Number(risk.max_open_trades ?? univ.max_open_trades);
+  const maxPos = Number.isFinite(rawSlots) && rawSlots >= 1 ? Math.min(20, Math.round(rawSlots)) : 3;
+
+  const rawLev = Number(risk.leverage);
+  const leverage = Number.isFinite(rawLev) && rawLev >= 1 ? Math.min(20, rawLev) : 1.0;
+
+  const rawPosPct = Number(sizing.position_pct);
+  const riskPct =
+    Number.isFinite(rawPosPct) && rawPosPct > 0
+      ? Math.max(0.25, Math.min(10.0, Math.round(rawPosPct * leverage * slPct * 100) / 100))
+      : 1.0;
+
+  const budget = Math.max(1000, initialCapital || 10000);
+  const isDynamic = String(univ.mode ?? "") === "dynamic_screener";
+  const topK = Number(univ.top_k) || 0;
+
+  return { budget, riskPct, maxPos, slPct, tpPct, leverage, isDynamic, topK };
+}
 
 /**
  * AlphaLoop V3 Studio Institutional Toolkit:
@@ -26,6 +60,7 @@ export function V3RobustnessAndDeployPanel({
   symbols,
   timeframe,
   initialCapital,
+  compact = false,
 }: {
   strategyId?: string;
   strategyVersionId?: string;
@@ -34,20 +69,33 @@ export function V3RobustnessAndDeployPanel({
   symbols: string[];
   timeframe: string;
   initialCapital: number;
+  compact?: boolean;
 }) {
   const { notify } = useToast();
   const runRobust = useBacktestRobustness();
   const exportPy = useExportStrategyPython();
   const createDep = useCreateDeployment();
 
+  const defaults = deriveDeployDefaultsFromDsl(dsl, initialCapital);
   const [report, setReport] = useState<RobustnessResponse | null>(null);
   const [showDeploy, setShowDeploy] = useState(false);
   const [broker, setBroker] = useState("paper");
   const [engineDriver, setEngineDriver] = useState<"native_oms" | "nautilus_sidecar">("native_oms");
-  const [budget, setBudget] = useState(String(Math.max(1000, initialCapital || 10000)));
-  const [riskPct, setRiskPct] = useState("1.0");
-  const [slPct, setSlPct] = useState("3.0");
-  const [tpPct, setTpPct] = useState("6.0");
+  const [budget, setBudget] = useState(String(defaults.budget));
+  const [riskPct, setRiskPct] = useState(String(defaults.riskPct));
+  const [maxPos, setMaxPos] = useState(String(defaults.maxPos));
+  const [slPct, setSlPct] = useState(String(defaults.slPct));
+  const [tpPct, setTpPct] = useState(String(defaults.tpPct));
+
+  useEffect(() => {
+    if (!showDeploy) return;
+    const d = deriveDeployDefaultsFromDsl(dsl, initialCapital);
+    setBudget(String(d.budget));
+    setRiskPct(String(d.riskPct));
+    setMaxPos(String(d.maxPos));
+    setSlPct(String(d.slPct));
+    setTpPct(String(d.tpPct));
+  }, [showDeploy, dsl, initialCapital]);
 
   const handleRobustness = () => {
     if (!dsl) {
@@ -105,11 +153,11 @@ export function V3RobustnessAndDeployPanel({
         broker_provider: broker,
         execution_mode: broker === "paper" ? "paper" : "broker_demo",
         engine_driver: engineDriver,
-        capital_budget: Number(budget) || 10000,
-        risk_per_trade_pct: Number(riskPct) || 1.0,
-        max_open_positions: 3,
-        stop_loss_pct: Number(slPct) || 3.0,
-        take_profit_pct: Number(tpPct) || 6.0,
+        capital_budget: Math.max(100, Number(budget) || defaults.budget),
+        risk_per_trade_pct: Math.max(0.1, Math.min(15, Number(riskPct) || defaults.riskPct)),
+        max_open_positions: Math.max(1, Math.min(20, Math.round(Number(maxPos) || defaults.maxPos))),
+        stop_loss_pct: Math.max(0.5, Number(slPct) || defaults.slPct),
+        take_profit_pct: Math.max(0.5, Number(tpPct) || defaults.tpPct),
       },
       {
         onSuccess: (res) => {
@@ -126,31 +174,57 @@ export function V3RobustnessAndDeployPanel({
   };
 
   return (
-    <VoltCard className="space-y-4 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 font-display text-[14px] font-bold text-text">
-            <ShieldCheck className="size-4 text-accent-text" />
-            <span>防过拟合检定（IS/OOS + 2D 参数热力图）与一键直连部署</span>
+    <>
+      {compact ? (
+        <div className="rounded-xl border border-accent/30 bg-accent-soft/35 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-text">
+                <Rocket className="size-3.5 text-accent-text" />
+                <span>一键自动托管（24h 模拟盘 / 实盘）</span>
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] text-text-3">
+                自动继承 DSL：{defaults.maxPos} 槽 · {defaults.leverage}x · SL -{defaults.slPct}% / TP +{defaults.tpPct}%
+                {defaults.isDynamic && defaults.topK > 0 ? ` · 扫全市场 Top ${defaults.topK}` : ""}
+              </div>
+            </div>
           </div>
-          <div className="mt-0.5 text-[11.5px] text-text-3">
-            先验样本外稳健性，再一键托管部署至 OKX / Alpaca / 富途 / 模拟盘，或导出原生 Python 代码
+          <VoltButton
+            size="sm"
+            variant="primary"
+            className="mt-2.5 w-full"
+            disabled={!dsl}
+            onClick={() => setShowDeploy(true)}
+          >
+            <Rocket className="size-3.5" /> 部署到直连托管运行
+          </VoltButton>
+        </div>
+      ) : (
+        <VoltCard className="space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 font-display text-[14px] font-bold text-text">
+                <ShieldCheck className="size-4 text-accent-text" />
+                <span>防过拟合检定（IS/OOS + 2D 参数热力图）与一键直连部署</span>
+              </div>
+              <div className="mt-0.5 text-[11.5px] text-text-3">
+                先验样本外稳健性，再一键托管部署至 OKX / Alpaca / 富途 / 模拟盘，或导出原生 Python 代码
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <VoltButton size="sm" variant="secondary" loading={runRobust.isPending} onClick={handleRobustness}>
+                <FlaskConical className="size-3.5" /> {runRobust.isPending ? "检定中…" : "运行 IS/OOS 稳健性检定"}
+              </VoltButton>
+              <VoltButton size="sm" variant="secondary" loading={exportPy.isPending} onClick={handleExportPython}>
+                <Code2 className="size-3.5" /> <Download className="size-3" /> 导出 Python
+              </VoltButton>
+              <VoltButton size="sm" variant="primary" disabled={!dsl} onClick={() => setShowDeploy(true)}>
+                <Rocket className="size-3.5" /> 部署到直连托管
+              </VoltButton>
+            </div>
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <VoltButton size="sm" variant="secondary" loading={runRobust.isPending} onClick={handleRobustness}>
-            <FlaskConical className="size-3.5" /> {runRobust.isPending ? "检定中…" : "运行 IS/OOS 稳健性检定"}
-          </VoltButton>
-          <VoltButton size="sm" variant="secondary" loading={exportPy.isPending} onClick={handleExportPython}>
-            <Code2 className="size-3.5" /> <Download className="size-3" /> 导出 Python
-          </VoltButton>
-          <VoltButton size="sm" variant="primary" disabled={!dsl} onClick={() => setShowDeploy(true)}>
-            <Rocket className="size-3.5" /> 部署到直连托管
-          </VoltButton>
-        </div>
-      </div>
 
-      {report && (
+          {report && (
         <div className="space-y-4 border-t border-border pt-4">
           <div
             className={cn(
@@ -257,12 +331,14 @@ export function V3RobustnessAndDeployPanel({
           </div>
         </div>
       )}
+        </VoltCard>
+      )}
 
       {showDeploy && (
         <ObsidianModal
           open
           onClose={() => setShowDeploy(false)}
-          maxWidth="max-w-[460px]"
+          maxWidth="max-w-[480px]"
           title={`部署托管运行 · ${strategyName}`}
           subtitle="策略将由 AlphaLoop 原生 LiveDSLRunner 按周期巡检并经过硬风控防火墙自动路由下单。"
           footer={
@@ -277,6 +353,12 @@ export function V3RobustnessAndDeployPanel({
           }
         >
           <div className="grid grid-cols-2 gap-3 font-mono text-[12px]">
+            <div className="col-span-2 rounded-xl border border-accent/25 bg-accent-soft/40 px-3 py-2 text-[11px] text-accent-text">
+              已自动读取 DSL 配置：{defaults.leverage > 1 ? `${defaults.leverage}x 逐仓杠杆` : "1x 现货"}
+              {defaults.isDynamic && defaults.topK > 0 ? ` · 动态全市场扫描 Top ${defaults.topK}` : ` · ${symbols.length} 标的`}
+              {" · 周期 "}
+              {timeframe || "1h"}
+            </div>
             <div className="col-span-2">
               <label className="mb-1 block text-[11px] text-text-3">执行引擎驱动</label>
               <select
@@ -303,12 +385,36 @@ export function V3RobustnessAndDeployPanel({
                 <option value="qmt_bridge">A股 miniQMT 桥接</option>
               </select>
             </div>
-            <div>
+            <div className="col-span-2">
               <label className="mb-1 block text-[11px] text-text-3">分配预算 (USD)</label>
               <input
                 type="number"
+                min={100}
                 value={budget}
                 onChange={(e) => setBudget(e.target.value)}
+                className="h-9 w-full rounded-xl border border-border bg-surface px-3 text-text"
+              />
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {[1000, 5000, 10000, 50000].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setBudget(String(v))}
+                    className="rounded-lg border border-border bg-surface px-2 py-0.5 text-[10.5px] text-text-2 hover:border-accent/50 hover:text-text"
+                  >
+                    ${v.toLocaleString()}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-text-3">最大并发槽位 (1-20)</label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={maxPos}
+                onChange={(e) => setMaxPos(e.target.value)}
                 className="h-9 w-full rounded-xl border border-border bg-surface px-3 text-text"
               />
             </div>
@@ -316,7 +422,7 @@ export function V3RobustnessAndDeployPanel({
               <label className="mb-1 block text-[11px] text-text-3">单笔风险 (%)</label>
               <input
                 type="number"
-                step="0.25"
+                step="0.01"
                 value={riskPct}
                 onChange={(e) => setRiskPct(e.target.value)}
                 className="h-9 w-full rounded-xl border border-border bg-surface px-3 text-text"
@@ -326,7 +432,7 @@ export function V3RobustnessAndDeployPanel({
               <label className="mb-1 block text-[11px] text-text-3">硬止损 (%)</label>
               <input
                 type="number"
-                step="0.5"
+                step="0.1"
                 value={slPct}
                 onChange={(e) => setSlPct(e.target.value)}
                 className="h-9 w-full rounded-xl border border-border bg-surface px-3 text-text"
@@ -345,6 +451,6 @@ export function V3RobustnessAndDeployPanel({
           </div>
         </ObsidianModal>
       )}
-    </VoltCard>
+    </>
   );
 }

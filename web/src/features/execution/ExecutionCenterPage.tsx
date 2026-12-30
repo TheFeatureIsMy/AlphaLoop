@@ -1770,7 +1770,7 @@ export default function ExecutionCenterPage({
                 className="tnum h-9 w-full rounded-xl border border-border bg-surface px-3 font-mono text-[14px] font-bold text-text focus:border-accent"
               />
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {[10000, 50000, 100000, 500000].map((preset) => (
+                {[1000, 10000, 50000, 100000, 500000].map((preset) => (
                   <button
                     key={preset}
                     type="button"

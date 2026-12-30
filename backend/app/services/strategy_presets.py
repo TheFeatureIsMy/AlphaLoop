@@ -324,3 +324,701 @@ A_SHARE_STRATEGY_PRESETS: list[dict[str, Any]] = [
         "dsl": REGIME_ROUTER_3LEG_DSL,
     },
 ]
+
+
+CRYPTO_CORE_TREND_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "4h",
+    "symbols": ["BTC/USDT", "ETH/USDT", "SOL/USDT"],
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 48,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_lower",
+                "cross_params": {"period": 20, "std": 1.3},
+                "direction": "crosses_above",
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 64,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 52,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_upper",
+                "cross_params": {"period": 20, "std": 1.3},
+                "direction": "crosses_below",
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 36,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "funding_filter",
+            "indicator": "funding_rate",
+            "operator": "<=",
+            "value": 0.0004,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.20},
+    "risk": {
+        "stoploss": -0.045,
+        "trailing_stop": True,
+        "trailing_stop_positive": 0.025,
+        "trailing_stop_positive_offset": 0.045,
+        "minimal_roi": {"0": 0.12},
+        "max_open_trades": 5,
+        "leverage": 2.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 18_000_000.0,
+            "max_spread_bps": 10.0,
+            "max_24h_range_pct": 10.5,
+            "perp_only": True,
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "rs_leaders",
+        "rank_direction": "desc",
+        "top_k": 10,
+        "rebalance_interval": "4h",
+        "max_open_trades": 5,
+    },
+    "metadata": {
+        "name": "Tier 1 · 主流币动态扫描双向 (Core Bidir 4h/1d · 2x)",
+        "description": (
+            "全市场动态筛选 24h 成交 ≥ $18M、振幅 ≤ 10.5% 的永续主流 (Top 10)，1d 定多空大势 + 4h 浅回踩/反抽高胜率双向执行 (2x 逐仓)。"
+        ),
+        "tags": ["crypto", "tier1", "core", "4h", "mtf", "bidirectional", "dynamic_screener"],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
+CRYPTO_SNOWBALL_1H_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "1h",
+    "symbols": ["SOL/USDT", "DOGE/USDT", "SUI/USDT", "AVAX/USDT", "PEPE/USDT"],
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "4h"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "4h"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 1.25},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 40,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_lower",
+                "cross_params": {"period": 20, "std": 2.0},
+                "direction": "crosses_above",
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 72,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "4h"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "4h"},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "4h"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "4h"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 1.25},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 60,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_upper",
+                "cross_params": {"period": 20, "std": 2.0},
+                "direction": "crosses_below",
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 28,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "4h"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "4h"},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "manipulation_score_filter",
+            "max_score": 0.55,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.16},
+    "risk": {
+        "stoploss": -0.05,
+        "trailing_stop": True,
+        "trailing_stop_positive": 0.025,
+        "trailing_stop_positive_offset": 0.055,
+        "minimal_roi": {"0": 0.14},
+        "max_open_trades": 6,
+        "leverage": 2.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 10_000_000.0,
+            "max_24h_volume": 450_000_000.0,
+            "max_spread_bps": 16.0,
+            "max_24h_range_pct": 13.0,
+            "perp_only": True,
+            "exclude_bases": ["BTC", "ETH", "BNB"],
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "composite",
+        "rank_direction": "desc",
+        "top_k": 25,
+        "rebalance_interval": "4h",
+        "max_open_trades": 6,
+    },
+    "metadata": {
+        "name": "Tier 2 · 主流山寨动态轮动 (Snowball Bidir 4h/1h · 2x)",
+        "description": (
+            "全市场动态筛选 24h 成交 $10M~$450M 永续主流山寨 (Top 25)，4h 锁方向 + 1h 温和放量双向收回 + 识庄防插针 (2x 逐仓)。"
+        ),
+        "tags": ["crypto", "tier2", "snowball", "1h", "mtf", "bidirectional", "dynamic_screener"],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
+CRYPTO_MANIP_HIGHVOL_1H_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "1h",
+    "symbols": ["WIF/USDT", "PEPE/USDT", "SUI/USDT", "ENA/USDT", "SEI/USDT"],
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 1.4},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 42,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_lower",
+                "cross_params": {"period": 20, "std": 2.0},
+                "direction": "crosses_above",
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 68,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 1.4},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 60,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_upper",
+                "cross_params": {"period": 20, "std": 2.0},
+                "direction": "crosses_below",
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 32,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "manipulation_score_filter",
+            "min_score": 0.20,
+            "max_score": 0.78,
+            "allowed_stages": ["accumulate", "markup", "suspected"],
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+        {
+            "type": "funding_filter",
+            "indicator": "funding_rate",
+            "operator": "between",
+            "min_value": -0.0015,
+            "max_value": 0.0005,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.12},
+    "risk": {
+        "stoploss": -0.045,
+        "trailing_stop": True,
+        "trailing_stop_positive": 0.025,
+        "trailing_stop_positive_offset": 0.055,
+        "minimal_roi": {"0": 0.18},
+        "max_open_trades": 5,
+        "leverage": 2.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 6_000_000.0,
+            "max_24h_volume": 200_000_000.0,
+            "max_spread_bps": 25.0,
+            "min_24h_range_pct": 6.5,
+            "min_volume_ratio": 1.3,
+            "perp_only": True,
+            "exclude_bases": ["BTC", "ETH", "BNB"],
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "funding_squeeze",
+        "rank_direction": "desc",
+        "top_k": 28,
+        "rebalance_interval": "1h",
+        "max_open_trades": 5,
+    },
+    "metadata": {
+        "name": "Tier 3 · 操纵山寨高波动异动扫描 (Manip High-Vol 1d/1h · 2x)",
+        "description": (
+            "全市场扫描 24h 成交 $6M~$200M、振幅 ≥ 6.5%、量比 ≥ 1.3 的永续异动山寨 (Top 28)，"
+            "1d 定大势 + 1h 放量洗盘收回 + 识庄阶段与费率挤仓过滤 (严格小仓 12% · 2x 逐仓)。"
+        ),
+        "tags": ["crypto", "tier3", "manipulation", "high_vol", "1h", "dynamic_screener"],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
+CRYPTO_WHOLE_MARKET_ALPHA_1H_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "1h",
+    "symbols": ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT"],
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 1.15},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 46,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_lower",
+                "cross_params": {"period": 20, "std": 1.7},
+                "direction": "crosses_above",
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 72,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 1.15},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 54,
+            },
+            {
+                "type": "indicator_cross",
+                "indicator": "close",
+                "params": {},
+                "cross_indicator": "bb_upper",
+                "cross_params": {"period": 20, "std": 1.7},
+                "direction": "crosses_below",
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": "<",
+                "value": 28,
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20, "timeframe": "1d"},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 50, "timeframe": "1d"},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "funding_filter",
+            "indicator": "funding_rate",
+            "operator": "between",
+            "min_value": -0.0015,
+            "max_value": 0.0008,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+        {
+            "type": "manipulation_score_filter",
+            "max_score": 0.72,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.0769},
+    "risk": {
+        "stoploss": -0.054,
+        "trailing_stop": True,
+        "trailing_stop_positive": 0.028,
+        "trailing_stop_positive_offset": 0.056,
+        "minimal_roi": {"0": 0.18},
+        "max_open_trades": 13,
+        "leverage": 5.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 3_000_000.0,
+            "max_spread_bps": 25.0,
+            "perp_only": True,
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "composite",
+        "rank_direction": "desc",
+        "top_k": 50,
+        "rebalance_interval": "1h",
+        "max_open_trades": 13,
+    },
+    "metadata": {
+        "name": "主力 · 全市场高收益双向滚雪球 (Champion F 1d/1h · 13槽 5x)",
+        "description": (
+            "全市场动态筛选 24h 成交 ≥ $3M、点差 ≤ 25bps 的永续合约 (Top 50)，"
+            "1d 定多空大势 + 1h 温和放量回踩双向执行 (13槽 · 单槽 7.69% · 5x 逐仓)。"
+        ),
+        "tags": ["crypto", "champion_f", "whole_market", "1h", "mtf", "bidirectional", "dynamic_screener"],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
+CRYPTO_CORE_SATELLITE_PRESETS: list[dict[str, Any]] = [
+    {
+        "key": "crypto_whole_market_alpha_1h",
+        "name": CRYPTO_WHOLE_MARKET_ALPHA_1H_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_WHOLE_MARKET_ALPHA_1H_DSL["metadata"]["description"],
+        "dsl": CRYPTO_WHOLE_MARKET_ALPHA_1H_DSL,
+    },
+    {
+        "key": "crypto_core_trend_4h",
+        "name": CRYPTO_CORE_TREND_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_CORE_TREND_DSL["metadata"]["description"],
+        "dsl": CRYPTO_CORE_TREND_DSL,
+    },
+    {
+        "key": "crypto_snowball_1h",
+        "name": CRYPTO_SNOWBALL_1H_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_SNOWBALL_1H_DSL["metadata"]["description"],
+        "dsl": CRYPTO_SNOWBALL_1H_DSL,
+    },
+    {
+        "key": "crypto_manip_highvol_1h",
+        "name": CRYPTO_MANIP_HIGHVOL_1H_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_MANIP_HIGHVOL_1H_DSL["metadata"]["description"],
+        "dsl": CRYPTO_MANIP_HIGHVOL_1H_DSL,
+    },
+]

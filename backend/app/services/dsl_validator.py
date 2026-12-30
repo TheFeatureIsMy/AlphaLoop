@@ -127,6 +127,8 @@ class DSLValidator:
 
         walk(dsl.get("entry"), "entry")
         walk(dsl.get("exit"), "exit")
+        walk(dsl.get("short_entry"), "short_entry")
+        walk(dsl.get("short_exit"), "short_exit")
         walk(dsl.get("entry_logic"), "entry_logic")
         walk(dsl.get("exit_logic"), "exit_logic")
         for idx, rule in enumerate(dsl.get("filters") or []):
@@ -191,6 +193,10 @@ class DSLValidator:
         self._check_symbols(dsl, errors)
         self._check_rules_group(dsl, "entry", errors, warnings)
         self._check_rules_group(dsl, "exit", errors, warnings)
+        if dsl.get("short_entry") is not None:
+            self._check_rules_group(dsl, "short_entry", errors, warnings)
+        if dsl.get("short_exit") is not None:
+            self._check_rules_group(dsl, "short_exit", errors, warnings)
         self._check_filters(dsl, errors, warnings)
         self._check_position_sizing(dsl, errors)
         self._check_risk(dsl, errors)
@@ -304,6 +310,10 @@ class DSLValidator:
         cross_ind = rule.get("cross_indicator")
         if cross_ind is not None and cross_ind not in INDICATOR_VALUES:
             errors.append(DSLError("DSL_UNSUPPORTED_INDICATOR", f"{path}.cross_indicator", f"indicator '{cross_ind}' not allowed"))
+
+        rhs_ind = rule.get("rhs_indicator")
+        if rhs_ind is not None and rhs_ind not in INDICATOR_VALUES:
+            errors.append(DSLError("DSL_UNSUPPORTED_INDICATOR", f"{path}.rhs_indicator", f"indicator '{rhs_ind}' not allowed"))
 
         op = rule.get("operator")
         if op is not None and op not in OPERATOR_VALUES:

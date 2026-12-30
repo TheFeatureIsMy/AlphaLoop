@@ -108,6 +108,14 @@ def _price_col(col: str):
     return _fn
 
 
+def _optional_df_col(col: str):
+    def _fn(df: pd.DataFrame, params: dict) -> pd.Series:
+        if col in df.columns:
+            return pd.to_numeric(df[col], errors="coerce").astype(float)
+        return pd.Series(np.nan, index=df.index, dtype=float)
+    return _fn
+
+
 _INDICATOR_MAP = {
     "rsi": _rsi,
     "ema": _ema,
@@ -123,6 +131,9 @@ _INDICATOR_MAP = {
     "open": _price_col("open"),
     "high": _price_col("high"),
     "low": _price_col("low"),
+    "funding_rate": _optional_df_col("funding_rate"),
+    "open_interest": _optional_df_col("open_interest"),
+    "oi_change_pct": _optional_df_col("oi_change_pct"),
 }
 
 
@@ -141,12 +152,12 @@ def apply_operator(series: pd.Series, operator: str, value: Any = None,
         return pd.Series(False, index=series.index)
 
 
-def _op_gt(s, v, *_): return s > v
-def _op_gte(s, v, *_): return s >= v
-def _op_lt(s, v, *_): return s < v
-def _op_lte(s, v, *_): return s <= v
-def _op_eq(s, v, *_): return s == v
-def _op_neq(s, v, *_): return s != v
+def _op_gt(s, v, _mn, _mx, other): return s > (other if other is not None else v)
+def _op_gte(s, v, _mn, _mx, other): return s >= (other if other is not None else v)
+def _op_lt(s, v, _mn, _mx, other): return s < (other if other is not None else v)
+def _op_lte(s, v, _mn, _mx, other): return s <= (other if other is not None else v)
+def _op_eq(s, v, _mn, _mx, other): return s == (other if other is not None else v)
+def _op_neq(s, v, _mn, _mx, other): return s != (other if other is not None else v)
 
 def _op_between(s, _v, mn, mx, *_): return (s >= mn) & (s <= mx)
 def _op_not_between(s, _v, mn, mx, *_): return (s < mn) | (s > mx)
@@ -263,6 +274,9 @@ def _eval_manipulation_score_filter(
             ok = ok and (score_val >= float(min_score))
         return pd.Series(ok, index=df.index) & stage_ok
 
+    if cache.get("__runtime_context_injected__") and policy == "reject":
+        return pd.Series(False, index=df.index)
+
     return pd.Series(True, index=df.index) & stage_ok
 
 
@@ -298,6 +312,8 @@ def _eval_alt_data_filter(
     ctx_key = f"__{ind_name}__"
     has_key = ctx_key in cache or ind_name in alt_ctx
     if not has_key:
+        if cache.get("__runtime_context_injected__") and policy == "reject":
+            return pd.Series(False, index=df.index)
         # Pure OHLCV backtests without alt-data columns keep pass-through compatibility
         return pd.Series(True, index=df.index)
 
@@ -330,11 +346,124 @@ def _eval_signal_confirmation(
     return pd.Series(True, index=df.index)
 
 
+_TF_TIMEDELTA = {
+    "5m": pd.Timedelta(minutes=5),
+    "15m": pd.Timedelta(minutes=15),
+    "30m": pd.Timedelta(minutes=30),
+    "1h": pd.Timedelta(hours=1),
+    "2h": pd.Timedelta(hours=2),
+    "4h": pd.Timedelta(hours=4),
+    "6h": pd.Timedelta(hours=6),
+    "12h": pd.Timedelta(hours=12),
+    "1d": pd.Timedelta(days=1),
+}
+_TF_RESAMPLE_RULE = {
+    "5m": "5min",
+    "15m": "15min",
+    "30m": "30min",
+    "1h": "1h",
+    "2h": "2h",
+    "4h": "4h",
+    "6h": "6h",
+    "12h": "12h",
+    "1d": "1D",
+}
+
+
+def _extract_utc_ts(df: pd.DataFrame) -> pd.Series | None:
+    if isinstance(df.index, pd.DatetimeIndex):
+        dt = df.index.tz_convert("UTC") if df.index.tzinfo else df.index.tz_localize("UTC")
+        return pd.Series(dt).dt.as_unit("ns")
+    if "timestamp" in df.columns:
+        raw = df["timestamp"]
+        if pd.api.types.is_numeric_dtype(raw):
+            vals = pd.to_numeric(raw, errors="coerce")
+            unit = "ms" if vals.dropna().abs().median() > 1e11 else "s"
+            dt = pd.to_datetime(vals, unit=unit, utc=True, errors="coerce")
+        else:
+            dt = pd.to_datetime(raw, utc=True, errors="coerce")
+        return pd.Series(dt).dt.as_unit("ns")
+    return None
+
+
+def _compute_htf_aligned(
+    base_df: pd.DataFrame,
+    name: str,
+    base_params: dict[str, Any],
+    req_tf: str,
+    cache: dict[str, Any],
+) -> pd.Series:
+    """Compute an indicator on a higher timeframe and align strictly backward by HTF bar close."""
+    base_ts = _extract_utc_ts(base_df)
+    delta = _TF_TIMEDELTA.get(req_tf)
+    if base_ts is None or delta is None or base_ts.isna().all():
+        return pd.Series(np.nan, index=base_df.index, dtype=float)
+
+    htf_dfs = cache.get("__htf_dfs__") if isinstance(cache.get("__htf_dfs__"), dict) else {}
+    htf_df = htf_dfs.get(req_tf)
+
+    if htf_df is None or htf_df.empty:
+        # Causal OHLCV resample from base_df (closed left, labeled left)
+        rule = _TF_RESAMPLE_RULE.get(req_tf)
+        if not rule:
+            return pd.Series(np.nan, index=base_df.index, dtype=float)
+        work = base_df[["open", "high", "low", "close", "volume"]].copy()
+        work.index = pd.DatetimeIndex(base_ts)
+        work = work.sort_index()
+        htf_df = work.resample(rule, closed="left", label="left").agg({
+            "open": "first",
+            "high": "max",
+            "low": "min",
+            "close": "last",
+            "volume": "sum",
+        }).dropna(subset=["close"])
+
+    htf_ts = _extract_utc_ts(htf_df)
+    if htf_ts is None or htf_df.empty or htf_ts.isna().all():
+        return pd.Series(np.nan, index=base_df.index, dtype=float)
+
+    htf_vals = compute_indicator(htf_df, name, base_params)
+    right = pd.DataFrame({
+        "_avail_ts": (htf_ts + delta).dt.as_unit("ns").to_numpy(),
+        "_val": pd.to_numeric(htf_vals, errors="coerce").to_numpy(),
+    }).dropna(subset=["_avail_ts"]).sort_values("_avail_ts")
+    if right.empty:
+        return pd.Series(np.nan, index=base_df.index, dtype=float)
+
+    left = pd.DataFrame({
+        "_ts": base_ts.to_numpy(),
+        "_pos": np.arange(len(base_df)),
+    }).sort_values("_ts")
+    merged = pd.merge_asof(
+        left,
+        right,
+        left_on="_ts",
+        right_on="_avail_ts",
+        direction="backward",
+    ).sort_values("_pos")
+    return pd.Series(merged["_val"].to_numpy(), index=base_df.index, dtype=float)
+
+
 def _get_indicator(df: pd.DataFrame, name: str, params: dict,
-                   cache: dict[str, pd.Series]) -> pd.Series:
-    key = f"{name}_{hash(frozenset(params.items()))}"
+                   cache: dict[str, Any]) -> pd.Series:
+    p = params if isinstance(params, dict) else {}
+    key_parts = tuple(sorted((str(k), repr(v)) for k, v in p.items()))
+    key = f"{name}_{hash(key_parts)}"
     if key not in cache:
-        cache[key] = compute_indicator(df, name, params)
+        req_tf = str(p.get("timeframe") or "").strip()
+        base_tf = str(cache.get("__base_timeframe__") or "").strip()
+        base_params = {k: v for k, v in p.items() if k not in ("timeframe", "multiplier")}
+        if req_tf and req_tf != base_tf:
+            series = _compute_htf_aligned(df, name, base_params, req_tf, cache)
+        else:
+            series = compute_indicator(df, name, base_params)
+        mult = p.get("multiplier")
+        if mult is not None:
+            try:
+                series = series * float(mult)
+            except (TypeError, ValueError):
+                pass
+        cache[key] = series
     return cache[key]
 
 
@@ -344,12 +473,20 @@ def _eval_indicator_threshold(df: pd.DataFrame, rule: dict,
     params = rule.get("params", {})
     series = _get_indicator(df, ind_name, params, cache)
 
+    rhs_ind = rule.get("rhs_indicator")
+    other_series = (
+        _get_indicator(df, rhs_ind, rule.get("rhs_params", {}), cache)
+        if rhs_ind
+        else None
+    )
+
     op = rule.get("operator", "")
     result = apply_operator(
         series, op,
         value=rule.get("value"),
         min_value=rule.get("min_value"),
         max_value=rule.get("max_value"),
+        other_series=other_series,
     )
     return result.fillna(False).astype(bool)
 
@@ -399,13 +536,27 @@ def evaluate_filters(df: pd.DataFrame, filters: list[dict],
 
 # ── Top-level evaluate ──────────────────────────────────────────────
 
-def compute_all_indicators(df: pd.DataFrame, rules_dict: dict) -> dict[str, pd.Series]:
-    cache: dict[str, pd.Series] = {}
+def compute_all_indicators(
+    df: pd.DataFrame,
+    rules_dict: dict,
+    *,
+    base_timeframe: str | None = None,
+    htf_dfs: dict[str, pd.DataFrame] | None = None,
+) -> dict[str, Any]:
+    cache: dict[str, Any] = {}
+    if base_timeframe:
+        cache["__base_timeframe__"] = base_timeframe
+    if htf_dfs:
+        cache["__htf_dfs__"] = htf_dfs
     all_rules = []
     entry = rules_dict.get("entry") or rules_dict.get("entry_logic") or {}
     exit_ = rules_dict.get("exit") or rules_dict.get("exit_logic") or {}
+    short_entry = rules_dict.get("short_entry") or rules_dict.get("short_entry_logic") or {}
+    short_exit = rules_dict.get("short_exit") or rules_dict.get("short_exit_logic") or {}
     all_rules.extend(entry.get("rules", []))
     all_rules.extend(exit_.get("rules", []))
+    all_rules.extend(short_entry.get("rules", []))
+    all_rules.extend(short_exit.get("rules", []))
     all_rules.extend(rules_dict.get("filters", []))
 
     for rule in all_rules:
@@ -417,5 +568,9 @@ def compute_all_indicators(df: pd.DataFrame, rules_dict: dict) -> dict[str, pd.S
         cross_params = rule.get("cross_params", {})
         if cross_ind:
             _get_indicator(df, cross_ind, cross_params, cache)
+        rhs_ind = rule.get("rhs_indicator")
+        rhs_params = rule.get("rhs_params", {})
+        if rhs_ind:
+            _get_indicator(df, rhs_ind, rhs_params, cache)
 
     return cache
