@@ -12,7 +12,7 @@ on:
       - "ios-preview-*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   capture-screenshots:
@@ -58,7 +58,9 @@ jobs:
           xcrun simctl boot "$DEVICE_ID" || true
           xcrun simctl status_bar "$DEVICE_ID" override --time "09:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
 
-          rm -rf /tmp/Preview.xcresult /tmp/ios-shots /tmp/ios-shots-clean
+          rm -rf /tmp/Preview.xcresult /tmp/ios-shots /tmp/ios-shots-clean /tmp/sim-build.log
+          mkdir -p /tmp/ios-shots /tmp/ios-shots-clean
+          set +e
           xcodebuild test \
             -project AlphaLoopIOS.xcodeproj \
             -scheme AlphaLoopIOS \
@@ -66,10 +68,13 @@ jobs:
             -derivedDataPath .ios-sim-preview \
             -resultBundlePath /tmp/Preview.xcresult \
             -only-testing:AlphaLoopIOSUITests/AlphaLoopIOSUITests/testCaptureSimulatorPreviews \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/sim-build.log
+          TEST_EXIT=${PIPESTATUS[0]}
+          set -e
 
-          mkdir -p /tmp/ios-shots /tmp/ios-shots-clean
-          xcrun xcresulttool export attachments --path /tmp/Preview.xcresult --output-path /tmp/ios-shots
+          if [ -d /tmp/Preview.xcresult ]; then
+            xcrun xcresulttool export attachments --path /tmp/Preview.xcresult --output-path /tmp/ios-shots || true
+          fi
           python3 - <<'PY'
           import json, os, shutil, datetime
           root = "/tmp/ios-shots"
@@ -102,6 +107,24 @@ jobs:
               json.dump(meta, f, indent=2)
           print("Exported PNGs:", exported)
           PY
+          tail -n 120 /tmp/sim-build.log > /tmp/ios-shots-clean/build-summary.txt || true
+          exit $TEST_EXIT
+
+      - name: Push preview PNGs & summary to orphan branch ios-preview-artifacts
+        if: always()
+        run: |
+          if [ -d /tmp/ios-shots-clean ]; then
+            rm -rf /tmp/preview-branch
+            mkdir -p /tmp/preview-branch
+            cp -R /tmp/ios-shots-clean/* /tmp/preview-branch/ || true
+            cd /tmp/preview-branch
+            git init -b ios-preview-artifacts
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add .
+            git commit -m "chore(ios): simulator preview (${GITHUB_REF_NAME})" || true
+            git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ios-preview-artifacts:refs/heads/ios-preview-artifacts || true
+          fi
 
       - name: Upload real iOS 26 Simulator screenshots artifact
         uses: actions/upload-artifact@v4
@@ -109,31 +132,3 @@ jobs:
           name: ios-26-simulator-screenshots
           path: /tmp/ios-shots-clean/*
           retention-days: 7
-
-  publish-preview-images:
-    name: Publish Simulator Preview PNGs (No IPA / No Bark)
-    needs: [capture-screenshots]
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - name: Download simulator screenshots
-        uses: actions/download-artifact@v4
-        with:
-          name: ios-26-simulator-screenshots
-          path: preview-shots
-
-      - name: Upload preview PNGs to ECS (/opt/alphaloop/deploy-state/ios-ota)
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "${{ secrets.ECS_SSH_KEY }}" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -p "${{ vars.ECS_SSH_PORT || '22' }}" -H "${{ secrets.ECS_HOST }}" >> ~/.ssh/known_hosts
-          SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
-          SCP_OPTS="-i ~/.ssh/id_deploy -P ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
-          TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
-
-          ssh $SSH_OPTS "$TARGET" "mkdir -p /opt/alphaloop/deploy-state/ios-ota && rm -f /opt/alphaloop/deploy-state/ios-ota/preview-*.png"
-          scp $SCP_OPTS preview-shots/* "${TARGET}:/opt/alphaloop/deploy-state/ios-ota/"
-          ssh $SSH_OPTS "$TARGET" "ls -lh /opt/alphaloop/deploy-state/ios-ota/preview-*"
