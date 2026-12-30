@@ -101,7 +101,7 @@ class LiveDSLStrategyRunner:
         return lev, margin_mode
 
     @staticmethod
-    def _scan_dynamic_universe_sync(db: Session, dsl: dict[str, Any]) -> list[str]:
+    def _scan_dynamic_universe_sync(db: Session | None, dsl: dict[str, Any]) -> list[str]:
         univ = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
         if str(univ.get("mode") or "explicit") not in ("dynamic_screener", "scanner_replay"):
             return []
@@ -168,7 +168,7 @@ class LiveDSLStrategyRunner:
         univ = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
         if str(univ.get("mode") or "explicit") in ("dynamic_screener", "scanner_replay"):
             try:
-                dynamic_symbols = await asyncio.to_thread(self._scan_dynamic_universe_sync, db, dsl)
+                dynamic_symbols = await asyncio.to_thread(self._scan_dynamic_universe_sync, None, dsl)
             except Exception as exc:
                 logger.debug("Dynamic universe scan skipped for deployment=%s: %s", deployment.id, exc)
 
@@ -649,9 +649,11 @@ class LiveDSLRunnerScheduler:
     async def _loop(self) -> None:
         while True:
             try:
-                await self._runner.run_cycle()
+                await asyncio.wait_for(self._runner.run_cycle(), timeout=90.0)
             except asyncio.CancelledError:
                 raise
+            except asyncio.TimeoutError:
+                logger.warning("LiveDSLRunnerScheduler cycle timed out after 90s; will retry next interval")
             except Exception as exc:
                 logger.warning("LiveDSLRunnerScheduler cycle failed: %s", exc)
             await asyncio.sleep(self._interval_s)

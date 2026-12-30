@@ -173,11 +173,11 @@ class MarketDataService:
         from app.services.equity_market_data import fetch_equity_klines, is_equity_symbol
 
         cached = self._get_cached_ohlcv(symbol, timeframe, limit)
-        if cached and len(cached) >= limit:
-            return cached
-
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return cached or []
+
+        if cached and len(cached) >= limit and self._is_cache_fresh(symbol, timeframe):
+            return cached
 
         if is_equity_symbol(symbol):
             bars = fetch_equity_klines(symbol, timeframe=timeframe, limit=limit)
@@ -261,6 +261,25 @@ class MarketDataService:
                 (symbol, timeframe, limit),
             ).fetchall()
         return [float(r[0]) for r in reversed(rows)] if rows else []
+
+    def _is_cache_fresh(self, symbol: str, timeframe: str) -> bool:
+        """Prevent indefinite stale SQLite cache hits on live mark-to-market & scanner calls."""
+        ttl_s = 60.0 if timeframe in ("1m", "3m", "5m", "15m", "30m", "1h") else 300.0
+        try:
+            with sqlite3.connect(str(self.db_path)) as conn:
+                row = conn.execute(
+                    "SELECT MAX(fetched_at) FROM ohlcv_cache WHERE symbol=? AND timeframe=?",
+                    (symbol, timeframe),
+                ).fetchone()
+            if not row or not row[0]:
+                return False
+            fetched = datetime.fromisoformat(str(row[0]))
+            if fetched.tzinfo is None:
+                fetched = fetched.replace(tzinfo=timezone.utc)
+            age_s = (datetime.now(timezone.utc) - fetched).total_seconds()
+            return 0.0 <= age_s <= ttl_s
+        except Exception:
+            return False
 
     def _get_cached_ohlcv(self, symbol: str, timeframe: str, limit: int) -> list[dict]:
         with sqlite3.connect(str(self.db_path)) as conn:

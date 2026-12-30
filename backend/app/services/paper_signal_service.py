@@ -1,8 +1,12 @@
 """Paper Signal Simulation Service — real simulated position ledger for Signal Center."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import time
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -11,8 +15,65 @@ from sqlalchemy.orm import Session
 
 from app.domain.paper_signal import PaperSignalPosition
 from app.domain.signal import Signal, SignalPayload
+from app.services.system_trust import client_ssl_context
 
 logger = logging.getLogger(__name__)
+
+_CRYPTO_PRICE_CACHE_TS: float = 0.0
+_CRYPTO_PRICE_CACHE_MAP: dict[str, float] = {}
+_CRYPTO_PRICE_TTL_S: float = 4.0
+
+
+def _binance_symbol_key(symbol: str) -> str:
+    clean = symbol.strip().upper().split(":")[0]
+    return clean.replace("/", "").replace("-", "")
+
+
+def _fetch_binance_batch_prices(symbols: list[str]) -> dict[str, float]:
+    """Fetch real-time batch Crypto prices from Binance Futures + Spot in 1 lightweight HTTP call (~120ms)."""
+    global _CRYPTO_PRICE_CACHE_TS, _CRYPTO_PRICE_CACHE_MAP
+    if not symbols or os.environ.get("PYTEST_CURRENT_TEST"):
+        return {}
+
+    now = time.monotonic()
+    if (now - _CRYPTO_PRICE_CACHE_TS) > _CRYPTO_PRICE_TTL_S or not _CRYPTO_PRICE_CACHE_MAP:
+        merged: dict[str, float] = {}
+        ctx = client_ssl_context()
+        headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
+        # Fetch Spot first, then Futures overwrites so perp contracts use live mark/last perp price
+        for url in (
+            "https://data-api.binance.vision/api/v3/ticker/price",
+            "https://fapi.binance.com/fapi/v1/ticker/price",
+        ):
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+                    if getattr(resp, "status", 200) != 200:
+                        continue
+                    rows = json.loads(resp.read().decode("utf-8"))
+                if isinstance(rows, list):
+                    for item in rows:
+                        sym_key = item.get("symbol")
+                        px_raw = item.get("price")
+                        if sym_key and px_raw is not None:
+                            try:
+                                px = float(px_raw)
+                                if px > 0:
+                                    merged[str(sym_key).upper()] = px
+                            except (TypeError, ValueError):
+                                continue
+            except Exception as exc:
+                logger.debug("Batch crypto price fetch skipped (%s): %s", url, exc)
+        if merged:
+            _CRYPTO_PRICE_CACHE_MAP = merged
+            _CRYPTO_PRICE_CACHE_TS = now
+
+    out: dict[str, float] = {}
+    for sym in symbols:
+        px = _CRYPTO_PRICE_CACHE_MAP.get(_binance_symbol_key(sym))
+        if px and px > 0:
+            out[sym] = px
+    return out
 
 
 def _parse_pct(text: str | None, default: float) -> float:
@@ -285,13 +346,31 @@ class PaperSignalService:
         missing_crypto: list[str] = []
 
         for sym in unique_syms:
-            cached = ticker_cache.get(sym)
-            if isinstance(cached, dict) and float(cached.get("last") or 0) > 0:
-                price_map[sym] = float(cached["last"])
-            elif is_equity_symbol(sym):
-                missing_equities.append(sym)
+            if is_equity_symbol(sym):
+                cached = ticker_cache.get(sym)
+                if isinstance(cached, dict) and float(cached.get("last") or 0) > 0:
+                    price_map[sym] = float(cached["last"])
+                else:
+                    missing_equities.append(sym)
             else:
                 missing_crypto.append(sym)
+
+        if missing_crypto:
+            live_crypto = _fetch_binance_batch_prices(missing_crypto)
+            now_ms = int(time.time() * 1000)
+            still_missing: list[str] = []
+            for sym in missing_crypto:
+                px = live_crypto.get(sym)
+                if px and px > 0:
+                    price_map[sym] = float(px)
+                    ticker_cache.set(sym, {"last": float(px), "ts": now_ms})
+                else:
+                    cached = ticker_cache.get(sym)
+                    if isinstance(cached, dict) and float(cached.get("last") or 0) > 0:
+                        price_map[sym] = float(cached["last"])
+                    else:
+                        still_missing.append(sym)
+            missing_crypto = still_missing
 
         if missing_equities:
             try:

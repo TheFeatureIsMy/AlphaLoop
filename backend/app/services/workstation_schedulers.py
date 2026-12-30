@@ -275,9 +275,11 @@ class PaperSignalMarkToMarketScheduler:
 
         while not self._stop.is_set():
             try:
-                res = await asyncio.to_thread(self.run_once)
+                res = await asyncio.wait_for(asyncio.to_thread(self.run_once), timeout=45.0)
                 if (res.get("updated", 0) > 0 or res.get("closed", 0) > 0) and manager.subscriber_count("paper_positions") > 0:
                     await manager.broadcast("paper_positions", res)
+            except asyncio.TimeoutError:
+                logger.warning("PaperSignalMarkToMarket tick timed out after 45s")
             except Exception as exc:
                 logger.warning("PaperSignalMarkToMarket tick failed: %s", exc)
             try:

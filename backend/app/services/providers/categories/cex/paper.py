@@ -1,6 +1,9 @@
 """Unified Simulated Paper Broker — bridges Signal Paper Ledger into the standard BrokerExecutionService protocol."""
 from __future__ import annotations
 
+import os
+import re
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -15,6 +18,9 @@ from app.services.system_settings import SystemSettingsService
 DEFAULT_PAPER_STARTING_EQUITY = 100_000.0
 PAPER_EQUITY_SETTING_PREFIX = "paper_account.starting_equity"
 PAPER_SETTING_CATEGORY = "trading"
+_ACCOUNT_MTM_LAST_TS: dict[int | None, float] = {}
+_ACCOUNT_MTM_COOLDOWN_S: float = 5.0
+_LEV_PATTERN = re.compile(r":(\d+(?:\.\d+)?)x$", re.IGNORECASE)
 
 
 def _starting_equity_key(tenant_id: int | None) -> str:
@@ -65,7 +71,88 @@ class PaperBrokerService:
             return query.filter(PaperSignalPosition.tenant_id == tenant_id)
         return query.filter(PaperSignalPosition.tenant_id.is_(None))
 
+    @staticmethod
+    def _resolve_position_leverages(
+        db: Session,
+        rows: list[PaperSignalPosition],
+    ) -> dict[str, float]:
+        """Resolve effective leverage for open/pending positions from source_type or StrategyDeployment."""
+        dep_ids: set[int] = set()
+        for r in rows:
+            src = str(r.source_type or "")
+            if src.startswith("deployment:"):
+                try:
+                    dep_ids.add(int(src.split(":", 2)[1]))
+                except (IndexError, ValueError):
+                    pass
+        dep_lev_map: dict[int, float] = {}
+        if dep_ids:
+            try:
+                from app.models.v3_execution import StrategyDeployment
+
+                deps = db.query(StrategyDeployment).filter(StrategyDeployment.id.in_(dep_ids)).all()
+                for d in deps:
+                    dsl = d.dsl_snapshot if isinstance(d.dsl_snapshot, dict) else {}
+                    risk = dsl.get("risk") if isinstance(dsl.get("risk"), dict) else {}
+                    raw_lev = risk.get("leverage")
+                    if raw_lev is None and isinstance(d.sidecar_metadata, dict):
+                        raw_lev = d.sidecar_metadata.get("leverage")
+                    try:
+                        dep_lev_map[d.id] = max(1.0, min(float(raw_lev or 1.0), 50.0))
+                    except (TypeError, ValueError):
+                        dep_lev_map[d.id] = 1.0
+            except Exception:
+                pass
+
+        out: dict[str, float] = {}
+        for r in rows:
+            src = str(r.source_type or "")
+            lev = 1.0
+            m = _LEV_PATTERN.search(src)
+            if m:
+                try:
+                    lev = max(1.0, min(float(m.group(1)), 50.0))
+                except ValueError:
+                    lev = 1.0
+            elif src.startswith("deployment:"):
+                try:
+                    did = int(src.split(":", 2)[1])
+                    lev = dep_lev_map.get(did, 1.0)
+                except (IndexError, ValueError):
+                    lev = 1.0
+            out[str(r.id)] = lev
+        return out
+
     async def get_account_summary(self, db: Session, *, tenant_id: int | None) -> dict[str, Any]:
+        # Opportunistically mark-to-market open/pending rows at most once per 5s
+        # so the account header always shows live PnL even between background worker ticks.
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            now_m = time.monotonic()
+            if (now_m - _ACCOUNT_MTM_LAST_TS.get(tenant_id, 0.0)) >= _ACCOUNT_MTM_COOLDOWN_S:
+                _ACCOUNT_MTM_LAST_TS[tenant_id] = now_m
+                try:
+                    import asyncio
+                    from app.services.paper_signal_service import PaperSignalService, _fetch_binance_batch_prices
+
+                    # Pre-warm the 4s batch crypto price cache off-loop, then apply DB updates on-thread
+                    open_syms = [
+                        r.symbol
+                        for r in self._tenant_filter(
+                            db.query(PaperSignalPosition).filter(
+                                PaperSignalPosition.status.in_(("open", "pending"))
+                            ),
+                            tenant_id,
+                        ).all()
+                        if r.symbol
+                    ]
+                    if open_syms:
+                        await asyncio.to_thread(_fetch_binance_batch_prices, open_syms)
+                        mtm_res = PaperSignalService(db).refresh_open_positions(tenant_id=tenant_id)
+                        if mtm_res.get("updated", 0) > 0 or mtm_res.get("closed", 0) > 0:
+                            db.commit()
+                except Exception:
+                    pass
+
         all_rows = self._tenant_filter(db.query(PaperSignalPosition), tenant_id).all()
         starting_equity = self.get_starting_equity(db, tenant_id=tenant_id)
         closed_rows = [r for r in all_rows if r.status == "closed"]
@@ -73,10 +160,12 @@ class PaperBrokerService:
         pending_rows = [r for r in all_rows if r.status == "pending"]
         cancelled_rows = [r for r in all_rows if r.status == "cancelled"]
 
+        lev_map = self._resolve_position_leverages(db, open_rows + pending_rows)
         realized = sum(float(r.pnl_usdt or 0.0) for r in closed_rows)
         unrealized = sum(float(r.pnl_usdt or 0.0) for r in open_rows)
-        used_margin = sum(float(r.size_usdt or 0.0) for r in open_rows)
-        frozen_margin = sum(float(r.size_usdt or 0.0) for r in pending_rows)
+        notional_exposure = sum(float(r.size_usdt or 0.0) for r in open_rows)
+        used_margin = sum(float(r.size_usdt or 0.0) / lev_map.get(str(r.id), 1.0) for r in open_rows)
+        frozen_margin = sum(float(r.size_usdt or 0.0) / lev_map.get(str(r.id), 1.0) for r in pending_rows)
         equity = starting_equity + realized + unrealized
         buying_power = max(0.0, equity - used_margin - frozen_margin)
         wins = sum(1 for r in closed_rows if float(r.pnl_usdt or 0.0) > 0)
@@ -93,6 +182,7 @@ class PaperBrokerService:
             "margin_buying_power_2x": round(buying_power * 2.0, 2),
             "day_trade_buying_power_4x": round(buying_power * 4.0, 2),
             "used_margin": round(used_margin, 2),
+            "notional_exposure": round(notional_exposure, 2),
             "frozen_margin": round(frozen_margin, 2),
             "realized_pnl": round(realized, 2),
             "unrealized_pnl": round(unrealized, 2),
