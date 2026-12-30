@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.database import SessionLocal
+from app.database import WorkerSessionLocal
 from app.models.v3_execution import PortfolioEquitySnapshot, PriceAlertRule
 from app.services.market_data_bus import market_data_bus
 from app.services.providers.base import ProviderCategory
@@ -183,7 +183,7 @@ class AlertEngineService:
         return results
 
     async def run_cycle(self) -> dict[str, int]:
-        db = SessionLocal()
+        db = WorkerSessionLocal()
         try:
             rules = (
                 db.query(PriceAlertRule)

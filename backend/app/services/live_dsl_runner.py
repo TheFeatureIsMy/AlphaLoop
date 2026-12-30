@@ -14,7 +14,7 @@ from typing import Any
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from app.database import SessionLocal
+from app.database import WorkerSessionLocal
 from app.domain.paper_signal import PaperSignalPosition
 from app.models.v3_execution import StrategyDeployment
 from app.services.account_risk_firewall import AccountRiskFirewall
@@ -219,42 +219,78 @@ class LiveDSLStrategyRunner:
         last_sig_label = "hold"
         min_bars = 32 if closed_bar_only else 30
 
-        for sym in eval_pool:
-            candles = await market_data_bus.get_candles(sym, tf, limit=120, ttl_s=20.0)
-            if len(candles) < min_bars:
+        # Pre-fetch base candles, HTF candles, and derivatives concurrently (bounded)
+        # so 50-symbol whole-market deployments evaluate within ~5-12s instead of timing out.
+        sem = asyncio.Semaphore(8)
+
+        async def _fetch_symbol_bundle(sym: str) -> dict[str, Any]:
+            async with sem:
+                candles = await market_data_bus.get_candles(sym, tf, limit=120, ttl_s=20.0)
+                if len(candles) < min_bars:
+                    return {"symbol": sym, "candles": candles, "skip": "insufficient_bars"}
+                df_local = pd.DataFrame(candles)
+                eval_i = -2 if (closed_bar_only and len(df_local) >= 3) else -1
+                b_ts = str(df_local["timestamp"].iloc[eval_i]) if "timestamp" in df_local.columns else str(df_local.index[eval_i])
+                if not dry_evaluate and last_bar_by_symbol.get(sym) == b_ts:
+                    return {"symbol": sym, "candles": candles, "bar_ts": b_ts, "skip": "already_evaluated"}
+
+                fr_rows: list[dict[str, Any]] = []
+                oi_rows: list[dict[str, Any]] = []
+                htf_dfs_local: dict[str, pd.DataFrame] = {}
+
+                async def _get_derivs() -> None:
+                    nonlocal fr_rows, oi_rows
+                    if not need_derivs:
+                        return
+                    try:
+                        fr_rows, oi_rows = await fetch_binance_derivatives_history(sym, tf, limit=120)
+                    except Exception as exc:
+                        logger.debug("Derivatives enrich failed for %s: %s", sym, exc)
+
+                async def _get_htf(htf_name: str) -> None:
+                    try:
+                        htf_rows = await market_data_bus.get_candles(sym, htf_name, limit=120, ttl_s=60.0)
+                        if htf_rows:
+                            htf_dfs_local[htf_name] = pd.DataFrame(htf_rows)
+                    except Exception as exc:
+                        logger.debug("HTF %s fetch failed for %s: %s", htf_name, sym, exc)
+
+                tasks = [_get_derivs(), *(_get_htf(h) for h in required_htfs)]
+                await asyncio.gather(*tasks)
+                return {
+                    "symbol": sym,
+                    "df": df_local,
+                    "eval_idx": eval_i,
+                    "bar_ts": b_ts,
+                    "fr_rows": fr_rows,
+                    "oi_rows": oi_rows,
+                    "htf_dfs": htf_dfs_local,
+                    "skip": None,
+                }
+
+        bundles = await asyncio.gather(*(_fetch_symbol_bundle(s) for s in eval_pool))
+        allow_inline_manip_refresh = (not dry_evaluate) and len(eval_pool) <= 5
+
+        for bundle in bundles:
+            sym = bundle["symbol"]
+            skip_reason = bundle.get("skip")
+            if skip_reason == "insufficient_bars":
                 continue
-
-            df = pd.DataFrame(candles)
-            eval_idx = -2 if (closed_bar_only and len(df) >= 3) else -1
-            if "timestamp" in df.columns:
-                bar_ts = str(df["timestamp"].iloc[eval_idx])
-            else:
-                bar_ts = str(df.index[eval_idx])
-
-            if not dry_evaluate and last_bar_by_symbol.get(sym) == bar_ts:
+            if skip_reason == "already_evaluated":
                 actions.append({
                     "symbol": sym,
                     "action": "already_evaluated",
-                    "bar_ts": bar_ts,
+                    "bar_ts": bundle["bar_ts"],
                     "executed": False,
                 })
                 continue
 
+            df = bundle["df"]
+            eval_idx = bundle["eval_idx"]
+            bar_ts = bundle["bar_ts"]
             if need_derivs:
-                try:
-                    fr_rows, oi_rows = await fetch_binance_derivatives_history(sym, tf, limit=120)
-                    df = enrich_ohlcv_with_derivatives_df(df, fr_rows, oi_rows)
-                except Exception as exc:
-                    logger.debug("Derivatives enrich failed for %s: %s", sym, exc)
-
-            htf_dfs: dict[str, pd.DataFrame] = {}
-            for htf in required_htfs:
-                try:
-                    htf_rows = await market_data_bus.get_candles(sym, htf, limit=120, ttl_s=60.0)
-                    if htf_rows:
-                        htf_dfs[htf] = pd.DataFrame(htf_rows)
-                except Exception as exc:
-                    logger.debug("HTF %s fetch failed for %s: %s", htf, sym, exc)
+                df = enrich_ohlcv_with_derivatives_df(df, bundle.get("fr_rows"), bundle.get("oi_rows"))
+            htf_dfs: dict[str, pd.DataFrame] = bundle.get("htf_dfs") or {}
 
             try:
                 cache: dict[str, Any] = compute_all_indicators(
@@ -278,7 +314,7 @@ class LiveDSLStrategyRunner:
                     sym,
                     cache,
                     timeframe=tf,
-                    refresh_if_missing=not dry_evaluate,
+                    refresh_if_missing=allow_inline_manip_refresh,
                 )
 
                 filters_mask = evaluate_filters(df, filters, cache)
@@ -572,7 +608,9 @@ class LiveDSLStrategyRunner:
         )
 
     async def run_cycle(self) -> int:
-        db = SessionLocal()
+        # Use WorkerSessionLocal (BYPASSRLS in production PostgreSQL) so the background
+        # scheduler can see active StrategyDeployment rows across all tenants.
+        db = WorkerSessionLocal()
         try:
             active = (
                 db.query(StrategyDeployment)
