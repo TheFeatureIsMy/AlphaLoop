@@ -15,10 +15,19 @@ from app.schemas.mcp import (
     McpTokenRotateResponse,
 )
 from app.services.binance_agent import BinanceAgentClient
+from app.services.copilot_mcp_tools import (
+    control_mcp_tools_list,
+    execute_control_mcp_tool,
+    is_control_mcp_tool,
+)
 from app.services.mcp_service import McpService
 from app.services.research.tool_registry import ResearchToolRegistry, mcp_tools_list
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
+
+
+def _all_mcp_tools() -> list[dict[str, Any]]:
+    return mcp_tools_list() + control_mcp_tools_list()
 
 
 class McpJsonRpcRequest(BaseModel):
@@ -30,8 +39,8 @@ class McpJsonRpcRequest(BaseModel):
 
 @router.get("/tools")
 def list_mcp_tools():
-    """List all AlphaLoop research/signal/radar/factor/RAG tools exposed over MCP."""
-    return {"tools": mcp_tools_list()}
+    """List all AlphaLoop research, radar, factor, RAG, and Control Plane tools exposed over MCP."""
+    return {"tools": _all_mcp_tools()}
 
 
 @router.post("/rpc")
@@ -52,7 +61,7 @@ async def mcp_json_rpc(
             "id": body.id,
             "result": {
                 "protocolVersion": "2025-03-26",
-                "serverInfo": {"name": "alphaloop-quant-mcp", "version": "3.0.0"},
+                "serverInfo": {"name": "alphaloop-quant-mcp", "version": "3.1.0"},
                 "capabilities": {"tools": {"listChanged": False}},
             },
         }
@@ -61,17 +70,20 @@ async def mcp_json_rpc(
         return {
             "jsonrpc": "2.0",
             "id": body.id,
-            "result": {"tools": mcp_tools_list()},
+            "result": {"tools": _all_mcp_tools()},
         }
 
     if method == "tools/call":
         tool_name = str(params.get("name") or "").strip()
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         start = time.monotonic()
-        reg = ResearchToolRegistry(db, tenant_id=tenant_id)
-        out = await reg.execute(tool_name, arguments, agent="mcp_client")
+        if is_control_mcp_tool(tool_name):
+            out = await execute_control_mcp_tool(tool_name, arguments, db=db, tenant_id=tenant_id)
+        else:
+            reg = ResearchToolRegistry(db, tenant_id=tenant_id)
+            out = await reg.execute(tool_name, arguments, agent="mcp_client")
         latency_ms = int((time.monotonic() - start) * 1000)
-        is_err = "error" in out and "data" not in out
+        is_err = "error" in out and "data" not in out and not out.get("ok") and out.get("status") != "pending_confirmation"
         mcp_svc.log_access(
             tool_name=tool_name or "unknown",
             caller_token_hash=f"tenant:{tenant_id or 0}",

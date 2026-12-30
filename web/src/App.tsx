@@ -5,13 +5,16 @@ import { motion, useReducedMotion } from "motion/react";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { GlobalStatusBar } from "@/components/shell/GlobalStatusBar";
+import { LiteTopNav } from "@/components/shell/LiteTopNav";
 import { ReleaseUpdateBanner } from "@/components/shell/ReleaseUpdateBanner";
 import { PageHeader } from "@/components/shell/PageHeader";
 import { VoltTickerTape } from "@/components/shell/VoltTickerTape";
+import { FloatingMascotCopilot } from "@/features/cockpit/FloatingMascotCopilot";
 import { ActiveContextProvider } from "@/lib/activeContext";
+import { AppModeProvider, useAppMode } from "@/lib/appMode";
 import { getAuthToken } from "@/lib/api";
 import { MarketScopeProvider } from "@/lib/market";
-import { ALL_ROUTES } from "@/lib/nav";
+import { ALL_ROUTES, navGroupsForMode } from "@/lib/nav";
 import { ThesisProvider } from "@/lib/thesisStore";
 import { ToastProvider } from "@/lib/toast";
 import { ZenProvider } from "@/lib/zen";
@@ -37,6 +40,7 @@ const DesignPreviews = import.meta.env.DEV
   ? lazy(() => import("@/pages/Previews/DesignPreviews"))
   : null;
 
+const AILiteCockpitPage = lazy(() => import("@/features/cockpit/AILiteCockpitPage"));
 const CombatTerminalPage = lazy(() => import("@/features/workbenches/CombatTerminalPage"));
 const QuantFactoryPage = lazy(() => import("@/features/workbenches/QuantFactoryPage"));
 const TradeRiskPage = lazy(() => import("@/features/workbenches/TradeRiskPage"));
@@ -74,7 +78,6 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
   ["/execution", "/trade?tab=execution"],
   ["/orders", "/trade?tab=execution&desk=orders"],
   ["/reconciliation", "/trade?tab=ops&sub=reconcile"],
-  ["/risk", "/trade?tab=risk"],
   ["/stop-protection", "/trade?tab=risk&sub=stops"],
   ["/circuit-breakers", "/trade?tab=risk&sub=breakers"],
   ["/signals", "/research?tab=signals"],
@@ -85,10 +88,16 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
   ["/alerts", "/trade?tab=risk&sub=alerts"],
 ];
 
+function RiskCenterRoute() {
+  return <TradeRiskPage defaultTab="risk" />;
+}
+
 const EXTRA_ROUTES: Record<string, ComponentType> = {
+  combatDesk: CombatTerminalPage,
   radar: ManipulationRadarPage,
   quantFactory: QuantFactoryPage,
   tradeRisk: TradeRiskPage,
+  riskCenter: RiskCenterRoute,
   researchStats: ResearchStatsPage,
   aiEngine: AIEnginePage,
   knowledgeVault: KnowledgeVaultPage,
@@ -115,6 +124,7 @@ function ShellFrame({
   setIgnitionOpen: (v: boolean) => void;
 }) {
   const { pathname } = useLocation();
+  const { isLite } = useAppMode();
   const { isCyber } = useTheme();
   const reduce = useReducedMotion();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -127,10 +137,12 @@ function ShellFrame({
 
   const hasDedicatedTopBar =
     pathname === "/" ||
+    pathname.startsWith("/desk") ||
     pathname.startsWith("/factory") ||
     pathname.startsWith("/radar") ||
     pathname.startsWith("/research") ||
     pathname.startsWith("/trade") ||
+    pathname.startsWith("/risk") ||
     pathname.startsWith("/journal") ||
     pathname.startsWith("/ai-engine") ||
     pathname.startsWith("/knowledge") ||
@@ -146,17 +158,23 @@ function ShellFrame({
         </>
       )}
       <div className="relative z-10 flex h-full w-full overflow-hidden">
-        <AppSidebar
-          mobileOpen={mobileNavOpen}
-          onCloseMobile={() => setMobileNavOpen(false)}
-          onOpenPalette={() => setPaletteOpen(true)}
-          onOpenIgnition={() => setIgnitionOpen(true)}
-        />
+        {!isLite && (
+          <AppSidebar
+            mobileOpen={mobileNavOpen}
+            onCloseMobile={() => setMobileNavOpen(false)}
+            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenIgnition={() => setIgnitionOpen(true)}
+          />
+        )}
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <VoltTickerTape />
+          {isLite ? (
+            <LiteTopNav onOpenPalette={() => setPaletteOpen(true)} />
+          ) : (
+            <VoltTickerTape />
+          )}
           <ReleaseUpdateBanner />
-          {!hasDedicatedTopBar && (
+          {!isLite && !hasDedicatedTopBar && (
             <GlobalStatusBar
               onOpenPalette={() => setPaletteOpen(true)}
               onOpenIgnition={() => setIgnitionOpen(true)}
@@ -176,7 +194,7 @@ function ShellFrame({
                     className="flex min-h-0 w-full flex-1 flex-col"
                   >
                     <Routes>
-                      <Route path="/" element={<CombatTerminalPage />} />
+                      <Route path="/" element={<AILiteCockpitPage />} />
                       {ALL_ROUTES.filter((r) => r.id !== "dashboard").map((r) => {
                         const Impl = EXTRA_ROUTES[r.id];
                         return (
@@ -196,7 +214,7 @@ function ShellFrame({
                 ) : (
                   <div key={pathname} className="flex min-h-0 w-full flex-1 flex-col">
                     <Routes>
-                      <Route path="/" element={<CombatTerminalPage />} />
+                      <Route path="/" element={<AILiteCockpitPage />} />
                       {ALL_ROUTES.filter((r) => r.id !== "dashboard").map((r) => {
                         const Impl = EXTRA_ROUTES[r.id];
                         return (
@@ -234,16 +252,18 @@ function ShellFrame({
           <LiveIgnitionDrawer open={ignitionOpen} onClose={() => setIgnitionOpen(false)} />
         </Suspense>
       )}
+      <FloatingMascotCopilot />
     </div>
   );
 
   return shellBody;
 }
 
-function Shell() {
+function ShellInner() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [ignitionOpen, setIgnitionOpen] = useState(false);
   const navigate = useNavigate();
+  const { appMode } = useAppMode();
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -254,7 +274,8 @@ function Shell() {
       }
       if ((e.metaKey || e.ctrlKey) && e.key >= "1" && e.key <= "9") {
         const idx = parseInt(e.key, 10);
-        const target = ALL_ROUTES.find((r) => r.shortcut === idx);
+        const modeRoutes = navGroupsForMode(appMode).flatMap((g) => g.routes);
+        const target = modeRoutes.find((r) => r.shortcut === idx);
         if (target) {
           e.preventDefault();
           navigate(target.path);
@@ -263,24 +284,32 @@ function Shell() {
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
-  }, [navigate]);
+  }, [navigate, appMode]);
 
   return (
+    <ShellFrame
+      paletteOpen={paletteOpen}
+      setPaletteOpen={setPaletteOpen}
+      ignitionOpen={ignitionOpen}
+      setIgnitionOpen={setIgnitionOpen}
+    />
+  );
+}
+
+function Shell() {
+  return (
     <ToastProvider>
-      <ActiveContextProvider>
-        <MarketScopeProvider>
-          <ThesisProvider>
-            <ZenProvider>
-              <ShellFrame
-                paletteOpen={paletteOpen}
-                setPaletteOpen={setPaletteOpen}
-                ignitionOpen={ignitionOpen}
-                setIgnitionOpen={setIgnitionOpen}
-              />
-            </ZenProvider>
-          </ThesisProvider>
-        </MarketScopeProvider>
-      </ActiveContextProvider>
+      <AppModeProvider>
+        <ActiveContextProvider>
+          <MarketScopeProvider>
+            <ThesisProvider>
+              <ZenProvider>
+                <ShellInner />
+              </ZenProvider>
+            </ThesisProvider>
+          </MarketScopeProvider>
+        </ActiveContextProvider>
+      </AppModeProvider>
     </ToastProvider>
   );
 }

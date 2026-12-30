@@ -251,20 +251,21 @@ function OpsRibbon({
   );
 }
 
-function resolveTabFromParams(rawTab: string | null): TradeTabId {
+function resolveTabFromParams(rawTab: string | null, fallback: TradeTabId = "execution"): TradeTabId {
   if (rawTab === "review") return "review";
   if (rawTab === "risk") return "risk";
+  if (rawTab === "execution") return "execution";
   if (rawTab === "ops" || rawTab === "readiness" || rawTab === "reconcile") return "ops";
-  return "execution";
+  return fallback;
 }
 
-export default function TradeRiskPage() {
+export default function TradeRiskPage({ defaultTab = "execution" }: { defaultTab?: TradeTabId } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const { activeSymbol } = useActiveContext();
 
   const rawTab = searchParams.get("tab");
   const rawSub = searchParams.get("sub");
-  const activeTab = resolveTabFromParams(rawTab);
+  const activeTab = resolveTabFromParams(rawTab, defaultTab);
 
   const [riskSection, setRiskSection] = useState<RiskSubId>(() =>
     rawSub === "stops" || rawSub === "breakers" || rawSub === "alerts" ? rawSub : "firewall"

@@ -23,6 +23,9 @@ class AgentTaskSpec:
     allowed_tools: list[str] = field(default_factory=list)
     max_turns: int = 20
     system_prompt: str | None = None
+    mcp_servers: dict[str, Any] = field(default_factory=dict)
+    skills: list[str] = field(default_factory=list)
+    tenant_id: int | None = None
 
 
 @dataclass
@@ -32,6 +35,7 @@ class AgentRunResult:
     ok: bool
     runtime: str
     final_text: str = ""
+    thinking: str | None = None
     tool_uses: list[str] = field(default_factory=list)  # 工具名序列
     num_turns: int = 0
     duration_ms: int = 0

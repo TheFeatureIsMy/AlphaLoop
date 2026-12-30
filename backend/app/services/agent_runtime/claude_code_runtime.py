@@ -45,14 +45,21 @@ class ClaudeCodeRuntime:
         )
 
         started = time.monotonic()
-        options = ClaudeAgentOptions(
-            system_prompt=spec.system_prompt,
-            model=spec.model,
-            cwd=spec.cwd,
-            permission_mode=PERMISSION_MAP.get(spec.permission_mode, "plan"),
-            allowed_tools=spec.allowed_tools or None,
-            max_turns=spec.max_turns,
-        )
+        opts_kwargs: dict[str, object] = {
+            "system_prompt": spec.system_prompt,
+            "model": spec.model,
+            "cwd": spec.cwd,
+            "permission_mode": PERMISSION_MAP.get(spec.permission_mode, "plan"),
+            "allowed_tools": spec.allowed_tools or None,
+            "max_turns": spec.max_turns,
+        }
+        if spec.mcp_servers:
+            opts_kwargs["mcp_servers"] = spec.mcp_servers
+        try:
+            options = ClaudeAgentOptions(**opts_kwargs)
+        except TypeError:
+            opts_kwargs.pop("mcp_servers", None)
+            options = ClaudeAgentOptions(**opts_kwargs)
 
         texts: list[str] = []
         tools: list[str] = []

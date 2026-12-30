@@ -5,13 +5,15 @@ handler 层按 runtime_type 分流,native 保持原行为不变。
 """
 from __future__ import annotations
 
+from app.services.agent_runtime.antigravity_runtime import AntigravityCliRuntime
 from app.services.agent_runtime.base import AgentRuntime
 from app.services.agent_runtime.claude_code_runtime import ClaudeCodeRuntime
 from app.services.agent_runtime.qoder_runtime import QoderRuntime
 
 _RUNTIMES: dict[str, AgentRuntime] = {
-    "qoder": QoderRuntime(),
+    "antigravity": AntigravityCliRuntime(),
     "claude-code": ClaudeCodeRuntime(),
+    "qoder": QoderRuntime(),
 }
 
 

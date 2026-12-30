@@ -244,3 +244,7 @@ app.include_router(platform_observatory_router_module.router)
 # Public iOS OTA installer (/ios-ota/*)
 from app.routers import ios_ota as ios_ota_router_module
 app.include_router(ios_ota_router_module.router)
+
+# AI-First Copilot Control Plane (/api/copilot/*)
+from app.routers import copilot as copilot_router_module
+app.include_router(copilot_router_module.router)

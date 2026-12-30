@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { WorkbenchEmbedProvider } from "@/components/shell/WorkbenchSection";
+import { AntigravityAuthCard } from "@/features/cockpit/AntigravityAuthModal";
 import { useAdminProviders, useCurrentUser, useSystemServices } from "@/lib/hooks";
 import { ALL_PROVIDER_SCHEMAS, LEGACY_PROVIDER_SCHEMAS } from "@/lib/provider-schemas";
 import { SettingsTopBar, type SettingsTabId } from "./SettingsTopBar";
@@ -97,7 +98,12 @@ export default function SettingsHubPage() {
 
       <WorkbenchEmbedProvider>
         <Suspense fallback={<SettingsLoader />}>
-          {tab === "connections" && <ConnectionsPage />}
+          {tab === "connections" && (
+            <>
+              <AntigravityAuthCard />
+              <ConnectionsPage />
+            </>
+          )}
           {tab === "workstation" && <SystemSettingsPage />}
           {tab === "services" && <ServiceManagementPage />}
           {tab === "observatory" && isSuperuser && <PlatformObservatoryPage />}

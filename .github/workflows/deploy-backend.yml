@@ -67,6 +67,7 @@ jobs:
           build-args: |
             INSTALL_AI_DEPS=false
             INSTALL_TRADINGAGENTS=false
+            INSTALL_AGY_CLI=true
           push: true
           tags: |
             ${{ steps.meta.outputs.image_ref }}

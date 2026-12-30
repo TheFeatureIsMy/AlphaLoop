@@ -15,11 +15,12 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, logout } from "@/lib/api";
-import { ACCOUNT_MODES, useActiveContext, type AccountModeId } from "@/lib/activeContext";
+import { useActiveContext, ACCOUNT_MODES, type AccountModeId } from "@/lib/activeContext";
+import { useAppMode } from "@/lib/appMode";
 import { ACCOUNT_BASE_CURRENCY, ACCOUNT_BASE_CURRENCY_CODE } from "@/lib/format";
 import { useCurrentTenant, useCurrentUser, useDashboard, useLiveReadiness } from "@/lib/hooks";
 import { usePaperBrokerAccount } from "@/lib/v3Hooks";
-import { NAV_GROUPS } from "@/lib/nav";
+import { navGroupsForMode } from "@/lib/nav";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -59,6 +60,8 @@ export function AppSidebar({
   const location = useLocation();
   const { notify } = useToast();
   const { accountMode, setAccountMode } = useActiveContext();
+  const { appMode, setAppMode } = useAppMode();
+  const navGroups = navGroupsForMode(appMode);
   const queryClient = useQueryClient();
   const { palette, isCyber, setPalette, cyclePalette } = useTheme();
   const { data: dashboard } = useDashboard();
@@ -214,9 +217,52 @@ export function AppSidebar({
         </div>
       )}
 
+      {/* OKX-Style Lite <-> Pro Mode Switcher */}
+      {!isCollapsed ? (
+        <div className="border-b border-border/70 px-2.5 py-2">
+          <div className="grid grid-cols-2 rounded-[8px] border border-border bg-surface p-0.5 font-mono text-[11px]">
+            <button
+              type="button"
+              onClick={() => setAppMode("lite")}
+              className={cn(
+                "rounded-[6px] py-1 font-bold transition",
+                appMode === "lite"
+                  ? "bg-accent text-on-accent shadow-sm"
+                  : "text-text-2 hover:text-text"
+              )}
+            >
+              Lite 极简
+            </button>
+            <button
+              type="button"
+              onClick={() => setAppMode("pro")}
+              className={cn(
+                "rounded-[6px] py-1 font-bold transition",
+                appMode === "pro"
+                  ? "bg-card text-accent-text shadow-sm"
+                  : "text-text-2 hover:text-text"
+              )}
+            >
+              Pro 专业
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex justify-center border-b border-border/70 py-2">
+          <button
+            type="button"
+            onClick={() => setAppMode(appMode === "lite" ? "pro" : "lite")}
+            title={appMode === "lite" ? "当前 Lite 极简版，点击切至 Pro 专业版" : "当前 Pro 专业版，点击切回 Lite 极简版"}
+            className="rounded-[6px] border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-text"
+          >
+            {appMode === "lite" ? "LITE" : "PRO"}
+          </button>
+        </div>
+      )}
+
       {/* Navigation Groups — VOLT Active Solid Lime Block (#D8FF3D + #0A0A0C ink) */}
       <nav aria-label="主导航" className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
-        {NAV_GROUPS.map((group) => (
+        {navGroups.map((group) => (
           <div key={group.label}>
             {!isCollapsed && (
               <div className="volt-eyebrow mb-1.5 px-2.5">

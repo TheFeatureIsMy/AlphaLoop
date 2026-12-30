@@ -93,6 +93,7 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:?set ALLOWED_HOSTS}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
       TENANT_DATA_ROOT: /var/lib/alphaloop/tenants
+      ALPHALOOP_CLI_HOME_ROOT: /var/lib/alphaloop/tenants/cli-homes
       APP_RELEASE_IMAGE: ${BACKEND_IMAGE:-local}
       RELEASE_STATUS_FILE: /var/lib/alphaloop/deploy/release-status.json
       APP_ENV: production
@@ -151,6 +152,7 @@ services:
       ALPHALOOP_ENCRYPTION_KEY: ${ALPHALOOP_ENCRYPTION_KEY:-${PULSEDESK_ENCRYPTION_KEY:-}}
       PULSEDESK_ENCRYPTION_KEY: ${PULSEDESK_ENCRYPTION_KEY:-}
       TENANT_DATA_ROOT: /var/lib/alphaloop/tenants
+      ALPHALOOP_CLI_HOME_ROOT: /var/lib/alphaloop/tenants/cli-homes
       APP_RELEASE_IMAGE: ${BACKEND_IMAGE:-local}
       RELEASE_STATUS_FILE: /var/lib/alphaloop/deploy/release-status.json
       APP_ENV: production
