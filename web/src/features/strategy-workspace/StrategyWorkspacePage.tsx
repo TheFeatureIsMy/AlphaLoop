@@ -64,6 +64,7 @@ interface StrategyBrief {
 }
 
 type StarterTemplateId =
+  | "apex_512_monster_4h"
   | "champion_f_1h"
   | "crypto_core_trend_4h"
   | "rsi"
@@ -82,6 +83,113 @@ const STARTER_TEMPLATES: {
   tag: string;
   dsl: Record<string, unknown>;
 }[] = [
+  {
+    id: "apex_512_monster_4h",
+    name: "APEX · 全市场512冷币抓妖 (1.5x)",
+    desc: "全市场 505+ 永续 4h 冷币突醒 (CVD>=0 · Perp-Only/大户剪刀差优先) · 10槽 1.5x · 挂单阶梯3x~50x止盈",
+    risk: "高赔率猎妖",
+    riskTone: "text-accent bg-accent/15",
+    tag: "512全永续 4h",
+    dsl: {
+      schema_version: "2.5",
+      timeframe: "4h",
+      engine_profile: "apex_512_monster_4h",
+      symbols: ["MAGMA/USDT", "AKE/USDT", "LSK/USDT", "FIGHT/USDT", "IRYS/USDT"],
+      apex_config: {
+        pre_qv_max_m: 8.0,
+        min_qv_4h: 2_000_000.0,
+        min_surge: 10.0,
+        min_vol_mult: 5.0,
+        min_cpos: 0.65,
+        min_r4h: 0.05,
+        max_fr: 0.0005,
+        require_cvd_pos: true,
+        max_breadth: 0.5,
+        min_btc_r7d: -0.03,
+        min_btc_r24: -0.04,
+        perp_only_weight: 1.35,
+        has_spot_weight: 0.7,
+        max_retail_ls: 2.0,
+        sl_pct: 0.105,
+        dud_bars: 10,
+        ladder: [
+          [2.0, 0.15],
+          [5.0, 0.25],
+          [10.0, 0.25],
+          [19.0, 0.2],
+          [49.0, 0.1],
+        ],
+      },
+      entry: {
+        logic: "AND",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "volume",
+            params: {},
+            operator: ">",
+            rhs_indicator: "volume_sma",
+            rhs_params: { period: 20, multiplier: 5.0 },
+          },
+        ],
+      },
+      exit: {
+        logic: "OR",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "close",
+            params: {},
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 9 },
+          },
+        ],
+      },
+      filters: [
+        {
+          type: "funding_filter",
+          indicator: "funding_rate",
+          operator: "between",
+          min_value: -0.03,
+          max_value: 0.0005,
+          missing_data_policy: "degrade_to_paper_only",
+        },
+      ],
+      position_sizing: { type: "fixed_pct", position_pct: 0.1 },
+      risk: {
+        stoploss: -0.105,
+        trailing_stop: false,
+        max_open_trades: 10,
+        leverage: 1.5,
+      },
+      universe: {
+        mode: "dynamic_screener",
+        market_id: "crypto",
+        exchange: "binance",
+        filters: {
+          quote_asset: "USDT",
+          min_24h_volume: 2_000_000,
+          max_spread_bps: 60,
+          perp_only: true,
+          exclude_stables: true,
+          exclude_leveraged_tokens: true,
+        },
+        rank_by: "composite",
+        rank_direction: "desc",
+        top_k: 45,
+        rebalance_interval: "4h",
+        max_open_trades: 10,
+      },
+      metadata: {
+        name: "APEX · 全市场512冷币抓妖 (4h · 10槽 · 1.5x)",
+        description:
+          "覆盖 Binance 全量 505+ USDT 永续合约的 4h 冷门妖币动量与反洗盘持仓引擎：沉睡冷币放量突醒 (CVD>=0, FR<=+0.05%) + Perp-Only/大户剪刀差优先 + 3x~50x 挂单阶梯止盈 + 4h 收盘渐进防插针离场。",
+        tags: ["crypto", "apex_512", "monster_rider", "4h", "perp_only", "ladder_tp"],
+        author: "AlphaLoop Research",
+      },
+    },
+  },
   {
     id: "champion_f_1h",
     name: "Champion F · 全市场双向滚雪球 (5x)",
