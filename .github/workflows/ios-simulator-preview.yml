@@ -1,0 +1,139 @@
+name: iOS 26 Simulator Visual Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "macOS 26 runner for real iOS 26 Simulator screenshots"
+        required: false
+        default: "macos-26-intel"
+  push:
+    tags:
+      - "ios-preview-*"
+
+permissions:
+  contents: read
+
+jobs:
+  capture-screenshots:
+    name: Capture Real iOS 26 Simulator Screenshots
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install prebuilt XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" -o /tmp/xcodegen.zip && \
+            unzip -qo /tmp/xcodegen.zip -d /tmp/xcodegen-dist && \
+            sudo install -m 755 /tmp/xcodegen-dist/xcodegen/bin/xcodegen /usr/local/bin/xcodegen && \
+            sudo mkdir -p /usr/local/share/xcodegen && \
+            sudo cp -R /tmp/xcodegen-dist/xcodegen/share/xcodegen/* /usr/local/share/xcodegen/ || \
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodebuild -version
+
+      - name: Start preview mock backend
+        run: |
+          nohup python3 scripts/ios_preview_mock_server.py 8000 > /tmp/preview_mock.log 2>&1 &
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8000/health >/dev/null; then
+              echo "Preview mock backend ready"
+              break
+            fi
+            sleep 0.5
+          done
+
+      - name: Build & capture real iOS 26 Simulator screenshots
+        working-directory: macos-app
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          xcrun simctl list devices available | grep -i iPhone || true
+          DEVICE_ID=$(xcrun simctl list devices available | grep -E 'iPhone (17|16) Pro\b' | head -n 1 | grep -oE '[0-9A-F-]{36}' || true)
+          if [ -z "$DEVICE_ID" ]; then
+            DEVICE_ID=$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')
+          fi
+          echo "Using Simulator Device ID: $DEVICE_ID"
+          xcrun simctl boot "$DEVICE_ID" || true
+          xcrun simctl status_bar "$DEVICE_ID" override --time "09:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+
+          rm -rf /tmp/Preview.xcresult /tmp/ios-shots /tmp/ios-shots-clean
+          xcodebuild test \
+            -project AlphaLoopIOS.xcodeproj \
+            -scheme AlphaLoopIOS \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -derivedDataPath .ios-sim-preview \
+            -resultBundlePath /tmp/Preview.xcresult \
+            -only-testing:AlphaLoopIOSUITests/AlphaLoopIOSUITests/testCaptureSimulatorPreviews \
+            CODE_SIGNING_ALLOWED=NO
+
+          mkdir -p /tmp/ios-shots /tmp/ios-shots-clean
+          xcrun xcresulttool export attachments --path /tmp/Preview.xcresult --output-path /tmp/ios-shots
+          python3 - <<'PY'
+          import json, os, shutil, datetime
+          root = "/tmp/ios-shots"
+          manifest = os.path.join(root, "manifest.json")
+          out_dir = "/tmp/ios-shots-clean"
+          exported = []
+          if os.path.exists(manifest):
+              data = json.load(open(manifest))
+              for test in data:
+                  for att in test.get("attachments", []):
+                      exp = att.get("exportedFileName", "")
+                      sug = att.get("suggestedHumanReadableName", exp)
+                      src = os.path.join(root, exp)
+                      if os.path.exists(src) and exp.endswith(".png"):
+                          clean = sug.split("_0_")[0]
+                          if not clean.endswith(".png"):
+                              clean += ".png"
+                          if not clean.startswith("preview-"):
+                              clean = "preview-" + clean
+                          shutil.copy2(src, os.path.join(out_dir, clean))
+                          exported.append(clean)
+          exported = sorted(set(exported))
+          meta = {
+              "tag": os.environ.get("GITHUB_REF_NAME", "manual"),
+              "sha": os.environ.get("GITHUB_SHA", "")[:8],
+              "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "files": exported,
+          }
+          with open(os.path.join(out_dir, "preview-latest.json"), "w") as f:
+              json.dump(meta, f, indent=2)
+          print("Exported PNGs:", exported)
+          PY
+
+      - name: Upload real iOS 26 Simulator screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-26-simulator-screenshots
+          path: /tmp/ios-shots-clean/*
+          retention-days: 7
+
+  publish-preview-images:
+    name: Publish Simulator Preview PNGs (No IPA / No Bark)
+    needs: [capture-screenshots]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Download simulator screenshots
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-26-simulator-screenshots
+          path: preview-shots
+
+      - name: Upload preview PNGs to ECS (/opt/alphaloop/deploy-state/ios-ota)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.ECS_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ vars.ECS_SSH_PORT || '22' }}" -H "${{ secrets.ECS_HOST }}" >> ~/.ssh/known_hosts
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          SCP_OPTS="-i ~/.ssh/id_deploy -P ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
+
+          ssh $SSH_OPTS "$TARGET" "mkdir -p /opt/alphaloop/deploy-state/ios-ota && rm -f /opt/alphaloop/deploy-state/ios-ota/preview-*.png"
+          scp $SCP_OPTS preview-shots/* "${TARGET}:/opt/alphaloop/deploy-state/ios-ota/"
+          ssh $SSH_OPTS "$TARGET" "ls -lh /opt/alphaloop/deploy-state/ios-ota/preview-*"

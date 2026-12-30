@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Quant Opportunities Feed & Chronological AI-Curated News Timeline (机会与快讯):
-/// Replaces retail manual order pads. Every trade originates from Manipulation Radar,
-/// AI Multi-Agent Research, Market Scanner, or Signal Queue — paired with a real-time
-/// chronological News Wire synthesized by the AI Intel Agent.
+/// Refined Opportunities & Chronological AI News Timeline (机会):
+/// Clean editorial typography, native iOS 26 navigation toolbar & segmented picker,
+/// matte surfaces separated by hairlines, zero noisy eyebrows or nested glass blobs.
 struct IOSOpportunitiesView: View {
     @Bindable var env: IOSAppEnvironment
 
@@ -25,21 +24,27 @@ struct IOSOpportunitiesView: View {
             ZStack {
                 IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 13) {
-                        headerRow
-                        subSegmentBar
+                    VStack(alignment: .leading, spacing: 18) {
+                        Picker("视图", selection: $env.opportunitiesSegment) {
+                            Text("跟单机会").tag(0)
+                            Text("快讯时间线").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: env.opportunitiesSegment) { _, _ in
+                            IOSHaptics.selection()
+                        }
 
                         if let feedbackMsg {
                             Text(feedbackMsg)
-                                .font(IOSTheme.mono)
+                                .font(IOSTheme.captionText)
                                 .foregroundStyle(IOSTheme.bull)
-                                .iosCard(accentBorder: IOSTheme.bull.opacity(0.45), padding: 11)
+                                .iosCard(accentBorder: IOSTheme.bull.opacity(0.45), padding: 12)
                         }
                         if let errorMsg {
                             Text(errorMsg)
-                                .font(IOSTheme.mono)
+                                .font(IOSTheme.captionText)
                                 .foregroundStyle(IOSTheme.bear)
-                                .iosCard(accentBorder: IOSTheme.bear.opacity(0.45), padding: 11)
+                                .iosCard(accentBorder: IOSTheme.bear.opacity(0.45), padding: 12)
                         }
 
                         if env.opportunitiesSegment == 0 {
@@ -48,111 +53,50 @@ struct IOSOpportunitiesView: View {
                             aiNewsTimelineSection
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 20)
                     .padding(.top, 8)
-                    .padding(.bottom, 96)
+                    .padding(.bottom, 100)
                 }
                 .refreshable {
                     IOSHaptics.lightTap()
                     await loadAll()
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("机会")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await triggerAutoDiscover() }
+                    } label: {
+                        if discovering {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Text("全市场扫描")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                    }
+                    .disabled(discovering)
+                }
+            }
             .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
                 await loadAll()
             }
         }
     }
 
-    // MARK: - Header & Segmented Switcher
-
-    private var headerRow: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                IOSSectionLabel(text: "OPPORTUNITIES & AI NEWS WIRE")
-                Text("机会")
-                    .font(IOSTheme.title)
-                    .foregroundStyle(IOSTheme.text)
-            }
-            Spacer()
-            Button {
-                Task { await triggerAutoDiscover() }
-            } label: {
-                HStack(spacing: 5) {
-                    if discovering {
-                        ProgressView().scaleEffect(0.7).tint(env.accountMode.accentColor)
-                    } else {
-                        ALVectorIcon(kind: .radarSweep, size: 13, color: env.accountMode.accentColor)
-                    }
-                    Text(discovering ? "扫描中…" : "全市场扫描")
-                        .font(.system(size: 11.5, weight: .bold))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .foregroundStyle(env.accountMode.accentColor)
-                .liquidGlassCapsule(tint: env.accountMode.accentColor, interactive: true)
-            }
-            .buttonStyle(.plain)
-            .disabled(discovering)
-        }
-    }
-
-    private var subSegmentBar: some View {
-        HStack(spacing: 5) {
-            segmentPill(
-                index: 0,
-                icon: .reticle,
-                title: "跟单机会 (\(signals.count + (radar?.activeCases.count ?? 0)))"
-            )
-            segmentPill(
-                index: 1,
-                icon: .newsWire,
-                title: "快讯时间线 · AI"
-            )
-        }
-        .padding(4)
-        .background(Color.white.opacity(0.06))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.14), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
-
-    private func segmentPill(index: Int, icon: ALIconKind, title: String) -> some View {
-        let selected = env.opportunitiesSegment == index
-        return Button {
-            IOSHaptics.selection()
-            withAnimation(.snappy(duration: 0.22)) {
-                env.opportunitiesSegment = index
-            }
-        } label: {
-            HStack(spacing: 5) {
-                ALVectorIcon(kind: icon, size: 12.5, color: selected ? IOSTheme.platinum : IOSTheme.textSecondary)
-                Text(title)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(selected ? IOSTheme.platinum : IOSTheme.textSecondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(selected ? Color.white.opacity(0.14) : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Sub-View A: Opportunities Feed (Manipulation + Signals + AI Research + A-Share Digest)
+    // MARK: - Sub-View A: Opportunities Feed
 
     private var opportunitiesFeedSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            aShareDigestBanner
+        VStack(alignment: .leading, spacing: 16) {
+            aShareDigestRow
 
             if let cases = radar?.activeCases, !cases.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        ALVectorIcon(kind: .radarSweep, size: 14, color: IOSTheme.warning)
-                        IOSSectionLabel(text: "Manipulation Radar · 操盘异动上车")
-                        Spacer()
-                        ObsidianPill(text: "\(cases.count) 探测", color: IOSTheme.warning)
-                    }
-                    ForEach(cases.prefix(6)) { item in
+                    Text("操盘异动探测")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
+                    ForEach(cases.prefix(5)) { item in
                         radarOpportunityCard(item)
                     }
                 }
@@ -160,23 +104,22 @@ struct IOSOpportunitiesView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    ALVectorIcon(kind: .starIntel, size: 14, color: IOSTheme.accent)
-                    IOSSectionLabel(text: "Quant Signal Opportunities · 量化机会流")
+                    Text("量化机会流")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
                     Spacer()
                     if isLoading {
-                        ProgressView().scaleEffect(0.75).tint(IOSTheme.accent)
+                        ProgressView().scaleEffect(0.75)
                     }
                 }
 
                 if signals.isEmpty && !isLoading {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("暂无待决策机会信号，点击右上角「全市场扫描」立即探测 Crypto / 美股 / 港股 / A 股动量机会。")
-                            .font(IOSTheme.captionText)
-                            .foregroundStyle(IOSTheme.textSecondary)
-                    }
-                    .iosCard(padding: 13)
+                    Text("暂无待决策机会，轻点右上角「全市场扫描」立即拉取 Crypto、美股、港股与 A 股最新动量信号。")
+                        .font(IOSTheme.captionText)
+                        .foregroundStyle(IOSTheme.textSecondary)
+                        .iosCard(padding: 16)
                 } else {
-                    ForEach(signals.prefix(15)) { sig in
+                    ForEach(signals.prefix(12)) { sig in
                         signalOpportunityCard(sig)
                     }
                 }
@@ -184,42 +127,45 @@ struct IOSOpportunitiesView: View {
 
             if !researchRuns.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    IOSSectionLabel(text: "AI Multi-Agent Research Briefs")
-                    ForEach(researchRuns.prefix(5)) { run in
-                        researchOpportunityCard(run)
+                    Text("AI 多智体研报")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
+                    VStack(spacing: 0) {
+                        ForEach(Array(researchRuns.prefix(4).enumerated()), id: \.element.id) { idx, run in
+                            researchRow(run)
+                            if idx < min(researchRuns.count, 4) - 1 {
+                                IOSHairlineDivider()
+                            }
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(IOSTheme.border, lineWidth: 0.6))
                 }
             }
         }
     }
 
-    private var aShareDigestBanner: some View {
-        HStack(spacing: 10) {
-            ALVectorIcon(kind: .orderTicket, size: 20, color: IOSTheme.accent)
+    private var aShareDigestRow: some View {
+        HStack(spacing: 12) {
+            ALVectorIcon(kind: .orderTicket, size: 18, color: IOSTheme.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("A 股每日盘前挂单清单（09:15）")
-                    .font(.system(size: 13, weight: .bold))
+                Text("A 股盘前挂单清单（09:15）")
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(IOSTheme.text)
-                Text("自动核算 T+1 整百股手数与限价止损，一键发送至通知通道")
+                Text("核算整百股手数与限价止损并推送至通知渠道")
                     .font(IOSTheme.captionText)
                     .foregroundStyle(IOSTheme.textSecondary)
             }
             Spacer()
-            Button {
+            Button(sendingDigest ? "推送中" : "推送") {
                 Task { await triggerAShareDigest() }
-            } label: {
-                Text(sendingDigest ? "推送中…" : "推送清单")
-                    .font(.system(size: 11, weight: .bold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(IOSTheme.accent.opacity(0.22))
-                    .foregroundStyle(IOSTheme.accent)
-                    .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(IOSTheme.accent)
             .disabled(sendingDigest)
         }
-        .iosCard(accentBorder: IOSTheme.accent.opacity(0.45), padding: 12)
+        .iosCard(padding: 14)
     }
 
     private func radarOpportunityCard(_ item: IOSRadarCaseSummary) -> some View {
@@ -228,47 +174,36 @@ struct IOSOpportunitiesView: View {
         let isShort = (item.tradingSignalAction ?? "").lowercased().contains("short")
             || item.lifecycleStage.lowercased() == "distribute"
         let side = (mkt == "a_share" && isShort) ? "buy" : (isShort ? "sell" : "buy")
-        let thesis = "操盘雷达识别到 \(item.manipulationType)（阶段：\(item.lifecycleStage.uppercased())），综合置信度 \(confPct)%，建议按 1.0R 风控仓位顺势应对。"
+        let thesis = "操盘雷达捕获 \(item.manipulationType)（\(item.lifecycleStage.uppercased()) 阶段），综合置信度 \(confPct)%，建议按风控仓位顺势应对。"
 
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                ObsidianPill(text: "操盘探测 · \(marketBadge(mkt))", color: IOSTheme.warning)
-                Spacer()
-                Text("CONF \(confPct)%")
-                    .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.accent)
-            }
-
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Button {
                     env.inspectSymbol(item.symbol)
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Text(item.symbol)
                             .font(.system(size: 16, weight: .bold, design: .monospaced))
                             .foregroundStyle(IOSTheme.platinum)
                         ObsidianPill(text: side == "buy" ? "做多" : "做空", color: side == "buy" ? IOSTheme.bull : IOSTheme.bear)
+                        ObsidianPill(text: marketBadge(mkt), color: IOSTheme.warning)
                     }
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                Button("K 线") { env.inspectSymbol(item.symbol) }
+                Text("置信度 \(confPct)%")
                     .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.textSecondary)
+                    .foregroundStyle(IOSTheme.accent)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("触发依据：\(thesis)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(IOSTheme.text)
-                Text("失效条件：若突破结构被反向吞没或触及预设止损线则逻辑失效。")
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.bear.opacity(0.9))
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.black.opacity(0.32))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(thesis)
+                .font(.system(size: 13.5))
+                .foregroundStyle(IOSTheme.text)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("失效条件：结构反转或有效跌破止损线即退出")
+                .font(IOSTheme.captionText)
+                .foregroundStyle(IOSTheme.textMuted)
 
             Button {
                 env.openFollowOpportunity(
@@ -277,11 +212,11 @@ struct IOSOpportunitiesView: View {
                         symbol: item.symbol,
                         side: side,
                         market: mkt,
-                        sourceTag: "操盘异动探测 · \(item.manipulationType)",
+                        sourceTag: "操盘探测 · \(item.manipulationType)",
                         confidencePct: confPct,
                         thesis: thesis,
-                        evidenceTags: ["操盘周期 \(item.lifecycleStage.uppercased())", "五维雷达校验", "置信度 \(confPct)%"],
-                        invalidationNote: "跌破/突破止损保护位即刻退出，不扛单。",
+                        evidenceTags: ["阶段 \(item.lifecycleStage.uppercased())", "五维雷达", "置信度 \(confPct)%"],
+                        invalidationNote: "有效跌破止损线即逻辑失效。",
                         referencePrice: nil,
                         stopLoss: nil,
                         takeProfit: nil
@@ -292,7 +227,7 @@ struct IOSOpportunitiesView: View {
             }
             .buttonStyle(.plain)
         }
-        .iosCard(accentBorder: IOSTheme.warning.opacity(0.35), padding: 13)
+        .iosCard(padding: 16)
     }
 
     private func signalOpportunityCard(_ sig: IOSMobileSignalItem) -> some View {
@@ -300,49 +235,34 @@ struct IOSOpportunitiesView: View {
         let isShort = sig.direction.lowercased() == "short" || sig.direction.lowercased() == "sell"
         let side = (mkt == "a_share" && isShort) ? "buy" : (isShort ? "sell" : "buy")
         let confPct = Int(((sig.confidence ?? ((sig.score ?? 72) / 100.0)) * 100).rounded())
-        let thesis = (sig.thesis?.isEmpty == false ? sig.thesis! : "多因子量化模型触发 \(sig.direction.uppercased()) 信号（周期 \(sig.timeframe ?? "1d")），符合当前动量与量能共振条件。")
+        let thesis = (sig.thesis?.isEmpty == false ? sig.thesis! : "多因子量化模型触发 \(sig.direction.uppercased()) 信号（\(sig.timeframe ?? "1d")），动量与量能结构共振。")
 
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                ObsidianPill(text: "\(sig.sourceType?.uppercased() ?? "QUANT") · \(marketBadge(mkt))", color: IOSTheme.info)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Button {
+                    env.inspectSymbol(sig.symbol)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(sig.symbol)
+                            .font(.system(size: 16, weight: .bold, design: .monospaced))
+                            .foregroundStyle(IOSTheme.platinum)
+                        ObsidianPill(text: side == "buy" ? "做多" : "做空", color: side == "buy" ? IOSTheme.bull : IOSTheme.bear)
+                        ObsidianPill(text: marketBadge(mkt), color: IOSTheme.info)
+                    }
+                }
+                .buttonStyle(.plain)
                 Spacer()
                 if let score = sig.score {
-                    Text(String(format: "SCORE %.0f", score))
+                    Text(String(format: "%.0f 分", score))
                         .font(IOSTheme.monoLabel)
                         .foregroundStyle(IOSTheme.bull)
                 }
             }
 
-            HStack {
-                Button {
-                    env.inspectSymbol(sig.symbol)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(sig.symbol)
-                            .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundStyle(IOSTheme.platinum)
-                        ObsidianPill(text: side == "buy" ? "做多" : "做空", color: side == "buy" ? IOSTheme.bull : IOSTheme.bear)
-                    }
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                Button("K 线") { env.inspectSymbol(sig.symbol) }
-                    .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.textSecondary)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("为什么值得跟单：\(thesis)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(IOSTheme.text)
-                Text("失效条件：触及止损保护位或趋势结构反转时自动平仓 / 推送卖出挂单。")
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.textMuted)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.black.opacity(0.32))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(thesis)
+                .font(.system(size: 13.5))
+                .foregroundStyle(IOSTheme.text)
+                .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 env.openFollowOpportunity(
@@ -351,10 +271,10 @@ struct IOSOpportunitiesView: View {
                         symbol: sig.symbol,
                         side: side,
                         market: mkt,
-                        sourceTag: sig.sourceType ?? "量化机会信号",
+                        sourceTag: sig.sourceType ?? "量化机会",
                         confidencePct: min(99, max(50, confPct)),
                         thesis: thesis,
-                        evidenceTags: ["周期 \(sig.timeframe ?? "1d")", "状态 \(sig.status.uppercased())", "置信度 \(confPct)%"],
+                        evidenceTags: ["周期 \(sig.timeframe ?? "1d")", "置信度 \(confPct)%"],
                         invalidationNote: "有效跌破止损线逻辑证伪即硬止损。",
                         referencePrice: nil,
                         stopLoss: nil,
@@ -366,27 +286,26 @@ struct IOSOpportunitiesView: View {
             }
             .buttonStyle(.plain)
         }
-        .iosCard(padding: 13)
+        .iosCard(padding: 16)
     }
 
-    private func researchOpportunityCard(_ run: IOSMobileResearchRun) -> some View {
+    private func researchRow(_ run: IOSMobileResearchRun) -> some View {
         let mkt = IOSAppEnvironment.inferMarket(for: run.symbol)
         let rating = (run.rating ?? run.finalDecision ?? "HOLD").uppercased()
         let side = rating.contains("SELL") || rating.contains("SHORT") ? "sell" : "buy"
-        let thesis = "AI V5 多智体深度研判（#\(run.id)）给出 \(rating) 评级，已完成宏观、技术面与情绪多维交叉验证。"
+        let thesis = "AI V5 多智体研判（#\(run.id)）给出 \(rating) 评级。"
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(run.symbol)
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                        .foregroundStyle(IOSTheme.text)
+                        .font(.system(size: 14.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(IOSTheme.platinum)
                     ObsidianPill(text: rating, color: side == "buy" ? IOSTheme.bull : IOSTheme.bear)
                 }
                 Text(thesis)
                     .font(IOSTheme.captionText)
                     .foregroundStyle(IOSTheme.textSecondary)
-                    .lineLimit(2)
             }
             Spacer()
             Button("跟单") {
@@ -396,150 +315,130 @@ struct IOSOpportunitiesView: View {
                         symbol: run.symbol,
                         side: side,
                         market: mkt,
-                        sourceTag: "AI V5 多智体研报 #\(run.id)",
+                        sourceTag: "AI 研报 #\(run.id)",
                         confidencePct: 82,
                         thesis: thesis,
-                        evidenceTags: ["AI 多智体共识", "评级 \(rating)"],
-                        invalidationNote: "基本面催化失效或跌破关键支撑位止损。",
+                        evidenceTags: ["多智体共识", "评级 \(rating)"],
+                        invalidationNote: "基本面催化失效或跌破支撑位止损。",
                         referencePrice: nil,
                         stopLoss: nil,
                         takeProfit: nil
                     )
                 )
             }
-            .font(.system(size: 12, weight: .bold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(env.accountMode.accentColor.opacity(0.2))
+            .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(env.accountMode.accentColor)
-            .clipShape(Capsule())
         }
-        .iosCard(padding: 12)
+        .padding(.vertical, 13)
     }
 
     private func followCTALabel(market: String) -> some View {
         let isAShareLive = (market == "a_share" && env.accountMode == .live)
         let title: String
         if isAShareLive {
-            title = "生成 A 股挂单指令 · 调手数/推送并跟踪"
+            title = "生成 A 股挂单指令"
         } else if market == "us_stock" {
-            title = env.accountMode == .live ? "一键实盘跟单 · 美股 2x/4x 融资 & SL/TP" : "一键模拟跟单 · 美股融资 & SL/TP"
+            title = "跟单 · 调节美股融资与止盈止损"
         } else if market == "crypto" {
-            title = env.accountMode == .live ? "一键实盘跟单 · 合约倍数 & SL/TP" : "一键模拟跟单 · 合约倍数 & SL/TP"
+            title = "跟单 · 调节合约倍数与止盈止损"
         } else {
-            title = env.accountMode == .live ? "一键跟单 · 调整仓位与止盈止损" : "一键模拟跟单 · 调整仓位与止盈止损"
+            title = "跟单 · 调节仓位与止盈止损"
         }
 
-        return HStack(spacing: 6) {
-            ALVectorIcon(
-                kind: isAShareLive ? .orderTicket : .leverageBolt,
-                size: 13,
-                color: isAShareLive ? IOSTheme.accent : IOSTheme.onAccent
+        return Text(title)
+            .font(.system(size: 13.5, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
+            .background(
+                isAShareLive ? IOSTheme.accent.opacity(0.16) : env.accountMode.accentColor,
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
             )
-            Text(title)
-                .font(.system(size: 12.5, weight: .heavy))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10.5)
-        .background(isAShareLive ? IOSTheme.accent.opacity(0.18) : env.accountMode.accentColor)
-        .foregroundStyle(isAShareLive ? IOSTheme.accent : IOSTheme.onAccent)
-        .overlay(
-            RoundedRectangle(cornerRadius: 11)
-                .stroke(isAShareLive ? IOSTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 11))
+            .foregroundStyle(isAShareLive ? IOSTheme.accent : IOSTheme.onAccent)
     }
 
-    // MARK: - Sub-View B: Chronological News Timeline + AI Agent Curated Digest
+    // MARK: - Sub-View B: Editorial Chronological News Timeline + AI Agent Digest
 
     private var aiNewsTimelineSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 18) {
             if let digest = newsDigest?.digest {
                 aiExecutiveDigestCard(digest)
             } else if isLoading {
-                ProgressView("AI 情报官正在汇总实时快讯…")
-                    .tint(IOSTheme.info)
-                    .frame(maxWidth: .infinity, minHeight: 120)
+                ProgressView("AI 情报官正在汇总快讯…")
+                    .frame(maxWidth: .infinity, minHeight: 100)
             }
 
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    IOSSectionLabel(text: "Chronological News Wire · 实时时间线")
-                    Spacer()
-                    Text("\(newsDigest?.timeline.count ?? 0) 条快讯")
-                        .font(IOSTheme.monoLabel)
-                        .foregroundStyle(IOSTheme.textMuted)
-                }
+            VStack(alignment: .leading, spacing: 14) {
+                Text("实时时间线")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(IOSTheme.text)
 
                 let items = newsDigest?.timeline ?? []
                 if items.isEmpty && !isLoading {
-                    Text("当前暂无外部快讯条目，下拉可重新拉取实时新闻与 X 异动流。")
+                    Text("当前暂无快讯条目，下拉可重新拉取实时资讯。")
                         .font(IOSTheme.captionText)
                         .foregroundStyle(IOSTheme.textSecondary)
+                        .iosCard(padding: 16)
                 } else {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                        newsTimelineRow(item, isLast: idx == items.count - 1)
+                    VStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            newsTimelineRow(item, isLast: idx == items.count - 1)
+                        }
                     }
+                    .padding(16)
+                    .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(IOSTheme.border, lineWidth: 0.6))
                 }
             }
-            .iosCard(padding: 13)
         }
     }
 
     private func aiExecutiveDigestCard(_ digest: IOSNewsDigestBlock) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 HStack(spacing: 6) {
                     ALVectorIcon(kind: .starIntel, size: 15, color: IOSTheme.info)
-                    Text("AI 情报官 · 盘中总编摘要")
-                        .font(.system(size: 13.5, weight: .heavy))
+                    Text("AI 情报官整理")
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(IOSTheme.platinum)
                 }
                 Spacer()
                 ObsidianPill(
-                    text: "多 \(digest.bullishCount) / 空 \(digest.bearishCount)",
+                    text: "多 \(digest.bullishCount) · 空 \(digest.bearishCount)",
                     color: digest.marketTone == "bullish" ? IOSTheme.bull : (digest.marketTone == "bearish" ? IOSTheme.bear : IOSTheme.info)
                 )
             }
 
             Text(digest.headline)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(IOSTheme.info)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(IOSTheme.text)
 
-            ForEach(digest.bullets) { bullet in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(bullet.theme)
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(IOSTheme.platinum)
-                        Spacer()
-                        if !bullet.symbols.isEmpty {
-                            HStack(spacing: 4) {
-                                ForEach(bullet.symbols.prefix(2), id: \.self) { sym in
-                                    Button(sym) {
-                                        env.inspectSymbol(sym.contains("/") || sym.contains(".") ? sym : "\(sym)/USDT")
-                                    }
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(IOSTheme.info.opacity(0.18))
-                                    .foregroundStyle(IOSTheme.info)
-                                    .clipShape(Capsule())
+            IOSHairlineDivider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(digest.bullets) { bullet in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(bullet.theme)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(IOSTheme.info)
+                            Spacer()
+                            if let sym = bullet.symbols.first {
+                                Button(sym) {
+                                    env.inspectSymbol(sym.contains("/") || sym.contains(".") ? sym : "\(sym)/USDT")
                                 }
+                                .font(IOSTheme.monoLabel)
+                                .foregroundStyle(IOSTheme.accent)
                             }
                         }
+                        Text(bullet.summary)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(IOSTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(bullet.summary)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(IOSTheme.textSecondary)
                 }
-                .padding(9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.28))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
         }
-        .iosCard(accentBorder: IOSTheme.info.opacity(0.45), padding: 13)
+        .iosCard(accentBorder: IOSTheme.info.opacity(0.35), padding: 16)
     }
 
     private func newsTimelineRow(_ item: IOSNewsTimelineItem, isLast: Bool) -> some View {
@@ -547,37 +446,36 @@ struct IOSOpportunitiesView: View {
             switch item.sentimentLabel.lowercased() {
             case "positive": return IOSTheme.bull
             case "negative": return IOSTheme.bear
-            default: return IOSTheme.accent
+            default: return IOSTheme.textMuted
             }
         }()
 
-        return HStack(alignment: .top, spacing: 10) {
-            VStack(spacing: 4) {
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 5) {
                 Text(formatShortTime(item.publishedAt))
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(IOSTheme.textMuted)
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 7, height: 7)
                 if !isLast {
                     Rectangle()
-                        .fill(Color.white.opacity(0.12))
-                        .frame(width: 1.5)
+                        .fill(IOSTheme.hairline)
+                        .frame(width: 1)
                         .frame(maxHeight: .infinity)
                 }
             }
-            .frame(width: 36)
+            .frame(width: 38)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    ObsidianPill(text: marketBadge(item.market ?? "crypto"), color: dotColor)
-                    Text(item.author)
-                        .font(IOSTheme.monoLabel)
+                    Text("\(marketBadge(item.market ?? "crypto")) · \(item.author)")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(IOSTheme.textMuted)
                         .lineLimit(1)
                     Spacer()
                     if let firstTicker = item.tickers.first {
-                        Button("\(firstTicker) →") {
+                        Button("\(firstTicker) 跟单") {
                             let normalized = firstTicker.contains("/") || firstTicker.contains(".") ? firstTicker : (item.market == "us_stock" ? firstTicker : "\(firstTicker)/USDT")
                             env.openQuickFollow(
                                 symbol: normalized,
@@ -585,34 +483,24 @@ struct IOSOpportunitiesView: View {
                                 thesis: "来自快讯催化：\(item.title)"
                             )
                         }
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(IOSTheme.accent)
                     }
                 }
 
                 Text(item.title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(IOSTheme.text)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let takeaway = item.aiTakeaway, !takeaway.isEmpty {
-                    HStack(alignment: .top, spacing: 6) {
-                        Rectangle()
-                            .fill(IOSTheme.info)
-                            .frame(width: 2)
-                        Text("AI 解读：\(takeaway)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(IOSTheme.info.opacity(0.95))
-                    }
-                    .padding(7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(IOSTheme.info.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    Text("AI 解读：\(takeaway)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(IOSTheme.info.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(10)
-            .background(IOSTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.bottom, isLast ? 0 : 18)
         }
     }
 
@@ -624,7 +512,7 @@ struct IOSOpportunitiesView: View {
         case "us_stock": return "美股"
         case "hk_stock": return "港股"
         case "macro": return "宏观"
-        default: return "CRYPTO"
+        default: return "Crypto"
         }
     }
 
@@ -664,7 +552,7 @@ struct IOSOpportunitiesView: View {
         IOSHaptics.mediumTap()
         do {
             let res = try await api.autoDiscoverOpportunities(market: "all", openPaper: false)
-            feedbackMsg = "全市场扫描完成：新发现 \(res.createdCount ?? 0) 条量化机会"
+            feedbackMsg = "全市场扫描完成：发现 \(res.createdCount ?? 0) 条新机会"
             IOSHaptics.orderSuccess()
             await loadAll()
         } catch {
@@ -680,7 +568,7 @@ struct IOSOpportunitiesView: View {
         IOSHaptics.lightTap()
         do {
             _ = try await api.sendDailyOrderDigest(hours: 24)
-            feedbackMsg = "已推送今日 A 股盘前挂单清单至已配置通知渠道"
+            feedbackMsg = "已发送今日 A 股盘前挂单清单"
             IOSHaptics.orderSuccess()
         } catch {
             errorMsg = "推送失败：\(error.localizedDescription)"

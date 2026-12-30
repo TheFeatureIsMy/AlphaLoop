@@ -28,19 +28,17 @@ struct IOSShieldView: View {
             ZStack {
                 IOSTheme.backgroundView
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        headerRow
-
+                    VStack(alignment: .leading, spacing: 20) {
                         if let toastMsg {
                             Text(toastMsg)
-                                .font(IOSTheme.mono)
+                                .font(IOSTheme.captionText)
                                 .foregroundStyle(IOSTheme.bull)
                                 .iosCard(accentBorder: IOSTheme.bull.opacity(0.45), padding: 12)
                         }
 
                         if let errorMsg {
                             Text(errorMsg)
-                                .font(IOSTheme.mono)
+                                .font(IOSTheme.captionText)
                                 .foregroundStyle(IOSTheme.bear)
                                 .iosCard(accentBorder: IOSTheme.bear.opacity(0.45), padding: 12)
                         }
@@ -61,13 +59,25 @@ struct IOSShieldView: View {
 
                         journalSection
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 96)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 100)
                 }
                 .refreshable { await loadAll() }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("风控")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if let overview {
+                        let normal = overview.state.lowercased() == "normal" && !overview.emergencyLocked
+                        ObsidianPill(
+                            text: overview.emergencyLocked ? "急停锁定" : (normal ? "正常" : overview.state.uppercased()),
+                            color: normal ? IOSTheme.bull : IOSTheme.bear
+                        )
+                    }
+                }
+            }
             .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
                 await loadAll()
             }
@@ -121,7 +131,7 @@ struct IOSShieldView: View {
     private var safetyCommandDeck: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                IOSSectionLabel(text: "Safety Command Deck")
+                IOSSectionLabel(text: "安全护盾")
                 Spacer()
                 Text(isBlocked ? "已锁仓拦截" : "正常运行")
                     .font(IOSTheme.monoLabel)
@@ -235,12 +245,12 @@ struct IOSShieldView: View {
 
     private var marketCapabilitiesCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            IOSSectionLabel(text: "Multi-Market Execution & Margin Matrix")
-            ForEach(marketCaps) { cap in
+            IOSSectionLabel(text: "多市场执行通道")
+            ForEach(Array(marketCaps.enumerated()), id: \.element.id) { idx, cap in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(cap.label)
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(IOSTheme.text)
                         Text(cap.modeLabel)
                             .font(IOSTheme.captionText)
@@ -252,10 +262,13 @@ struct IOSShieldView: View {
                         color: cap.activeMode == "auto_broker" ? IOSTheme.bull : IOSTheme.accent
                     )
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
+                if idx < marketCaps.count - 1 {
+                    IOSHairlineDivider()
+                }
             }
         }
-        .iosCard(padding: 13)
+        .iosCard(padding: 16)
     }
 
     // MARK: - Compact Trading Journal & Calendar Heatmap

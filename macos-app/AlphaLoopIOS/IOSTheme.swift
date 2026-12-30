@@ -1,32 +1,35 @@
 import SwiftUI
 
-/// Obsidian & Tungsten Amber mobile design system aligned with AlphaLoop V3.
+/// Refined OLED Obsidian design tokens — restrained, high-contrast institutional mobile typography.
 enum IOSTheme {
-    static let background = Color(hex: "07090D")
-    static let card = Color(hex: "0F1218")
-    static let surface = Color(hex: "141821")
-    static let surfaceElevated = Color(hex: "1B202C")
+    static let background = Color(hex: "000000")
+    static let card = Color(hex: "111318")
+    static let surface = Color(hex: "171A21")
+    static let surfaceElevated = Color(hex: "1F232C")
     static let border = Color.white.opacity(0.08)
+    static let hairline = Color.white.opacity(0.07)
+
     static let accent = Color(hex: "E5A93C")
-    static let onAccent = Color(hex: "08090C")
+    static let onAccent = Color(hex: "090B0E")
     static let platinum = Color(hex: "F8FAFC")
-    static let text = Color(hex: "EEF0F3")
-    static let textSecondary = Color(hex: "949BA6")
-    static let textMuted = Color(hex: "6B7280")
-    static let bull = Color(hex: "14C878")
-    static let bear = Color(hex: "EF455A")
+    static let text = Color(hex: "F2F4F7")
+    static let textSecondary = Color(hex: "8E95A2")
+    static let textMuted = Color(hex: "5E6573")
+
+    static let bull = Color(hex: "16C784")
+    static let bear = Color(hex: "EA3943")
     static let warning = Color(hex: "F59E0B")
     static let info = Color(hex: "60A5FA")
 
-    // Typography — SF Pro for readable prose, SF Mono for tickers/prices/metrics
-    static let monoLabel = Font.system(size: 10, weight: .semibold, design: .monospaced)
-    static let mono = Font.system(size: 12, weight: .medium, design: .monospaced)
-    static let monoMetric = Font.system(size: 15, weight: .bold, design: .monospaced)
-    static let heroNumber = Font.system(size: 34, weight: .bold, design: .rounded)
-    static let title = Font.system(size: 26, weight: .bold, design: .rounded)
+    // Restrained SF Pro hierarchy (SF Mono strictly for tabular tickers & prices)
+    static let heroNumber = Font.system(size: 36, weight: .bold, design: .rounded)
+    static let title = Font.system(size: 28, weight: .bold)
     static let sectionTitle = Font.system(size: 15, weight: .semibold)
     static let bodyText = Font.system(size: 14, weight: .regular)
     static let captionText = Font.system(size: 12, weight: .regular)
+    static let monoLabel = Font.system(size: 11, weight: .medium, design: .monospaced)
+    static let mono = Font.system(size: 12.5, weight: .medium, design: .monospaced)
+    static let monoMetric = Font.system(size: 15, weight: .semibold, design: .monospaced)
 
     static func backgroundView(modeAccent: Color = accent) -> some View {
         IOSLiquidGlassBackdrop(modeAccent: modeAccent)
@@ -75,7 +78,7 @@ struct IOSCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .liquidGlassCard(tint: accentBorder, cornerRadius: 20, padding: padding)
+            .modifier(IOSMatteCardModifier(accentBorder: accentBorder, cornerRadius: 16, padding: padding))
     }
 }
 
@@ -91,12 +94,20 @@ extension View {
     }
 }
 
+/// Clean section header — no noisy ALL-CAPS English eyebrows.
 struct IOSSectionLabel: View {
     let text: String
     var body: some View {
-        Text(text.uppercased())
-            .font(IOSTheme.monoLabel)
-            .tracking(1.1)
-            .foregroundStyle(IOSTheme.textMuted)
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(IOSTheme.textSecondary)
+    }
+}
+
+struct IOSHairlineDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(IOSTheme.hairline)
+            .frame(height: 0.5)
     }
 }
