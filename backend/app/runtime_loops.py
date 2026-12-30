@@ -196,6 +196,25 @@ class BackgroundLoops:
                 await scheduler.stop()
                 setattr(self, attr, None)
 
+    def _publish_heartbeat(self) -> None:
+        if self._redis is None:
+            return
+        try:
+            import json
+            from datetime import datetime, timezone
+
+            payload = {
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "instance_id": self._instance_id,
+                "role": self._role,
+                "is_leader": self._is_leader,
+                "dsl_runner_active": self._dsl_runner is not None,
+                "paper_mtm_active": self._paper_mtm is not None,
+            }
+            self._redis.setex("alphaloop:worker:loops_heartbeat", 180, json.dumps(payload))
+        except Exception:
+            pass
+
     async def _leader_loop(self) -> None:
         while True:
             await asyncio.sleep(_RENEW_INTERVAL_S)
@@ -207,6 +226,7 @@ class BackgroundLoops:
                 self._is_leader = False
                 logger.warning("Lost singleton leadership (%s); stopping singleton loops", self._instance_id)
                 await self._stop_singleton_loops()
+            self._publish_heartbeat()
 
     async def start(self) -> None:
         # CommandWorkerLoop uses FOR UPDATE SKIP LOCKED and scales across all replicas.
@@ -218,6 +238,7 @@ class BackgroundLoops:
             await self._start_singleton_loops()
         else:
             logger.info("Standby worker %s waiting for singleton leadership", self._instance_id)
+        self._publish_heartbeat()
         if settings.redis_url:
             self._leader_task = asyncio.create_task(self._leader_loop())
 

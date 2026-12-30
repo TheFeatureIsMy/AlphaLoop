@@ -607,10 +607,20 @@ class LiveDSLStrategyRunner:
             margin_mode=margin_mode,
         )
 
+    @staticmethod
+    def _record_cycle_heartbeat(payload: dict[str, Any]) -> None:
+        try:
+            market_data_bus._write_cache("alphaloop:worker:dsl_runner_heartbeat", payload, ttl_s=300.0)
+        except Exception:
+            pass
+
     async def run_cycle(self) -> int:
         # Use WorkerSessionLocal (BYPASSRLS in production PostgreSQL) so the background
         # scheduler can see active StrategyDeployment rows across all tenants.
         db = WorkerSessionLocal()
+        cycle_err: str | None = None
+        active_count = 0
+        processed = 0
         try:
             active = (
                 db.query(StrategyDeployment)
@@ -622,17 +632,31 @@ class LiveDSLStrategyRunner:
                 .limit(50)
                 .all()
             )
-            processed = 0
+            active_count = len(active)
             for dep in active:
                 try:
                     await self.evaluate_deployment(db, dep, dry_evaluate=False)
+                    db.commit()
                     processed += 1
                 except Exception as exc:
+                    db.rollback()
+                    cycle_err = f"dep={dep.id}: {type(exc).__name__}: {str(exc)[:180]}"
                     logger.warning("Deployment %s cycle error: %s", dep.id, exc)
-            db.commit()
+            self._record_cycle_heartbeat({
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "active_found": active_count,
+                "processed": processed,
+                "error": cycle_err,
+            })
             return processed
-        except Exception:
+        except Exception as exc:
             db.rollback()
+            self._record_cycle_heartbeat({
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "active_found": active_count,
+                "processed": processed,
+                "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            })
             raise
         finally:
             db.close()

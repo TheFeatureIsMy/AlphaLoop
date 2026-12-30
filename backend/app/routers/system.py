@@ -316,6 +316,19 @@ async def get_service_status(
     redis_res = _check_redis()
     redis_res["tier"] = "core"
 
+    worker_hb: dict[str, Any] = {}
+    try:
+        from app.services.market_data_bus import market_data_bus
+
+        loops_hb = market_data_bus._read_cache("alphaloop:worker:loops_heartbeat")
+        dsl_hb = market_data_bus._read_cache("alphaloop:worker:dsl_runner_heartbeat")
+        if isinstance(loops_hb, dict):
+            worker_hb["loops"] = loops_hb
+        if isinstance(dsl_hb, dict):
+            worker_hb["dsl_runner"] = dsl_hb
+    except Exception:
+        pass
+
     services = {
         "backend": {
             "status": "connected",
@@ -328,6 +341,7 @@ async def get_service_status(
             "status": "connected",
             "tier": "core",
             "detail": "AlphaLoop Native OMS（LiveDSLRunner + 交易所原生 Bracket 止盈止损）",
+            **({"worker_heartbeat": worker_hb} if worker_hb else {}),
         },
         "broker_channels": broker_status,
         "llm_gateway": llm_status,
