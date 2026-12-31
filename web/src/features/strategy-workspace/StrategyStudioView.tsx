@@ -35,6 +35,7 @@ import { useAppMode } from "@/lib/appMode";
 import { backtestRequestBody } from "@/lib/backtest-request";
 import { formatExitReasonCn, formatStatusCn } from "@/lib/format";
 import { useBacktestDetail, useControlStrategyRun, useCreateVersion, useValidateDSL } from "@/lib/hooks";
+import { useStrategyDeployments } from "@/lib/v3Hooks";
 import { inferMarketFromSymbol, useMarketScope } from "@/lib/market";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import type { ReadinessCheck } from "@/lib/types";
@@ -54,6 +55,7 @@ import {
   type WorkspaceBindingItem,
 } from "./StrategyBindingsPanel";
 import { DeepTearsheetPanel, StrategyEvolutionPanel } from "./StudioDeepDiagnostics";
+import { StrategyDeploymentsLiveCard } from "./StrategyDeploymentsLiveCard";
 import { V3RobustnessAndDeployPanel } from "./V3RobustnessAndDeployPanel";
 import { TradeReplayDrawer, type BacktestTradeRecord } from "./TradeReplayDrawer";
 import {
@@ -290,13 +292,42 @@ export function StrategyStudioView({
   const riskCfg = (dsl?.risk ?? {}) as Record<string, unknown>;
   const baseUnivCfg = (baseDsl?.universe ?? {}) as Record<string, unknown>;
   const baseRiskCfg = (baseDsl?.risk ?? {}) as Record<string, unknown>;
-  const symbols = useMemo(
-    () =>
-      Array.isArray(dsl?.symbols) && dsl.symbols.length > 0
-        ? (dsl.symbols as unknown[]).map(String)
-        : meta.watchSymbols.slice(0, 5),
-    [dsl, meta.watchSymbols],
+  const isApexEngine = String(dsl?.engine_profile ?? "") === "apex_512_monster_4h";
+  const isDynamicUniverse =
+    isApexEngine ||
+    String(univCfg.mode ?? "") === "dynamic_screener" ||
+    String(univCfg.mode ?? "") === "scanner_replay";
+  const dynamicUniverseLabel = isApexEngine
+    ? "全币安 500+ USDT 永续 · 动态扫描"
+    : univCfg.top_k
+      ? `全市场动态扫描 Top ${String(univCfg.top_k)}`
+      : "全市场动态扫描";
+  const explicitSymbols = useMemo(
+    () => (Array.isArray(dsl?.symbols) ? (dsl.symbols as unknown[]).map(String).filter(Boolean) : []),
+    [dsl],
   );
+  const symbols = useMemo(
+    () => (explicitSymbols.length > 0 ? explicitSymbols : meta.watchSymbols.slice(0, 5)),
+    [explicitSymbols, meta.watchSymbols],
+  );
+  const { data: deploymentsData } = useStrategyDeployments();
+  const linkedDeployments = useMemo(
+    () => (deploymentsData?.deployments ?? []).filter((d) => d.strategy_id === strategyId),
+    [deploymentsData, strategyId],
+  );
+  const activeDeployment = useMemo(
+    () => linkedDeployments.find((d) => d.status === "active") ?? null,
+    [linkedDeployments],
+  );
+  const pausedDeployment = useMemo(
+    () => linkedDeployments.find((d) => d.status === "paused") ?? null,
+    [linkedDeployments],
+  );
+  const activeDeploymentStatus: "active" | "paused" | null = activeDeployment
+    ? "active"
+    : pausedDeployment
+      ? "paused"
+      : null;
 
   // Backtest selection (default: latest run) + user-selectable A/B comparison baseline run
   const [selectedRunId, setSelectedRunId] = useState<number | null>(() => {
@@ -352,10 +383,11 @@ export function StrategyStudioView({
   const [confirmStopDryrunId, setConfirmStopDryrunId] = useState<string | null>(null);
   const [leftView, setLeftView] = useState<"blocks" | "params">("blocks");
   const [rightBottomTab, setRightBottomTab] = useState<"heatmap" | "compare" | "trades" | "tearsheet">("heatmap");
-  const [deployDrawerOpen, setDeployDrawerOpen] = useState(false);
+  const [deployDrawerOpen, setDeployDrawerOpen] = useState(initialTicketTab === "deploy");
 
   useEffect(() => {
     setTicketTab(initialTicketTab);
+    if (initialTicketTab === "deploy") setDeployDrawerOpen(true);
   }, [initialTicketTab]);
   useEffect(() => {
     setIntelTab(normalizeIntelTab(initialIntelTab));
@@ -751,11 +783,17 @@ export function StrategyStudioView({
 
   // Human-readable universe summary for cold-start onboarding
   const universeSummary = useMemo(() => {
+    if (isApexEngine) {
+      return `全币安 500+ USDT 永续 · 4h 冷币突醒 · 不锁定名单`;
+    }
     const rankStr = univCfg.rank_by ? (RANK_LABEL[String(univCfg.rank_by)] ?? String(univCfg.rank_by)) : null;
+    if (isDynamicUniverse) {
+      return `${rankStr ?? "全市场动态筛选"} · Top-${String(univCfg.top_k ?? 10)} · 换仓 ${String(univCfg.rebalance_interval ?? "1h")}`;
+    }
     return rankStr
       ? `${rankStr} · Top-${String(univCfg.top_k ?? 10)} · 换仓 ${String(univCfg.rebalance_interval ?? "1M")}`
       : `${symbols.slice(0, 4).join(", ")}${symbols.length > 4 ? ` 等 ${symbols.length} 只` : ""}`;
-  }, [univCfg, symbols]);
+  }, [isApexEngine, isDynamicUniverse, univCfg, symbols]);
 
   // Readiness summary for right ticket deploy tab (unified pass/passed/healthy check)
   const readinessChecks = Array.isArray(readiness?.checks)
@@ -1297,9 +1335,10 @@ export function StrategyStudioView({
                       strategyVersionId={latestVersionId}
                       strategyName={strategyName ?? "未命名策略"}
                       dsl={dsl}
-                      symbols={symbols}
+                      symbols={isDynamicUniverse ? [] : symbols}
                       timeframe={String(dsl?.timeframe ?? "1d")}
                       initialCapital={capital}
+                      existingDeploymentCount={linkedDeployments.length}
                     />
                   </div>
                 )}
@@ -1339,11 +1378,19 @@ export function StrategyStudioView({
                       }
                     }}
                     className={cn(
-                      "rounded-[7px] px-3 py-1 text-[12px] font-semibold transition-colors",
+                      "inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-[12px] font-semibold transition-colors",
                       active ? "bg-nav-sel text-accent-text shadow-card" : "text-text-2 hover:text-text",
                     )}
                   >
                     {item.label}
+                    {item.id === "deploy" && activeDeploymentStatus && (
+                      <span
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          activeDeploymentStatus === "active" ? "animate-pulse bg-bull" : "bg-warn",
+                        )}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -1397,10 +1444,24 @@ export function StrategyStudioView({
                 setTicketTab("deploy");
                 setDeployDrawerOpen(true);
               }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-accent/45 bg-accent-soft px-3.5 text-[12.5px] font-semibold text-accent-text transition-colors hover:bg-accent hover:text-on-accent"
+              className={cn(
+                "inline-flex h-9 items-center gap-1.5 rounded-[10px] border px-3.5 text-[12.5px] font-semibold transition-colors",
+                activeDeployment
+                  ? "border-bull/45 bg-bull-soft text-bull hover:opacity-90"
+                  : "border-accent/45 bg-accent-soft text-accent-text hover:bg-accent hover:text-on-accent",
+              )}
             >
-              <ArrowRight className="size-3.5" />
-              投入模拟盘
+              {activeDeployment ? (
+                <>
+                  <span className="size-2 animate-pulse rounded-full bg-bull" />
+                  模拟运行中 (#{activeDeployment.id})
+                </>
+              ) : (
+                <>
+                  <ArrowRight className="size-3.5" />
+                  投入模拟盘
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -1448,15 +1509,18 @@ export function StrategyStudioView({
                 </div>
 
                 <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                  <StrategyDeploymentsLiveCard strategyId={strategyId} compact />
+
                   <V3RobustnessAndDeployPanel
                     compact
                     strategyId={strategyId}
                     strategyVersionId={latestVersionId}
                     strategyName={strategyName ?? "未命名策略"}
                     dsl={dsl}
-                    symbols={symbols}
+                    symbols={isDynamicUniverse ? [] : symbols}
                     timeframe={String(dsl?.timeframe ?? "1h")}
                     initialCapital={capital}
+                    existingDeploymentCount={linkedDeployments.length}
                   />
 
                   <div className="rounded-xl border border-border bg-surface/60 p-3">
@@ -1503,7 +1567,10 @@ export function StrategyStudioView({
                           }
                         : null
                     }
-                    dslSymbols={symbols}
+                    dslSymbols={isDynamicUniverse ? [] : symbols}
+                    isDynamicUniverse={isDynamicUniverse}
+                    universeLabel={dynamicUniverseLabel}
+                    activeDeploymentStatus={activeDeploymentStatus}
                     initialWallet={capital}
                     maxOpenTrades={slots}
                     currencySymbol={currSym}
@@ -2143,6 +2210,14 @@ export function StrategyStudioView({
                   />
                 )}
                 {item.label}
+                {item.id === "deploy" && activeDeploymentStatus && (
+                  <span
+                    className={cn(
+                      "ml-1.5 inline-block size-1.5 rounded-full align-middle",
+                      activeDeploymentStatus === "active" ? "animate-pulse bg-bull" : "bg-warn",
+                    )}
+                  />
+                )}
               </button>
             );
           })}
@@ -2415,7 +2490,9 @@ export function StrategyStudioView({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[12px] text-text-2">
                         <span>并发持仓槽位</span>
-                        <span className="tnum text-[11.5px] text-text-3">{symbols.length} 只标的池</span>
+                        <span className="tnum text-[11.5px] text-text-3">
+                          {isDynamicUniverse ? "全市场动态扫描" : `${symbols.length} 只标的池`}
+                        </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface p-1">
                         <button
@@ -2581,9 +2658,16 @@ export function StrategyStudioView({
                   <button
                     type="button"
                     onClick={() => setTicketTab("deploy")}
-                    className={cn("rounded-xl px-2 py-2 transition-colors", dryruns.length > 0 ? "bg-accent-soft text-accent-text font-semibold" : "bg-surface text-text-2 hover:text-text")}
+                    className={cn(
+                      "rounded-xl px-2 py-2 transition-colors",
+                      activeDeployment
+                        ? "bg-bull-soft text-bull font-semibold"
+                        : linkedDeployments.length > 0 || dryruns.length > 0
+                          ? "bg-accent-soft text-accent-text font-semibold"
+                          : "bg-surface text-text-2 hover:text-text",
+                    )}
                   >
-                    2. 模拟观察
+                    {activeDeployment ? "2. 模拟运行中" : "2. 模拟观察"}
                   </button>
                   <button
                     type="button"
@@ -2597,6 +2681,9 @@ export function StrategyStudioView({
             </div>
           ) : (
             <div className="mt-4 space-y-4">
+              {/* Live Managed Paper/Live Deployments bound to THIS strategy */}
+              <StrategyDeploymentsLiveCard strategyId={strategyId} compact />
+
               {/* Direct One-Click Managed Deployment (Native LiveDSLRunner / Paper / Broker) */}
               <V3RobustnessAndDeployPanel
                 compact
@@ -2604,9 +2691,10 @@ export function StrategyStudioView({
                 strategyVersionId={latestVersionId}
                 strategyName={strategyName ?? "未命名策略"}
                 dsl={dsl}
-                symbols={symbols}
+                symbols={isDynamicUniverse ? [] : symbols}
                 timeframe={String(dsl?.timeframe ?? "1h")}
                 initialCapital={capital}
+                existingDeploymentCount={linkedDeployments.length}
               />
 
               {/* Readiness Mini Progress */}
@@ -2656,7 +2744,10 @@ export function StrategyStudioView({
                       }
                     : null
                 }
-                dslSymbols={symbols}
+                dslSymbols={isDynamicUniverse ? [] : symbols}
+                isDynamicUniverse={isDynamicUniverse}
+                universeLabel={dynamicUniverseLabel}
+                activeDeploymentStatus={activeDeploymentStatus}
                 initialWallet={capital}
                 maxOpenTrades={slots}
                 currencySymbol={currSym}

@@ -40,10 +40,14 @@ function deriveDeployDefaultsFromDsl(
       : 1.0;
 
   const budget = Math.max(1000, initialCapital || 10000);
-  const isDynamic = String(univ.mode ?? "") === "dynamic_screener";
+  const isApex = String(dsl?.engine_profile ?? "") === "apex_512_monster_4h";
+  const isDynamic =
+    isApex ||
+    String(univ.mode ?? "") === "dynamic_screener" ||
+    String(univ.mode ?? "") === "scanner_replay";
   const topK = Number(univ.top_k) || 0;
 
-  return { budget, riskPct, maxPos, slPct, tpPct, leverage, isDynamic, topK };
+  return { budget, riskPct, maxPos, slPct, tpPct, leverage, isDynamic, isApex, topK };
 }
 
 /**
@@ -61,6 +65,7 @@ export function V3RobustnessAndDeployPanel({
   timeframe,
   initialCapital,
   compact = false,
+  existingDeploymentCount = 0,
 }: {
   strategyId?: string;
   strategyVersionId?: string;
@@ -70,6 +75,7 @@ export function V3RobustnessAndDeployPanel({
   timeframe: string;
   initialCapital: number;
   compact?: boolean;
+  existingDeploymentCount?: number;
 }) {
   const { notify } = useToast();
   const runRobust = useBacktestRobustness();
@@ -148,7 +154,7 @@ export function V3RobustnessAndDeployPanel({
         strategy_id: strategyId,
         strategy_version_id: strategyVersionId,
         dsl,
-        symbols: symbols.length > 0 ? symbols : ["BTC/USDT"],
+        symbols: defaults.isDynamic ? [] : (symbols.length > 0 ? symbols : ["BTC/USDT"]),
         timeframe: timeframe || "1h",
         broker_provider: broker,
         execution_mode: broker === "paper" ? "paper" : "broker_demo",
@@ -184,19 +190,24 @@ export function V3RobustnessAndDeployPanel({
                 <span>一键自动托管（24h 模拟盘 / 实盘）</span>
               </div>
               <div className="mt-0.5 font-mono text-[11px] text-text-3">
-                自动继承 DSL：{defaults.maxPos} 槽 · {defaults.leverage}x · SL -{defaults.slPct}% / TP +{defaults.tpPct}%
-                {defaults.isDynamic && defaults.topK > 0 ? ` · 扫全市场 Top ${defaults.topK}` : ""}
+                自动继承 DSL：{defaults.maxPos} 槽 · {defaults.leverage}x · SL -{defaults.slPct}%
+                {defaults.isApex
+                  ? " · 全币安 500+ 永续"
+                  : defaults.isDynamic
+                    ? ` · 全市场动态扫描${defaults.topK > 0 ? ` Top ${defaults.topK}` : ""}`
+                    : ` · TP +${defaults.tpPct}%`}
               </div>
             </div>
           </div>
           <VoltButton
             size="sm"
-            variant="primary"
+            variant={existingDeploymentCount > 0 ? "secondary" : "primary"}
             className="mt-2.5 w-full"
             disabled={!dsl}
             onClick={() => setShowDeploy(true)}
           >
-            <Rocket className="size-3.5" /> 部署到直连托管运行
+            <Rocket className="size-3.5" />
+            {existingDeploymentCount > 0 ? "再新增一个托管实例" : "部署到直连托管运行"}
           </VoltButton>
         </div>
       ) : (
@@ -355,7 +366,11 @@ export function V3RobustnessAndDeployPanel({
           <div className="grid grid-cols-2 gap-3 font-mono text-[12px]">
             <div className="col-span-2 rounded-xl border border-accent/25 bg-accent-soft/40 px-3 py-2 text-[11px] text-accent-text">
               已自动读取 DSL 配置：{defaults.leverage > 1 ? `${defaults.leverage}x 逐仓杠杆` : "1x 现货"}
-              {defaults.isDynamic && defaults.topK > 0 ? ` · 动态全市场扫描 Top ${defaults.topK}` : ` · ${symbols.length} 标的`}
+              {defaults.isApex
+                ? " · 全币安 500+ USDT 永续动态扫描"
+                : defaults.isDynamic
+                  ? ` · 动态全市场扫描${defaults.topK > 0 ? ` Top ${defaults.topK}` : ""}`
+                  : ` · ${symbols.length} 标的`}
               {" · 周期 "}
               {timeframe || "1h"}
             </div>

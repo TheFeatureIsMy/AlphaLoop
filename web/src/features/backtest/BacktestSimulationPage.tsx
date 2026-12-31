@@ -24,8 +24,10 @@ import {
 import { MARKET_LIST, sectorsForMarket, useMarketScope } from "@/lib/market";
 import { useThesisStore } from "@/lib/thesisStore";
 import { useToast } from "@/lib/toast";
+import { useStrategyDeployments } from "@/lib/v3Hooks";
 import { useZenMode } from "@/lib/zen";
 import { cn } from "@/lib/utils";
+import { StrategyDeploymentsLiveCard } from "@/features/strategy-workspace/StrategyDeploymentsLiveCard";
 
 
 const TABS = [
@@ -664,6 +666,9 @@ export default function BacktestSimulationPage() {
   }, [searchParams, setSearchParams, market]);
 
   const backtestRows = backtests ?? [];
+  const { data: deploymentsData } = useStrategyDeployments();
+  const managedDeployments = deploymentsData?.deployments ?? [];
+  const activeManagedCount = managedDeployments.filter((d) => d.status === "active").length;
   const simRuns = useMemo(
     () => (runs ?? []).filter((run) => /dry.?run|paper/i.test(run.mode)),
     [runs],
@@ -679,6 +684,8 @@ export default function BacktestSimulationPage() {
       return String(row.id).includes(q) || row.symbols.some((s) => s.toLowerCase().includes(q));
     });
   }, [tab, backtestRows, railSearch, railStatus]);
+  const showManagedDeployments =
+    tab === "dryrun" || (tab === "all" && managedDeployments.length > 0);
   const showProcess = tab === "dryrun" || (tab === "all" && (process?.reachable || simRuns.length > 0));
   const activeRunId = selectedRunId ?? visibleBacktests[0]?.id ?? backtestRows[0]?.id ?? null;
 
@@ -701,10 +708,20 @@ export default function BacktestSimulationPage() {
             </span>
             <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-text-2">
               <span
-                className="size-1.5 rounded-full"
-                style={{ background: process?.reachable ? "var(--bull)" : "var(--text-3)" }}
+                className={cn(
+                  "size-1.5 rounded-full",
+                  activeManagedCount > 0 && "animate-pulse",
+                )}
+                style={{
+                  background:
+                    activeManagedCount > 0 || process?.reachable ? "var(--bull)" : "var(--text-3)",
+                }}
               />
-              {process?.reachable ? "模拟进程在线" : "模拟进程未连接"}
+              {activeManagedCount > 0
+                ? `${activeManagedCount} 个托管模拟运行中`
+                : process?.reachable
+                  ? "Freqtrade 进程在线"
+                  : "暂无运行中的模拟盘"}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -723,6 +740,23 @@ export default function BacktestSimulationPage() {
           </div>
         </div>
       </FadeIn>
+
+      {showManagedDeployments && (
+        <FadeIn index={1}>
+          <VoltCard className="p-5">
+            {managedDeployments.length > 0 ? (
+              <StrategyDeploymentsLiveCard showAll />
+            ) : (
+              <EmptyState
+                compact
+                icon={<PlayCircle />}
+                title="暂无托管模拟盘"
+                description="进入任意策略详情，点击底部或右侧「模拟运行」即可一键部署 24/7 自动模拟盘。"
+              />
+            )}
+          </VoltCard>
+        </FadeIn>
+      )}
 
       {showProcess && (
         <FadeIn index={2}>

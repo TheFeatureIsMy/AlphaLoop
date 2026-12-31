@@ -31,6 +31,9 @@ const STAGE_LABEL: Record<string, string> = {
 export function PublishFlow({
   version,
   dslSymbols,
+  isDynamicUniverse = false,
+  universeLabel,
+  activeDeploymentStatus = null,
   initialWallet,
   maxOpenTrades,
   currencySymbol,
@@ -38,6 +41,9 @@ export function PublishFlow({
 }: {
   version: PublishVersion | null;
   dslSymbols?: string[];
+  isDynamicUniverse?: boolean;
+  universeLabel?: string;
+  activeDeploymentStatus?: "active" | "paused" | null;
   initialWallet?: number;
   maxOpenTrades?: number;
   currencySymbol?: string;
@@ -49,12 +55,20 @@ export function PublishFlow({
   const [msg, setMsg] = useState("");
   const [msgTone, setMsgTone] = useState<"info" | "bear">("info");
   const [confirmPublish, setConfirmPublish] = useState(false);
-  const status = version?.status ?? "draft";
-  const isPostPaper = status === "live_pending" || status === "live_small";
+  const rawStatus = version?.status ?? "draft";
+  const isPostPaper = rawStatus === "live_pending" || rawStatus === "live_small";
+  const status =
+    !isPostPaper && rawStatus !== "paper_passed" && activeDeploymentStatus
+      ? "paper_running"
+      : rawStatus;
   const stageIdx = isPostPaper
     ? STAGES.length - 1
     : STAGES.indexOf(status as (typeof STAGES)[number]);
-  const rawPool = dslSymbols && dslSymbols.length > 0 ? dslSymbols : meta.watchSymbols.slice(0, 5);
+  const rawPool = isDynamicUniverse
+    ? []
+    : dslSymbols && dslSymbols.length > 0
+      ? dslSymbols
+      : meta.watchSymbols.slice(0, 5);
   const filteredPool = rawPool.filter((s) => !excludedSymbols.includes(s));
   const basketSymbols = filteredPool.length > 0 ? filteredPool : rawPool;
   const blockedCount = rawPool.length - filteredPool.length;
@@ -99,8 +113,9 @@ export function PublishFlow({
           拟运行资产池{blockedCount > 0 ? `（已隔离 ${blockedCount} 只雷达高危标的）` : ""}：
         </span>
         <span className="font-semibold text-accent-text">
-          {basketSymbols.slice(0, 5).join(" / ")}
-          {basketSymbols.length > 5 ? ` 等 ${basketSymbols.length} 标的` : ""}
+          {isDynamicUniverse
+            ? (universeLabel || "全市场动态扫描（不锁定名单）")
+            : `${basketSymbols.slice(0, 5).join(" / ")}${basketSymbols.length > 5 ? ` 等 ${basketSymbols.length} 标的` : ""}`}
         </span>
       </div>
       {/* 状态阶梯 */}
@@ -185,8 +200,28 @@ export function PublishFlow({
           </div>
         )}
         {version && status === "paper_running" && (
-          <ActionRow hint="正在模拟运行盯盘验证中。">
-            <span className="flex items-center gap-1.5 text-[12px] font-semibold text-warn"><Loader2 className="size-3.5 animate-spin" />运行中</span>
+          <ActionRow
+            hint={
+              activeDeploymentStatus === "paused"
+                ? "当前策略托管模拟盘已暂停，可在上方一键恢复运行。"
+                : "正在 24/7 模拟托管盯盘验证中，可在上方直接巡检、启停或查看持仓。"
+            }
+          >
+            <span
+              className={cn(
+                "flex items-center gap-1.5 text-[12px] font-semibold",
+                activeDeploymentStatus === "paused" ? "text-warn" : "text-bull",
+              )}
+            >
+              {activeDeploymentStatus === "paused" ? (
+                "已暂停"
+              ) : (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  运行中
+                </>
+              )}
+            </span>
           </ActionRow>
         )}
         {version && status === "paper_passed" && (

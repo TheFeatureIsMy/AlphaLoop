@@ -20,6 +20,7 @@ import { formatStatusCn } from "@/lib/format";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import { statusTone } from "@/lib/statusTone";
 import type { ReadinessCheck } from "@/lib/types";
+import { useStrategyDeployments, type StrategyDeploymentItem } from "@/lib/v3Hooks";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { VoltButton } from "@/components/shell/VoltButton";
@@ -32,8 +33,9 @@ interface WorkspaceSummary {
     created_at?: string;
     rule_dsl?: {
       timeframe?: string;
+      engine_profile?: string;
       symbols?: string[];
-      universe?: { market_id?: string };
+      universe?: { market_id?: string; mode?: string; top_k?: number };
       metadata?: { description?: string; tags?: string[] };
     };
   }>;
@@ -134,6 +136,18 @@ export function StrategyCatalogView({
     };
   }, [openRowMenuId]);
 
+  const { data: deploymentsData } = useStrategyDeployments();
+  const depByStrategyId = useMemo(() => {
+    const map = new Map<string, StrategyDeploymentItem[]>();
+    for (const d of deploymentsData?.deployments ?? []) {
+      if (!d.strategy_id) continue;
+      const arr = map.get(d.strategy_id) ?? [];
+      arr.push(d);
+      map.set(d.strategy_id, arr);
+    }
+    return map;
+  }, [deploymentsData]);
+
   const wsQueries = useQueries({
     queries: strategies.map((s) => ({
       queryKey: ["strategies", s.id, "workspace"],
@@ -159,6 +173,22 @@ export function StrategyCatalogView({
             passed: Number(ws?.readiness?.passed_count ?? 0),
             total: Number(ws?.readiness?.total ?? 11),
           };
+      const linkedDeps = depByStrategyId.get(s.id) ?? [];
+      const activeDep = linkedDeps.find((d) => d.status === "active") ?? null;
+      const pausedDep = linkedDeps.find((d) => d.status === "paused") ?? null;
+      const dsl = latestVer?.rule_dsl;
+      const isApex = dsl?.engine_profile === "apex_512_monster_4h";
+      const isDynamic =
+        isApex ||
+        dsl?.universe?.mode === "dynamic_screener" ||
+        dsl?.universe?.mode === "scanner_replay";
+      const universeLabel = isApex
+        ? "全币安 500+ USDT 永续 · 动态扫描"
+        : isDynamic
+          ? dsl?.universe?.top_k
+            ? `全市场动态扫描 Top ${dsl.universe.top_k}`
+            : "全市场动态扫描"
+          : null;
       return {
         strategy: s,
         wsLoading,
@@ -168,6 +198,9 @@ export function StrategyCatalogView({
         marketId,
         timeframe: latestVer?.rule_dsl?.timeframe ?? "1d",
         symbols: latestVer?.rule_dsl?.symbols ?? [],
+        universeLabel,
+        activeDep,
+        pausedDep,
         description: latestVer?.rule_dsl?.metadata?.description ?? "",
         versionNo: latestVer?.version_no ?? 1,
         backtestCount: ws?.recent_backtests?.length ?? 0,
@@ -179,7 +212,7 @@ export function StrategyCatalogView({
         readinessTotal: readiness.total,
       };
     });
-  }, [strategies, wsQueries, isStarred]);
+  }, [strategies, wsQueries, isStarred, depByStrategyId]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -469,9 +502,11 @@ export function StrategyCatalogView({
                         </span>
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[11px] text-text-3">
-                        {r.symbols.length > 0
-                          ? `${r.symbols.slice(0, 4).join(", ")}${r.symbols.length > 4 ? ` 等 ${r.symbols.length} 只` : ""}`
-                          : "未配置标的"}
+                        {r.universeLabel
+                          ? r.universeLabel
+                          : r.symbols.length > 0
+                            ? `${r.symbols.slice(0, 4).join(", ")}${r.symbols.length > 4 ? ` 等 ${r.symbols.length} 只` : ""}`
+                            : "未配置标的"}
                       </div>
                     </td>
                     <td className="px-3 py-3">
@@ -480,16 +515,28 @@ export function StrategyCatalogView({
                       </span>
                     </td>
                     <td className="px-3 py-3">
-                      <span
-                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                        style={{
-                          color: tone,
-                          background: `color-mix(in srgb, ${tone} 12%, transparent)`,
-                        }}
-                      >
-                        <span className="size-1.5 rounded-full" style={{ background: tone }} />
-                        {formatStatusCn(r.strategy.status)}
-                      </span>
+                      {r.activeDep ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-bull/35 bg-bull-soft px-2.5 py-0.5 text-[11px] font-semibold text-bull">
+                          <span className="size-1.5 animate-pulse rounded-full bg-bull" />
+                          模拟运行中 (#{r.activeDep.id})
+                        </span>
+                      ) : r.pausedDep ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-warn/35 bg-warn/12 px-2.5 py-0.5 text-[11px] font-semibold text-warn">
+                          <span className="size-1.5 rounded-full bg-warn" />
+                          模拟已暂停 (#{r.pausedDep.id})
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            color: tone,
+                            background: `color-mix(in srgb, ${tone} 12%, transparent)`,
+                          }}
+                        >
+                          <span className="size-1.5 rounded-full" style={{ background: tone }} />
+                          {formatStatusCn(r.strategy.status)}
+                        </span>
+                      )}
                     </td>
                     <td className="tnum px-3 py-3 text-right font-mono text-[13px] font-bold">
                       {r.wsLoading ? (
@@ -639,12 +686,23 @@ export function StrategyCatalogView({
                           <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] font-medium text-text-2">
                             {MARKET_LABEL[r.marketId]} · {r.timeframe}
                           </span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                            style={{ color: tone, background: `color-mix(in srgb, ${tone} 12%, transparent)` }}
-                          >
-                            {formatStatusCn(r.strategy.status)}
-                          </span>
+                          {r.activeDep ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-bull-soft px-2 py-0.5 text-[11px] font-semibold text-bull">
+                              <span className="size-1.5 animate-pulse rounded-full bg-bull" />
+                              模拟运行中
+                            </span>
+                          ) : r.pausedDep ? (
+                            <span className="rounded-full bg-warn/12 px-2 py-0.5 text-[11px] font-semibold text-warn">
+                              模拟已暂停
+                            </span>
+                          ) : (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                              style={{ color: tone, background: `color-mix(in srgb, ${tone} 12%, transparent)` }}
+                            >
+                              {formatStatusCn(r.strategy.status)}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-2 truncate font-display text-[15px] font-bold text-text group-hover:text-accent-text">
                           {r.strategy.name}
