@@ -9,6 +9,9 @@ export interface StrategyDeploymentItem {
   strategy_id?: string | null;
   strategy_version_id?: string | null;
   symbols: string[];
+  universe_mode?: "explicit" | "dynamic_screener" | "scanner_replay" | string;
+  universe_top_k?: number | null;
+  engine_profile?: string | null;
   timeframe: string;
   broker_provider: "paper" | "okx" | "alpaca" | "futu" | "longport" | "qmt_bridge";
   execution_mode: "paper" | "broker_demo" | "live";

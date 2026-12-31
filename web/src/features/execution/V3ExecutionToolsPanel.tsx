@@ -812,7 +812,36 @@ export function ManagedDeploymentsPanel() {
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-3">
-                    <span>{dep.symbols.join(", ")}</span>
+                    {(() => {
+                      const apexState = (dep.sidecar_metadata?.apex_state ?? null) as Record<string, unknown> | null;
+                      if (dep.engine_profile === "apex_512_monster_4h") {
+                        const univSize = Number(apexState?.universe_size || 0);
+                        const breadth = typeof apexState?.alt_breadth_7d === "number"
+                          ? `${(Number(apexState.alt_breadth_7d) * 100).toFixed(1)}%`
+                          : null;
+                        const gateOk = apexState?.market_gate_ok;
+                        return (
+                          <>
+                            <span className="rounded bg-accent/12 px-1.5 py-0.5 text-accent-text">
+                              全市场动态扫描 · {univSize > 0 ? `${univSize} 永续` : "512+ 永续"}
+                            </span>
+                            {breadth && (
+                              <span className={gateOk ? "text-ok" : "text-warn"}>
+                                · 7d广度 {breadth} ({gateOk ? "狩猎开启" : "过热观望"})
+                              </span>
+                            )}
+                          </>
+                        );
+                      }
+                      if (dep.universe_mode === "dynamic_screener" || dep.universe_mode === "scanner_replay") {
+                        return (
+                          <span className="rounded bg-accent/12 px-1.5 py-0.5 text-accent-text">
+                            全市场动态池 · Top {dep.universe_top_k || 50} 永续
+                          </span>
+                        );
+                      }
+                      return <span>{dep.symbols.join(", ")}</span>;
+                    })()}
                     <span>· 风险 {dep.risk_per_trade_pct}%/笔</span>
                     <span>· 成交 {dep.total_orders} 单</span>
                     {dep.last_signal && <span>· 最近信号 {dep.last_signal}</span>}
