@@ -156,9 +156,10 @@ def test_paper_mtm_scheduler_closes_tp_and_feeds_case_and_growth(monkeypatch, se
     session.refresh(case)
     assert paper.status == "closed"
     assert paper.exit_reason == "take_profit"
-    assert paper.pnl_pct == 6.0
+    # Gross +6.0% minus 5bps taker entry fee and 2bps maker TP exit fee (~5.9288%)
+    assert abs(paper.pnl_pct - 5.9288) < 0.01
     assert (case.outcome or {}).get("paper_verified") is True
-    assert (case.outcome or {}).get("paper_pnl_pct") == 6.0
+    assert abs(float((case.outcome or {}).get("paper_pnl_pct") or 0.0) - 5.9288) < 0.01
 
     # Growth daily review consumes closed PaperSignalPosition when ExecutionTrade is empty
     report = GrowthService(session).create_daily_review(days=1)

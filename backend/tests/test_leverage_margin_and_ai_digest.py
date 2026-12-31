@@ -28,9 +28,11 @@ async def test_paper_order_crypto_leverage_and_liquidation(session):
     assert res["status"] == "filled"
     assert res["leverage"] == 5.0
     assert res["margin_mode"] == "isolated"
-    assert res["notional_usd"] == 2000.0
-    assert res["required_margin"] == 400.0
-    assert res["est_liquidation_price"] == pytest.approx(164.0, rel=1e-4)
+    # Market buy includes 5bps adverse execution slippage (200.0 -> 200.10)
+    assert res["fill_price"] == pytest.approx(200.1, rel=1e-6)
+    assert res["notional_usd"] == pytest.approx(2001.0, rel=1e-4)
+    assert res["required_margin"] == pytest.approx(400.2, rel=1e-4)
+    assert res["est_liquidation_price"] == pytest.approx(164.082, rel=1e-4)
 
     acct = await svc.get_account_summary(session, tenant_id=1)
     assert acct["margin_buying_power_2x"] == pytest.approx(acct["buying_power"] * 2.0, rel=1e-4)
@@ -62,11 +64,11 @@ async def test_paper_order_us_stock_reg_t_and_day_trade_margin(session):
         )
     assert res_2x["leverage"] == 2.0
     assert res_2x["margin_mode"] == "reg_t_2x"
-    assert res_2x["required_margin"] == 1400.0
+    assert res_2x["required_margin"] == pytest.approx(1400.7, rel=1e-4)
 
     assert res_4x["leverage"] == 4.0
     assert res_4x["margin_mode"] == "day_trade_4x"
-    assert res_4x["required_margin"] == 350.0
+    assert res_4x["required_margin"] == pytest.approx(350.18, rel=1e-3)
 
 
 @pytest.mark.asyncio

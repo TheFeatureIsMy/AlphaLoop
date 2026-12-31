@@ -1,10 +1,8 @@
-import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, CheckCircle2, Circle, Loader2, Rocket, ShieldCheck } from "lucide-react";
+import { ArrowRight, CheckCircle2, Circle, Loader2, ShieldCheck } from "lucide-react";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { formatStatusCn } from "@/lib/format";
-import { useStartPaper } from "@/lib/hooks";
-import { defaultExchangeForMarket, useMarketScope } from "@/lib/market";
+import { useMarketScope } from "@/lib/market";
 import { useThesisStore } from "@/lib/thesisStore";
 import { cn } from "@/lib/utils";
 
@@ -51,10 +49,6 @@ export function PublishFlow({
 }) {
   const { market, meta } = useMarketScope();
   const { excludedSymbols } = useThesisStore();
-  const startPaper = useStartPaper();
-  const [msg, setMsg] = useState("");
-  const [msgTone, setMsgTone] = useState<"info" | "bear">("info");
-  const [confirmPublish, setConfirmPublish] = useState(false);
   const rawStatus = version?.status ?? "draft";
   const isPostPaper = rawStatus === "live_pending" || rawStatus === "live_small";
   const status =
@@ -77,34 +71,6 @@ export function PublishFlow({
   const defaultWallet = initialWallet && initialWallet >= 1000 ? initialWallet : isEquity ? 100000 : 10000;
   const defaultSlots = maxOpenTrades && maxOpenTrades >= 1 ? maxOpenTrades : Math.min(5, Math.max(2, basketSymbols.length));
   const defaultStake = Math.round((defaultWallet * 0.99) / defaultSlots);
-
-  const publishToDryRun = () => {
-    if (!version) return;
-    setMsg("");
-    setConfirmPublish(false);
-    startPaper.mutate(
-      {
-        strategy_version_id: version.id,
-        symbols: basketSymbols,
-        stake_amount: defaultStake,
-        initial_wallet: defaultWallet,
-        max_open_trades: defaultSlots,
-        exchange: defaultExchangeForMarket(market, basketSymbols[0]),
-      },
-      {
-        onSuccess: () => {
-          setMsgTone("info");
-          setMsg(
-            `已提交多标的模拟运行启动命令 (${basketSymbols.slice(0, 3).join(", ")}${basketSymbols.length > 3 ? ` 等${basketSymbols.length}只` : ""})`
-          );
-        },
-        onError: (e) => {
-          setMsgTone("bear");
-          setMsg(e instanceof Error ? e.message : "发布失败");
-        },
-      }
-    );
-  };
 
   return (
     <div>
@@ -141,20 +107,6 @@ export function PublishFlow({
         })}
       </div>
 
-      {msg && (
-        <div
-          role={msgTone === "bear" ? "alert" : "status"}
-          className={cn(
-            "mt-4 rounded-lg border px-3 py-2 text-[12px] font-medium",
-            msgTone === "bear"
-              ? "border-bear/30 bg-bear-soft text-bear"
-              : "border-accent/25 bg-accent-soft text-accent-text"
-          )}
-        >
-          {msg}
-        </div>
-      )}
-
       {/* 下一步操作 */}
       <div className="mt-5 rounded-[12px] border border-border bg-surface p-4">
         {!version && <div className="text-[12.5px] text-text-2">该策略还没有版本，请先在画布保存策略规则。</div>}
@@ -170,33 +122,19 @@ export function PublishFlow({
         )}
         {version && status === "backtested" && (
           <div className="space-y-2.5">
-            <ActionRow hint="回测已通过，可发布到模拟运行验证实盘前表现。">
-              {!confirmPublish && (
-                <VoltButton size="sm" icon={<Rocket />} loading={startPaper.isPending} onClick={() => setConfirmPublish(true)}>
-                  发布到模拟运行
-                </VoltButton>
-              )}
+            <ActionRow hint="回测已通过，请在上方「直连托管部署」一键启动 24/7 高保真模拟盘（含滑点、手续费、1m 插针、强平与资金费率）。">
+              <Link
+                to="/factory?view=runs"
+                className="shrink-0 font-mono text-[11.5px] font-semibold text-accent-text hover:underline"
+              >
+                运行账本 →
+              </Link>
             </ActionRow>
             <div className="tnum flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 font-mono text-[11px] text-text-2">
-              <span>模拟资金 <strong className="text-text">{currSym}{defaultWallet.toLocaleString()}</strong></span>
+              <span>参考资金 <strong className="text-text">{currSym}{defaultWallet.toLocaleString()}</strong></span>
               <span>最大槽位 <strong className="text-text">{defaultSlots} 仓</strong></span>
               <span>单笔约 <strong className="text-text">{currSym}{defaultStake.toLocaleString()}</strong></span>
             </div>
-            {confirmPublish && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-[11.5px]">
-                <span className="font-medium text-accent-text">
-                  确认按上方资金与 {basketSymbols.length} 只标的启动模拟运行？
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <VoltButton size="sm" variant="ghost" onClick={() => setConfirmPublish(false)}>
-                    取消
-                  </VoltButton>
-                  <VoltButton size="sm" variant="primary" icon={<Rocket />} loading={startPaper.isPending} onClick={publishToDryRun}>
-                    {startPaper.isPending ? "提交中…" : "确认启动模拟"}
-                  </VoltButton>
-                </div>
-              </div>
-            )}
           </div>
         )}
         {version && status === "paper_running" && (

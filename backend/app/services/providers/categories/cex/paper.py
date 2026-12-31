@@ -13,6 +13,21 @@ from sqlalchemy.orm import Session
 from app.domain.paper_signal import PaperSignalPosition
 from app.domain.signal import SignalIdentity
 from app.services.market_data_bus import market_data_bus
+from app.services.paper_signal_service import (
+    PAPER_MAKER_FEE_RATE,
+    PAPER_SLIPPAGE_RATE,
+    PAPER_TAKER_FEE_RATE,
+    PaperSignalService,
+    _fetch_binance_batch_prices,
+    _fetch_binance_funding_rates,
+    _fetch_binance_recent_1m_extrema,
+    _load_funding_ledger,
+    apply_execution_slippage,
+    calc_liquidation_price,
+    clear_funding_ledger,
+    get_position_funding_usdt,
+    transfer_partial_funding_usdt,
+)
 from app.services.system_settings import SystemSettingsService
 
 DEFAULT_PAPER_STARTING_EQUITY = 100_000.0
@@ -169,9 +184,8 @@ class PaperBrokerService:
                 _ACCOUNT_MTM_LAST_TS[tenant_id] = now_m
                 try:
                     import asyncio
-                    from app.services.paper_signal_service import PaperSignalService, _fetch_binance_batch_prices
 
-                    # Pre-warm the 4s batch crypto price cache off-loop, then apply DB updates on-thread
+                    # Pre-warm batch prices, 1m intrabar extrema, and funding rates off-loop
                     open_syms = [
                         r.symbol
                         for r in self._tenant_filter(
@@ -183,7 +197,11 @@ class PaperBrokerService:
                         if r.symbol
                     ]
                     if open_syms:
-                        await asyncio.to_thread(_fetch_binance_batch_prices, open_syms)
+                        await asyncio.gather(
+                            asyncio.to_thread(_fetch_binance_batch_prices, open_syms),
+                            asyncio.to_thread(_fetch_binance_recent_1m_extrema, open_syms),
+                            asyncio.to_thread(_fetch_binance_funding_rates),
+                        )
                         mtm_res = PaperSignalService(db).refresh_open_positions(tenant_id=tenant_id)
                         if mtm_res.get("updated", 0) > 0 or mtm_res.get("closed", 0) > 0:
                             db.commit()
@@ -207,6 +225,16 @@ class PaperBrokerService:
         buying_power = max(0.0, equity - used_margin - frozen_margin)
         wins = sum(1 for r in closed_rows if float(r.pnl_usdt or 0.0) > 0)
         win_rate_pct = round((wins / len(closed_rows)) * 100.0, 2) if closed_rows else None
+        funding_ledger = _load_funding_ledger(db, tenant_id)
+        open_ids = {str(r.id) for r in open_rows}
+        funding_pnl_usdt = round(
+            sum(
+                float(v.get("accrued_usdt") or 0.0)
+                for k, v in funding_ledger.items()
+                if k in open_ids and isinstance(v, dict)
+            ),
+            2,
+        )
 
         return {
             "provider": "paper",
@@ -223,12 +251,18 @@ class PaperBrokerService:
             "frozen_margin": round(frozen_margin, 2),
             "realized_pnl": round(realized, 2),
             "unrealized_pnl": round(unrealized, 2),
+            "funding_pnl_usdt": funding_pnl_usdt,
             "total_pnl": round(realized + unrealized, 2),
             "open_count": len(open_rows),
             "pending_count": len(pending_rows),
             "closed_count": len(closed_rows),
             "cancelled_count": len(cancelled_rows),
             "win_rate_pct": win_rate_pct,
+            "fee_model": {
+                "taker_bps": round(PAPER_TAKER_FEE_RATE * 10_000, 2),
+                "maker_bps": round(PAPER_MAKER_FEE_RATE * 10_000, 2),
+                "slippage_bps": round(PAPER_SLIPPAGE_RATE * 10_000, 2),
+            },
         }
 
     async def reset_account(
@@ -250,6 +284,7 @@ class PaperBrokerService:
         if clear_positions:
             q = self._tenant_filter(db.query(PaperSignalPosition), tenant_id)
             cleared_count = q.delete(synchronize_session="fetch")
+            clear_funding_ledger(db, tenant_id)
             db.flush()
         summary = await self.get_account_summary(db, tenant_id=tenant_id)
         now_dt = datetime.now(timezone.utc)
@@ -317,17 +352,19 @@ class PaperBrokerService:
                 # Without a live quote, honor the user's explicit limit order as pending
                 is_pending_limit = True
 
-        # Resolve execution / order price
+        # Resolve execution / order price (apply adverse slippage on market orders, 0 on limit orders)
+        is_maker_order = clean_order_type == "limit"
         if is_pending_limit:
             exec_price = explicit_limit
             ref_market_price = market_price if market_price > 0 else explicit_limit
         else:
             if clean_order_type == "limit" and market_price > 0:
                 # Marketable limit fills at the prevailing market price (price improvement)
-                exec_price = market_price
+                raw_exec = market_price
             else:
-                exec_price = market_price if market_price > 0 else explicit_limit
-            ref_market_price = exec_price
+                raw_exec = market_price if market_price > 0 else explicit_limit
+            ref_market_price = raw_exec
+            exec_price = raw_exec
 
         if exec_price <= 0:
             raise ValueError(f"Unable to resolve real-time fill price for {clean_sym}")
@@ -356,8 +393,6 @@ class PaperBrokerService:
                 target = existing_opposite or target_q.first()
                 if target is not None:
                     entry = float(target.entry_price or exec_price)
-                    raw_ret = (exec_price - entry) / entry if entry > 0 else 0.0
-                    signed = -raw_ret if target.side == "short" else raw_ret
                     cur_size_usdt = float(target.size_usdt or 1000.0)
                     open_qty = (cur_size_usdt / entry) if entry > 0 else 0.0
 
@@ -367,7 +402,31 @@ class PaperBrokerService:
                         closed_entry_notional = round(cur_size_usdt * close_fraction, 2)
                         remaining_entry_notional = round(cur_size_usdt - closed_entry_notional, 2)
                         if closed_entry_notional >= 1.0 and remaining_entry_notional >= 10.0:
-                            realized_pnl = round(signed * closed_entry_notional, 2)
+                            # Ladder TP tranches execute as resting limit orders (maker fee, 0 slippage)
+                            partial_fill_px = apply_execution_slippage(
+                                exec_price, target.side, is_entry=False, is_maker=True
+                            )
+                            partial_funding = transfer_partial_funding_usdt(
+                                db, tenant_id, str(target.id), close_fraction
+                            )
+                            part_pnl_pct, realized_pnl = PaperSignalService._calc_pnl(
+                                target.side,
+                                entry,
+                                partial_fill_px,
+                                closed_entry_notional,
+                                exit_fee_rate=PAPER_MAKER_FEE_RATE,
+                                funding_usdt=partial_funding,
+                                include_exit_fee=True,
+                            )
+                            rem_funding = get_position_funding_usdt(db, tenant_id, str(target.id))
+                            rem_pnl_pct, rem_pnl_usdt = PaperSignalService._calc_pnl(
+                                target.side,
+                                entry,
+                                partial_fill_px,
+                                remaining_entry_notional,
+                                funding_usdt=rem_funding,
+                                include_exit_fee=False,
+                            )
                             partial_identity = SignalIdentity()
                             db.add(partial_identity)
                             db.flush()
@@ -378,12 +437,12 @@ class PaperBrokerService:
                                 side=target.side,
                                 source_type=f"{target.source_type}:partial",
                                 entry_price=entry,
-                                current_price=exec_price,
-                                exit_price=exec_price,
+                                current_price=partial_fill_px,
+                                exit_price=partial_fill_px,
                                 stop_loss=target.stop_loss,
                                 take_profit=target.take_profit,
                                 size_usdt=closed_entry_notional,
-                                pnl_pct=round(signed * 100.0, 4),
+                                pnl_pct=part_pnl_pct,
                                 pnl_usdt=realized_pnl,
                                 status="closed",
                                 exit_reason="ladder_partial_tp",
@@ -391,9 +450,9 @@ class PaperBrokerService:
                             )
                             db.add(partial_row)
                             target.size_usdt = remaining_entry_notional
-                            target.current_price = exec_price
-                            target.pnl_pct = round(signed * 100.0, 4)
-                            target.pnl_usdt = round(signed * remaining_entry_notional, 2)
+                            target.current_price = partial_fill_px
+                            target.pnl_pct = rem_pnl_pct
+                            target.pnl_usdt = rem_pnl_usdt
                             db.flush()
                             return {
                                 "provider": "paper",
@@ -404,7 +463,7 @@ class PaperBrokerService:
                                 "side": side,
                                 "order_type": clean_order_type,
                                 "qty": float(qty),
-                                "fill_price": exec_price,
+                                "fill_price": partial_fill_px,
                                 "status": "filled",
                                 "partial_close": True,
                                 "remaining_size_usdt": remaining_entry_notional,
@@ -412,10 +471,23 @@ class PaperBrokerService:
                                 "mode": "paper",
                             }
 
-                    target.current_price = exec_price
-                    target.exit_price = exec_price
-                    target.pnl_pct = round(signed * 100.0, 4)
-                    target.pnl_usdt = round(signed * cur_size_usdt, 2)
+                    close_fill_px = apply_execution_slippage(
+                        exec_price, target.side, is_entry=False, is_maker=is_maker_order
+                    )
+                    close_funding = get_position_funding_usdt(db, tenant_id, str(target.id))
+                    close_pnl_pct, close_pnl_usdt = PaperSignalService._calc_pnl(
+                        target.side,
+                        entry,
+                        close_fill_px,
+                        cur_size_usdt,
+                        exit_fee_rate=PAPER_MAKER_FEE_RATE if is_maker_order else PAPER_TAKER_FEE_RATE,
+                        funding_usdt=close_funding,
+                        include_exit_fee=True,
+                    )
+                    target.current_price = close_fill_px
+                    target.exit_price = close_fill_px
+                    target.pnl_pct = close_pnl_pct
+                    target.pnl_usdt = close_pnl_usdt
                     target.status = "closed"
                     target.exit_reason = "paper_broker_close"
                     target.closed_at = datetime.now(timezone.utc)
@@ -428,7 +500,7 @@ class PaperBrokerService:
                         "side": side,
                         "order_type": clean_order_type,
                         "qty": qty,
-                        "fill_price": exec_price,
+                        "fill_price": close_fill_px,
                         "status": "filled",
                         "partial_close": False,
                         "realized_pnl": target.pnl_usdt,
@@ -436,6 +508,12 @@ class PaperBrokerService:
                     }
                 if reduce_only:
                     raise ValueError(f"No open paper position found for {clean_sym} to close")
+
+        # Opening a new position: apply adverse market entry slippage (0 on limit orders)
+        if not is_pending_limit and not is_maker_order:
+            exec_price = apply_execution_slippage(
+                exec_price, clean_side, is_entry=True, is_maker=False
+            )
 
         # Resolve effective leverage & margin mode (supports Crypto 1x..50x and US Equity 2x Reg-T / 4x Day-Trade)
         resolved_margin_mode = (margin_mode or "").strip().lower()
@@ -452,12 +530,7 @@ class PaperBrokerService:
 
         size_usdt = round(max(10.0, float(qty) * exec_price), 2)
         required_margin = round(size_usdt / eff_leverage, 2)
-        est_liq: float | None = None
-        if eff_leverage > 1.0:
-            if clean_side == "long":
-                est_liq = round(max(0.0, exec_price * (1.0 - 0.9 / eff_leverage)), 6)
-            else:
-                est_liq = round(exec_price * (1.0 + 0.9 / eff_leverage), 6)
+        est_liq = calc_liquidation_price(clean_side, exec_price, eff_leverage)
 
         sl = (
             round(float(stop_loss), 6)
@@ -480,6 +553,16 @@ class PaperBrokerService:
             effective_source = f"unified_paper:{resolved_margin_mode}:{eff_leverage:g}x"
 
         row_status = "pending" if is_pending_limit else "open"
+        init_pnl_pct, init_pnl_usdt = (0.0, 0.0)
+        if row_status == "open":
+            init_pnl_pct, init_pnl_usdt = PaperSignalService._calc_pnl(
+                clean_side,
+                exec_price,
+                ref_market_price,
+                size_usdt,
+                entry_fee_rate=PAPER_MAKER_FEE_RATE if is_maker_order else PAPER_TAKER_FEE_RATE,
+                include_exit_fee=False,
+            )
         pos = PaperSignalPosition(
             tenant_id=tenant_id,
             signal_id=identity.id,
@@ -492,8 +575,8 @@ class PaperBrokerService:
             take_profit=tp,
             size_usdt=size_usdt,
             status=row_status,
-            pnl_pct=0.0,
-            pnl_usdt=0.0,
+            pnl_pct=init_pnl_pct,
+            pnl_usdt=init_pnl_usdt,
         )
         db.add(pos)
         db.flush()

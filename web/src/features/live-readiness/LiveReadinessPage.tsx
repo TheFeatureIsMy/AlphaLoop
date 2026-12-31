@@ -58,7 +58,7 @@ const BLOCKING_GUIDE: Record<string, { title: string; guide: string; to?: string
     title: "模拟运行时长不足",
     guide: "策略需连续模拟运行满 72 小时,确认稳定后才能申请实盘",
     to: "/factory?view=runs",
-    actionLabel: "查看模拟进程",
+    actionLabel: "查看模拟托管",
   },
   freqtrade_unavailable: {
     title: "交易引擎未连接",

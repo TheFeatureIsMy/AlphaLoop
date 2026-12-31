@@ -34,7 +34,7 @@ const DEEP_LINKS = [
   { id: "sub-catalog", label: "全部策略库（筛选 / 排序对比）", path: "/factory?view=catalog", group: "工坊", icon: Cpu },
   { id: "sub-compose", label: "策略工坊（研究与画布）", path: "/factory", group: "工坊", icon: Cpu },
   { id: "sub-groups", label: "多策略组合工作台", path: "/factory?view=groups", group: "工坊", icon: Cpu },
-  { id: "sub-backtest", label: "运行账本与模拟进程", path: "/factory?view=runs", group: "工坊", icon: History },
+  { id: "sub-backtest", label: "运行账本与模拟托管", path: "/factory?view=runs", group: "工坊", icon: History },
   { id: "sub-evolve", label: "失败归因聚类 & 影子补丁进化", path: "/factory?view=evolve", group: "工坊", icon: Sparkles },
   { id: "sub-readiness", label: "72h 模拟 & 实盘准入检查", path: "/trade?tab=readiness", group: "交易", icon: ShieldCheck },
   { id: "sub-exec", label: "执行调度 & 订单持仓溯源", path: "/trade?tab=execution", group: "交易", icon: Activity },

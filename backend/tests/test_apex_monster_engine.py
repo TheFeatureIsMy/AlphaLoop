@@ -280,9 +280,10 @@ async def test_paper_broker_partial_reduce_only_and_deployment_isolation(session
             margin_mode="isolated",
         )
     assert res_part["partial_close"] is True
-    assert res_part["remaining_size_usdt"] == pytest.approx(170.0, abs=0.05)
-    # 15% of 200 entry notional = 30 USD entry * +200% gain = +60 USD realized PnL
-    assert res_part["realized_pnl"] == pytest.approx(60.0, abs=0.5)
+    # Entry had 5bps market slippage (0.10 -> 0.10005 => $200.10 notional; 85% remaining ~= $170.08)
+    assert res_part["remaining_size_usdt"] == pytest.approx(170.08, abs=0.1)
+    # 15% of ~200 entry notional = ~30 USD entry * +200% gain minus entry taker + exit maker fees ~= +59.93 USD
+    assert res_part["realized_pnl"] == pytest.approx(59.93, abs=0.25)
 
     # Deployment 1's short must still be untouched and open; deployment 2 has 1 open + 1 closed partial row
     dep1_open = (
@@ -290,14 +291,14 @@ async def test_paper_broker_partial_reduce_only_and_deployment_isolation(session
         .filter(PaperSignalPosition.source_type == "deployment:1", PaperSignalPosition.status == "open")
         .one()
     )
-    assert dep1_open.size_usdt == pytest.approx(1000.0, abs=0.1)
+    assert dep1_open.size_usdt == pytest.approx(999.5, abs=0.6)
 
     dep2_open = (
         session.query(PaperSignalPosition)
         .filter(PaperSignalPosition.source_type == "deployment:2", PaperSignalPosition.status == "open")
         .one()
     )
-    assert dep2_open.size_usdt == pytest.approx(170.0, abs=0.1)
+    assert dep2_open.size_usdt == pytest.approx(170.08, abs=0.1)
 
     dep2_partial = (
         session.query(PaperSignalPosition)
@@ -305,7 +306,7 @@ async def test_paper_broker_partial_reduce_only_and_deployment_isolation(session
         .one()
     )
     assert dep2_partial.exit_reason == "ladder_partial_tp"
-    assert dep2_partial.pnl_usdt == pytest.approx(60.0, abs=0.5)
+    assert dep2_partial.pnl_usdt == pytest.approx(59.93, abs=0.25)
 
 
 @pytest.mark.asyncio

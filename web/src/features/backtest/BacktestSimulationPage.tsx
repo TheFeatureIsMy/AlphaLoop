@@ -686,7 +686,8 @@ export default function BacktestSimulationPage() {
   }, [tab, backtestRows, railSearch, railStatus]);
   const showManagedDeployments =
     tab === "dryrun" || (tab === "all" && managedDeployments.length > 0);
-  const showProcess = tab === "dryrun" || (tab === "all" && (process?.reachable || simRuns.length > 0));
+  const showProcess =
+    (tab === "dryrun" || tab === "all") && Boolean(process?.reachable || simRuns.length > 0);
   const activeRunId = selectedRunId ?? visibleBacktests[0]?.id ?? backtestRows[0]?.id ?? null;
 
   useEffect(() => {
@@ -701,7 +702,7 @@ export default function BacktestSimulationPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <h1 className="font-display text-[19px] font-bold tracking-tight text-text">
-              运行账本与模拟进程
+              运行账本与模拟托管
             </h1>
             <span className="tnum rounded-md bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-text-2">
               {backtestRows.length} 次回测
@@ -763,7 +764,7 @@ export default function BacktestSimulationPage() {
           <VoltCard className="p-5">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <div className="font-mono text-[11px] uppercase tracking-[0.06em] text-text-3">模拟进程</div>
+                <div className="font-mono text-[11px] uppercase tracking-[0.06em] text-text-3">外接模拟进程 (Legacy)</div>
                 <div className="mt-1 text-[16px] font-bold text-text">
                   {process?.strategy ?? "Freqtrade"}
                   <span className="ml-2 font-mono text-[12px] font-semibold text-text-2">

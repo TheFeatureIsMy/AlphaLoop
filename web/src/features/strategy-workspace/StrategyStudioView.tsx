@@ -1583,7 +1583,7 @@ export function StrategyStudioView({
 
                   {dryruns.length > 0 && (
                     <div className="space-y-1.5 border-t border-border pt-3">
-                      <div className="text-[11.5px] font-semibold text-text-2">近期模拟进程 ({dryruns.length})</div>
+                      <div className="text-[11.5px] font-semibold text-text-2">历史遗留模拟进程 ({dryruns.length})</div>
                       {dryruns.slice(0, 6).map((dr) => {
                         const idStr = String(dr.id ?? "");
                         const st = String(dr.status ?? "").toLowerCase();
@@ -2764,7 +2764,7 @@ export function StrategyStudioView({
               {dryruns.length > 0 && (
                 <div className="space-y-1.5 border-t border-border pt-3">
                   <div className="text-[11.5px] font-semibold text-text-2">
-                    近期模拟进程 ({dryruns.length})
+                    历史遗留模拟进程 ({dryruns.length})
                   </div>
                   {dryruns.slice(0, 4).map((dr) => {
                     const idStr = String(dr.id ?? "");

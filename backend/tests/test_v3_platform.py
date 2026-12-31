@@ -194,7 +194,7 @@ def test_v3_deployments_alerts_and_journal_lifecycle(client):
         )
         assert ord_resp.status_code == 200
         assert ord_resp.json()["provider"] == "paper"
-        assert ord_resp.json()["fill_price"] == 145.0
+        assert ord_resp.json()["fill_price"] == pytest.approx(145.0 * 1.0005, rel=1e-5)
 
     # 3. Create & evaluate a Price Alert
     al_resp = client.post(

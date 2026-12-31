@@ -1,6 +1,7 @@
 """Paper Signal Simulation Service — real simulated position ledger for Signal Center."""
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import os
@@ -15,13 +16,270 @@ from sqlalchemy.orm import Session
 
 from app.domain.paper_signal import PaperSignalPosition
 from app.domain.signal import Signal, SignalPayload
+from app.services.system_settings import SystemSettingsService
 from app.services.system_trust import client_ssl_context
 
 logger = logging.getLogger(__name__)
 
+# High-fidelity exchange execution cost defaults (Binance USDT-M VIP0 baseline)
+PAPER_TAKER_FEE_RATE: float = float(os.getenv("PAPER_TAKER_FEE_RATE", "0.0005"))  # 5 bps
+PAPER_MAKER_FEE_RATE: float = float(os.getenv("PAPER_MAKER_FEE_RATE", "0.0002"))  # 2 bps
+PAPER_SLIPPAGE_RATE: float = float(os.getenv("PAPER_SLIPPAGE_RATE", "0.0005"))  # 5 bps
+PAPER_FUNDING_INTERVAL_S: int = 8 * 3600
+PAPER_FUNDING_SETTING_PREFIX: str = "paper_account.funding"
+
 _CRYPTO_PRICE_CACHE_TS: float = 0.0
 _CRYPTO_PRICE_CACHE_MAP: dict[str, float] = {}
 _CRYPTO_PRICE_TTL_S: float = 4.0
+
+_CRYPTO_1M_EXTREMA_CACHE: dict[str, tuple[float, list[tuple[int, float, float]]]] = {}
+_CRYPTO_1M_EXTREMA_TTL_S: float = 15.0
+
+_CRYPTO_FUNDING_CACHE_TS: float = 0.0
+_CRYPTO_FUNDING_CACHE_MAP: dict[str, float] = {}
+_CRYPTO_FUNDING_TTL_S: float = 300.0
+
+
+def apply_execution_slippage(
+    price: float,
+    side: str,
+    *,
+    is_entry: bool,
+    is_maker: bool = False,
+    slippage_rate: float | None = None,
+) -> float:
+    """Apply realistic adverse market slippage; maker/limit fills suffer 0 slippage."""
+    if price <= 0 or is_maker:
+        return round(float(price), 6)
+    slip = PAPER_SLIPPAGE_RATE if slippage_rate is None else max(0.0, float(slippage_rate))
+    if slip <= 0:
+        return round(float(price), 6)
+    is_buy = (side == "long" and is_entry) or (side == "short" and not is_entry)
+    adj = price * (1.0 + slip) if is_buy else price * (1.0 - slip)
+    return round(max(1e-8, adj), 6)
+
+
+def calc_liquidation_price(side: str, entry_price: float, leverage: float) -> float | None:
+    """Compute isolated margin liquidation price (~90% margin loss / 10% maintenance buffer)."""
+    if entry_price <= 0 or leverage <= 1.0:
+        return None
+    if side == "short":
+        return round(entry_price * (1.0 + 0.9 / leverage), 6)
+    return round(max(0.0, entry_price * (1.0 - 0.9 / leverage)), 6)
+
+
+def _funding_setting_key(tenant_id: int | None) -> str:
+    return (
+        f"{PAPER_FUNDING_SETTING_PREFIX}.tenant.{tenant_id}"
+        if tenant_id is not None
+        else PAPER_FUNDING_SETTING_PREFIX
+    )
+
+
+def _load_funding_ledger(db: Session, tenant_id: int | None) -> dict[str, dict[str, Any]]:
+    try:
+        row = SystemSettingsService().get(db, _funding_setting_key(tenant_id))
+        if row is not None and isinstance(row.value, dict):
+            return {
+                str(k): dict(v)
+                for k, v in row.value.items()
+                if isinstance(v, dict)
+            }
+    except Exception as exc:
+        logger.debug("Funding ledger load skipped: %s", exc)
+    return {}
+
+
+def _save_funding_ledger(
+    db: Session,
+    tenant_id: int | None,
+    ledger: dict[str, dict[str, Any]],
+) -> None:
+    try:
+        # Keep JSON compact by trimming oldest entries if ledger grows beyond 600 rows
+        if len(ledger) > 600:
+            sorted_items = sorted(
+                ledger.items(),
+                key=lambda kv: int(kv[1].get("last_bucket") or 0),
+                reverse=True,
+            )[:500]
+            ledger = dict(sorted_items)
+        SystemSettingsService().upsert(
+            db,
+            _funding_setting_key(tenant_id),
+            ledger,
+            "trading",
+            updated_by="paper_mtm",
+        )
+        db.flush()
+    except Exception as exc:
+        logger.debug("Funding ledger save skipped: %s", exc)
+
+
+def get_position_funding_usdt(db: Session, tenant_id: int | None, position_id: str) -> float:
+    ledger = _load_funding_ledger(db, tenant_id)
+    entry = ledger.get(str(position_id))
+    if not isinstance(entry, dict):
+        return 0.0
+    try:
+        return round(float(entry.get("accrued_usdt") or 0.0), 4)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def transfer_partial_funding_usdt(
+    db: Session,
+    tenant_id: int | None,
+    position_id: str,
+    close_fraction: float,
+) -> float:
+    """Realize proportional accrued funding on a partial reduce-only close and keep remainder on open row."""
+    if close_fraction <= 0:
+        return 0.0
+    ledger = _load_funding_ledger(db, tenant_id)
+    entry = ledger.get(str(position_id))
+    if not isinstance(entry, dict):
+        return 0.0
+    try:
+        total = float(entry.get("accrued_usdt") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if abs(total) < 1e-6:
+        return 0.0
+    realized = round(total * min(1.0, max(0.0, close_fraction)), 4)
+    entry["accrued_usdt"] = round(total - realized, 4)
+    ledger[str(position_id)] = entry
+    _save_funding_ledger(db, tenant_id, ledger)
+    return realized
+
+
+def clear_funding_ledger(db: Session, tenant_id: int | None) -> None:
+    _save_funding_ledger(db, tenant_id, {})
+
+
+def _fetch_binance_funding_rates() -> dict[str, float]:
+    """Fetch all Binance USDT-M perpetual funding rates in one lightweight HTTP call (cached 5m)."""
+    global _CRYPTO_FUNDING_CACHE_TS, _CRYPTO_FUNDING_CACHE_MAP
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return {}
+    now = time.monotonic()
+    if (now - _CRYPTO_FUNDING_CACHE_TS) <= _CRYPTO_FUNDING_TTL_S and _CRYPTO_FUNDING_CACHE_MAP:
+        return _CRYPTO_FUNDING_CACHE_MAP
+
+    ctx = client_ssl_context()
+    headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
+    try:
+        req = urllib.request.Request(
+            "https://fapi.binance.com/fapi/v1/premiumIndex",
+            headers=headers,
+        )
+        with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+            if getattr(resp, "status", 200) == 200:
+                rows = json.loads(resp.read().decode("utf-8"))
+                if isinstance(rows, list):
+                    parsed: dict[str, float] = {}
+                    for item in rows:
+                        sym_key = str(item.get("symbol") or "").upper()
+                        raw_rate = item.get("lastFundingRate")
+                        if sym_key and raw_rate is not None:
+                            try:
+                                parsed[sym_key] = float(raw_rate)
+                            except (TypeError, ValueError):
+                                continue
+                    if parsed:
+                        _CRYPTO_FUNDING_CACHE_MAP = parsed
+                        _CRYPTO_FUNDING_CACHE_TS = now
+                        return parsed
+    except Exception as exc:
+        logger.debug("Binance funding rate batch fetch skipped: %s", exc)
+    return _CRYPTO_FUNDING_CACHE_MAP
+
+
+def _fetch_single_1m_klines(sym_key: str) -> list[tuple[int, float, float]]:
+    ctx = client_ssl_context()
+    headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
+    for base_url in (
+        f"https://fapi.binance.com/fapi/v1/klines?symbol={sym_key}&interval=1m&limit=2",
+        f"https://data-api.binance.vision/api/v3/klines?symbol={sym_key}&interval=1m&limit=2",
+    ):
+        try:
+            req = urllib.request.Request(base_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=4, context=ctx) as resp:
+                if getattr(resp, "status", 200) != 200:
+                    continue
+                rows = json.loads(resp.read().decode("utf-8"))
+            if isinstance(rows, list) and rows:
+                out: list[tuple[int, float, float]] = []
+                for k in rows:
+                    if isinstance(k, list) and len(k) >= 5:
+                        open_ms = int(k[0])
+                        high_px = float(k[2])
+                        low_px = float(k[3])
+                        if high_px > 0 and low_px > 0:
+                            out.append((open_ms, low_px, high_px))
+                if out:
+                    return out
+        except Exception:
+            continue
+    return []
+
+
+def _fetch_binance_recent_1m_extrema(symbols: list[str]) -> dict[str, list[tuple[int, float, float]]]:
+    """Fetch last 2 1m klines (open_ms, low, high) per open/pending Crypto symbol in parallel."""
+    if not symbols or os.environ.get("PYTEST_CURRENT_TEST"):
+        return {}
+    from app.services.equity_market_data import is_equity_symbol
+
+    now = time.monotonic()
+    unique_crypto = list(dict.fromkeys(s for s in symbols if s and not is_equity_symbol(s)))
+    if not unique_crypto:
+        return {}
+
+    result: dict[str, list[tuple[int, float, float]]] = {}
+    to_fetch: list[tuple[str, str]] = []
+    for sym in unique_crypto:
+        key = _binance_symbol_key(sym)
+        cached = _CRYPTO_1M_EXTREMA_CACHE.get(key)
+        if cached and (now - cached[0]) <= _CRYPTO_1M_EXTREMA_TTL_S:
+            result[sym] = cached[1]
+        else:
+            to_fetch.append((sym, key))
+
+    if to_fetch:
+        max_workers = min(8, len(to_fetch))
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                fut_map = {
+                    pool.submit(_fetch_single_1m_klines, key): (sym, key)
+                    for sym, key in to_fetch
+                }
+                for fut in concurrent.futures.as_completed(fut_map, timeout=6):
+                    sym, key = fut_map[fut]
+                    try:
+                        bars = fut.result()
+                    except Exception:
+                        bars = []
+                    _CRYPTO_1M_EXTREMA_CACHE[key] = (now, bars)
+                    if bars:
+                        result[sym] = bars
+        except Exception as exc:
+            logger.debug("1m intrabar extrema batch fetch skipped: %s", exc)
+    return result
+
+
+def _extract_post_entry_extrema(
+    bars: list[tuple[int, float, float]] | None,
+    ref_dt: datetime | None,
+) -> tuple[float | None, float | None]:
+    """Return (bar_low, bar_high) strictly from 1m bars that opened at or after position/order timestamp."""
+    if not bars or ref_dt is None:
+        return None, None
+    dt = ref_dt if ref_dt.tzinfo is not None else ref_dt.replace(tzinfo=timezone.utc)
+    ref_ms = int(dt.timestamp() * 1000)
+    eligible = [b for b in bars if b[0] >= ref_ms]
+    if not eligible:
+        return None, None
+    return min(b[1] for b in eligible), max(b[2] for b in eligible)
 
 
 def _binance_symbol_key(symbol: str) -> str:
@@ -210,6 +468,9 @@ class PaperSignalService:
         take_profit = _resolve_level(trig.get("take_profit") or struct.get("take_profit"), 0.06, is_sl=False)
 
         case_id = str(struct.get("case_id") or trig.get("case_id") or (sig.source_id or "")) or None
+        init_pnl_pct, init_pnl_usdt = self._calc_pnl(
+            side, float(price), float(price), float(size_usdt), include_exit_fee=False
+        )
         pos = PaperSignalPosition(
             tenant_id=tenant_id,
             signal_id=sig.id,
@@ -223,32 +484,60 @@ class PaperSignalService:
             take_profit=take_profit,
             size_usdt=float(size_usdt),
             status="open",
-            pnl_pct=0.0,
-            pnl_usdt=0.0,
+            pnl_pct=init_pnl_pct,
+            pnl_usdt=init_pnl_usdt,
         )
         self._db.add(pos)
         self._db.flush()
         return pos
 
     @staticmethod
-    def _calc_pnl(side: str, entry: float, current: float, size_usdt: float) -> tuple[float, float]:
-        if entry <= 0:
+    def _calc_pnl(
+        side: str,
+        entry: float,
+        current: float,
+        size_usdt: float,
+        *,
+        entry_fee_rate: float | None = None,
+        exit_fee_rate: float | None = None,
+        funding_usdt: float = 0.0,
+        include_exit_fee: bool = False,
+    ) -> tuple[float, float]:
+        if entry <= 0 or size_usdt <= 0:
             return 0.0, 0.0
         raw_ret = (current - entry) / entry
         signed = -raw_ret if side == "short" else raw_ret
-        pnl_pct = round(signed * 100.0, 4)
-        pnl_usdt = round(signed * size_usdt, 2)
+        gross_usdt = signed * size_usdt
+        e_rate = PAPER_TAKER_FEE_RATE if entry_fee_rate is None else max(0.0, float(entry_fee_rate))
+        entry_fee = size_usdt * e_rate
+        exit_fee = 0.0
+        if include_exit_fee:
+            x_rate = PAPER_TAKER_FEE_RATE if exit_fee_rate is None else max(0.0, float(exit_fee_rate))
+            exit_notional = size_usdt * max(0.0, current / entry)
+            exit_fee = exit_notional * x_rate
+        net_usdt = gross_usdt - entry_fee - exit_fee + float(funding_usdt or 0.0)
+        pnl_pct = round((net_usdt / size_usdt) * 100.0, 4)
+        pnl_usdt = round(net_usdt, 2)
         return pnl_pct, pnl_usdt
 
-    def evaluate_pending_order(self, pos: PaperSignalPosition, market_price: float) -> bool:
-        """Check whether a pending limit order's limit price is reached; fill into `open` if triggered."""
+    def evaluate_pending_order(
+        self,
+        pos: PaperSignalPosition,
+        market_price: float,
+        *,
+        bar_high: float | None = None,
+        bar_low: float | None = None,
+    ) -> bool:
+        """Check whether a pending limit order's limit price is reached (including 1m intrabar wicks)."""
         if pos.status != "pending" or market_price <= 0:
             return False
+        check_low = min(market_price, bar_low) if (bar_low is not None and bar_low > 0) else market_price
+        check_high = max(market_price, bar_high) if (bar_high is not None and bar_high > 0) else market_price
         pos.current_price = float(market_price)
         triggered = (
-            market_price <= pos.entry_price
+            check_low <= pos.entry_price
             if pos.side == "long"
-            else market_price >= pos.entry_price
+            else check_high >= pos.entry_price
         )
         if not triggered:
             self._db.flush()
@@ -257,9 +546,87 @@ class PaperSignalService:
         pos.status = "open"
         pos.opened_at = datetime.now(timezone.utc)
         pos.current_price = float(market_price)
-        pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(pos.side, pos.entry_price, market_price, pos.size_usdt)
+        # Resting limit fill pays Maker fee (0 entry slippage)
+        pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(
+            pos.side,
+            pos.entry_price,
+            market_price,
+            pos.size_usdt,
+            entry_fee_rate=PAPER_MAKER_FEE_RATE,
+            include_exit_fee=False,
+        )
         self._db.flush()
         return True
+
+    def _accrue_funding_for_open_positions(
+        self,
+        rows: list[PaperSignalPosition],
+        price_map: dict[str, float],
+        *,
+        tenant_id: int | None,
+        funding_rates: dict[str, float] | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, float]:
+        """Accrue 8h perpetual funding cashflows for open Crypto positions without DB schema changes."""
+        from app.services.equity_market_data import is_equity_symbol
+
+        open_crypto = [r for r in rows if r.status == "open" and r.symbol and not is_equity_symbol(r.symbol)]
+        if not open_crypto:
+            return {}
+
+        now_dt = now_utc or datetime.now(timezone.utc)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        current_bucket = int(now_dt.timestamp() // PAPER_FUNDING_INTERVAL_S)
+
+        rates = funding_rates if funding_rates is not None else _fetch_binance_funding_rates()
+        # Group by tenant_id so global refresh (tenant_id=None) keeps each tenant's ledger isolated
+        by_tenant: dict[int | None, list[PaperSignalPosition]] = {}
+        for r in open_crypto:
+            tid = r.tenant_id if tenant_id is None else tenant_id
+            by_tenant.setdefault(tid, []).append(r)
+
+        accrued_out: dict[str, float] = {}
+        for tid, group in by_tenant.items():
+            ledger = _load_funding_ledger(self._db, tid)
+            dirty = False
+            for pos in group:
+                pid = str(pos.id)
+                opened_dt = pos.opened_at or now_dt
+                if opened_dt.tzinfo is None:
+                    opened_dt = opened_dt.replace(tzinfo=timezone.utc)
+                opened_bucket = int(opened_dt.timestamp() // PAPER_FUNDING_INTERVAL_S)
+                entry = ledger.get(pid)
+                if not isinstance(entry, dict):
+                    entry = {
+                        "last_bucket": opened_bucket,
+                        "accrued_usdt": 0.0,
+                        "payments": 0,
+                        "last_rate": 0.0,
+                    }
+                last_bucket = int(entry.get("last_bucket", opened_bucket))
+                accrued = float(entry.get("accrued_usdt") or 0.0)
+                if current_bucket > last_bucket:
+                    rate = rates.get(_binance_symbol_key(pos.symbol))
+                    if rate is not None:
+                        missed = min(current_bucket - last_bucket, 12)
+                        mark_px = float(price_map.get(pos.symbol) or pos.current_price or pos.entry_price or 0.0)
+                        if mark_px > 0 and pos.entry_price > 0:
+                            cur_notional = float(pos.size_usdt) * (mark_px / float(pos.entry_price))
+                            # Positive funding rate: longs pay (-), shorts receive (+)
+                            direction_sign = -1.0 if pos.side == "long" else 1.0
+                            delta = direction_sign * cur_notional * float(rate) * missed
+                            accrued = round(accrued + delta, 4)
+                            entry["last_bucket"] = current_bucket
+                            entry["accrued_usdt"] = accrued
+                            entry["payments"] = int(entry.get("payments") or 0) + missed
+                            entry["last_rate"] = float(rate)
+                            ledger[pid] = entry
+                            dirty = True
+                accrued_out[pid] = round(accrued, 4)
+            if dirty:
+                _save_funding_ledger(self._db, tid, ledger)
+        return accrued_out
 
     def _load_deployment_trailing_configs(
         self,
@@ -317,44 +684,108 @@ class PaperSignalService:
         pos: PaperSignalPosition,
         market_price: float,
         *,
+        bar_high: float | None = None,
+        bar_low: float | None = None,
+        leverage: float = 1.0,
         trailing_cfg: dict[str, float] | None = None,
+        funding_usdt: float = 0.0,
     ) -> PaperSignalPosition:
         if pos.status != "open" or market_price <= 0:
             return pos
-        pos.current_price = float(market_price)
-        pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(pos.side, pos.entry_price, market_price, pos.size_usdt)
 
-        # 1. Check SL / TP trigger against current stop_loss first
-        hit_reason = None
+        check_low = min(market_price, bar_low) if (bar_low is not None and bar_low > 0) else market_price
+        check_high = max(market_price, bar_high) if (bar_high is not None and bar_high > 0) else market_price
+
+        # 1. Isolated margin liquidation check (highest priority)
+        if leverage > 1.0 and pos.entry_price > 0:
+            liq_px = calc_liquidation_price(pos.side, pos.entry_price, leverage)
+            liquidated = (
+                (liq_px is not None and check_low <= liq_px)
+                if pos.side == "long"
+                else (liq_px is not None and check_high >= liq_px)
+            )
+            if liquidated and liq_px is not None:
+                self._finalize_close(
+                    pos,
+                    liq_px,
+                    "liquidation",
+                    is_maker_exit=False,
+                    funding_usdt=funding_usdt,
+                    liquidation_leverage=leverage,
+                )
+                self._db.flush()
+                return pos
+
+        # 2. Check SL / TP trigger against intrabar extremes (worst-case SL before TP)
+        hit_reason: str | None = None
+        fill_px: float = float(market_price)
+        is_maker_exit = False
+
         if pos.side == "long":
-            if pos.stop_loss and market_price <= pos.stop_loss:
-                hit_reason = "trailing_stop" if (pos.entry_price > 0 and pos.stop_loss > pos.entry_price) else "stop_loss"
-            elif pos.take_profit and market_price >= pos.take_profit:
+            if pos.stop_loss and check_low <= pos.stop_loss:
+                hit_reason = (
+                    "trailing_stop"
+                    if (pos.entry_price > 0 and pos.stop_loss > pos.entry_price)
+                    else "stop_loss"
+                )
+                raw_trigger = min(pos.stop_loss, market_price) if market_price <= pos.stop_loss else pos.stop_loss
+                fill_px = apply_execution_slippage(raw_trigger, pos.side, is_entry=False, is_maker=False)
+                is_maker_exit = False
+            elif pos.take_profit and check_high >= pos.take_profit:
                 hit_reason = "take_profit"
+                fill_px = max(pos.take_profit, market_price) if market_price >= pos.take_profit else pos.take_profit
+                is_maker_exit = True
         else:
-            if pos.stop_loss and market_price >= pos.stop_loss:
-                hit_reason = "trailing_stop" if (pos.entry_price > 0 and pos.stop_loss < pos.entry_price) else "stop_loss"
-            elif pos.take_profit and market_price <= pos.take_profit:
+            if pos.stop_loss and check_high >= pos.stop_loss:
+                hit_reason = (
+                    "trailing_stop"
+                    if (pos.entry_price > 0 and pos.stop_loss < pos.entry_price)
+                    else "stop_loss"
+                )
+                raw_trigger = max(pos.stop_loss, market_price) if market_price >= pos.stop_loss else pos.stop_loss
+                fill_px = apply_execution_slippage(raw_trigger, pos.side, is_entry=False, is_maker=False)
+                is_maker_exit = False
+            elif pos.take_profit and check_low <= pos.take_profit:
                 hit_reason = "take_profit"
+                fill_px = min(pos.take_profit, market_price) if market_price <= pos.take_profit else pos.take_profit
+                is_maker_exit = True
 
         if hit_reason:
-            self._finalize_close(pos, market_price, hit_reason)
+            self._finalize_close(
+                pos,
+                fill_px,
+                hit_reason,
+                is_maker_exit=is_maker_exit,
+                funding_usdt=funding_usdt,
+            )
             self._db.flush()
             return pos
 
-        # 2. Ratchet trailing stop in the profitable direction once unrealized return >= offset
+        # 3. Update unrealized PnL (includes entry fee + accrued funding)
+        pos.current_price = float(market_price)
+        pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(
+            pos.side,
+            pos.entry_price,
+            market_price,
+            pos.size_usdt,
+            funding_usdt=funding_usdt,
+            include_exit_fee=False,
+        )
+
+        # 4. Ratchet trailing stop in the profitable direction using intrabar peak once unrealized return >= offset
         if trailing_cfg and pos.entry_price > 0:
             offset = float(trailing_cfg.get("offset") or 0.0)
             dist = max(0.002, float(trailing_cfg.get("distance") or 0.025))
-            raw_ret = (market_price - pos.entry_price) / pos.entry_price
+            peak_px = check_high if pos.side == "long" else check_low
+            raw_ret = (peak_px - pos.entry_price) / pos.entry_price
             signed_ret = -raw_ret if pos.side == "short" else raw_ret
             if signed_ret >= offset:
                 if pos.side == "long":
-                    cand_sl = round(market_price * (1.0 - dist), 6)
+                    cand_sl = round(peak_px * (1.0 - dist), 6)
                     if pos.stop_loss is None or cand_sl > pos.stop_loss:
                         pos.stop_loss = cand_sl
                 else:
-                    cand_sl = round(market_price * (1.0 + dist), 6)
+                    cand_sl = round(peak_px * (1.0 + dist), 6)
                     if pos.stop_loss is None or cand_sl < pos.stop_loss:
                         pos.stop_loss = cand_sl
 
@@ -379,17 +810,50 @@ class PaperSignalService:
         if pos is None:
             raise ValueError(f"No open paper position for signal {signal_id}")
 
-        px = exit_price or self._fetch_live_price(pos.symbol) or pos.current_price
-        self._finalize_close(pos, float(px), reason)
+        raw_px = float(exit_price or self._fetch_live_price(pos.symbol) or pos.current_price)
+        is_maker_exit = reason in ("take_profit", "ladder_partial_tp")
+        fill_px = apply_execution_slippage(raw_px, pos.side, is_entry=False, is_maker=is_maker_exit)
+        funding_usdt = get_position_funding_usdt(self._db, pos.tenant_id, str(pos.id))
+        self._finalize_close(
+            pos,
+            fill_px,
+            reason,
+            is_maker_exit=is_maker_exit,
+            funding_usdt=funding_usdt,
+        )
         self._db.flush()
         return pos
 
-    def _finalize_close(self, pos: PaperSignalPosition, exit_price: float, reason: str) -> None:
+    def _finalize_close(
+        self,
+        pos: PaperSignalPosition,
+        exit_price: float,
+        reason: str,
+        *,
+        is_maker_exit: bool = False,
+        funding_usdt: float = 0.0,
+        liquidation_leverage: float | None = None,
+    ) -> None:
         pos.status = "closed"
         pos.current_price = exit_price
         pos.exit_price = exit_price
         pos.exit_reason = reason
-        pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(pos.side, pos.entry_price, exit_price, pos.size_usdt)
+        if reason == "liquidation" and liquidation_leverage and liquidation_leverage > 1.0:
+            # Isolated margin liquidation loses full allocated margin (plus any net funding already settled)
+            isolated_margin = round(float(pos.size_usdt) / float(liquidation_leverage), 2)
+            pos.pnl_usdt = round(-isolated_margin, 2)
+            pos.pnl_pct = round((-isolated_margin / float(pos.size_usdt)) * 100.0, 4) if pos.size_usdt > 0 else -100.0
+        else:
+            exit_fee_rate = PAPER_MAKER_FEE_RATE if is_maker_exit else PAPER_TAKER_FEE_RATE
+            pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(
+                pos.side,
+                pos.entry_price,
+                exit_price,
+                pos.size_usdt,
+                exit_fee_rate=exit_fee_rate,
+                funding_usdt=funding_usdt,
+                include_exit_fee=True,
+            )
         pos.closed_at = datetime.now(timezone.utc)
 
         # Feed outcome back into ManipulationCaseRecord when originating from radar
@@ -427,20 +891,37 @@ class PaperSignalService:
         rows = q.order_by(PaperSignalPosition.opened_at.desc()).limit(limit).all()
 
         if refresh_prices:
-            price_cache = self._batch_fetch_prices(
-                [r.symbol for r in rows if r.status in ("open", "pending")]
-            )
-            trailing_map = self._load_deployment_trailing_configs(
-                [r for r in rows if r.status == "open"]
+            active_rows = [r for r in rows if r.status in ("open", "pending")]
+            active_syms = [r.symbol for r in active_rows]
+            price_cache = self._batch_fetch_prices(active_syms)
+            extrema_map = _fetch_binance_recent_1m_extrema(active_syms)
+            open_rows = [r for r in rows if r.status == "open"]
+            trailing_map = self._load_deployment_trailing_configs(open_rows)
+            from app.services.providers.categories.cex.paper import PaperBrokerService
+
+            lev_map = PaperBrokerService._resolve_position_leverages(self._db, open_rows)
+            funding_map = self._accrue_funding_for_open_positions(
+                open_rows, price_cache, tenant_id=tenant_id
             )
             for r in rows:
                 px = price_cache.get(r.symbol)
                 if not px or px <= 0:
                     continue
+                b_low, b_high = _extract_post_entry_extrema(
+                    extrema_map.get(r.symbol), r.opened_at or r.created_at
+                )
                 if r.status == "pending":
-                    self.evaluate_pending_order(r, float(px))
+                    self.evaluate_pending_order(r, float(px), bar_high=b_high, bar_low=b_low)
                 elif r.status == "open":
-                    self.mark_to_market(r, float(px), trailing_cfg=trailing_map.get(str(r.id)))
+                    self.mark_to_market(
+                        r,
+                        float(px),
+                        bar_high=b_high,
+                        bar_low=b_low,
+                        leverage=lev_map.get(str(r.id), 1.0),
+                        trailing_cfg=trailing_map.get(str(r.id)),
+                        funding_usdt=funding_map.get(str(r.id), 0.0),
+                    )
 
         return [self.to_dict(r) for r in rows]
 
@@ -511,9 +992,16 @@ class PaperSignalService:
         if not rows:
             return {"open": 0, "pending": 0, "filled": 0, "updated": 0, "closed": 0}
 
-        price_map = self._batch_fetch_prices([r.symbol for r in rows])
-        trailing_map = self._load_deployment_trailing_configs(
-            [r for r in rows if r.status == "open"]
+        active_syms = [r.symbol for r in rows]
+        price_map = self._batch_fetch_prices(active_syms)
+        extrema_map = _fetch_binance_recent_1m_extrema(active_syms)
+        open_rows = [r for r in rows if r.status == "open"]
+        trailing_map = self._load_deployment_trailing_configs(open_rows)
+        from app.services.providers.categories.cex.paper import PaperBrokerService
+
+        lev_map = PaperBrokerService._resolve_position_leverages(self._db, open_rows)
+        funding_map = self._accrue_funding_for_open_positions(
+            open_rows, price_map, tenant_id=tenant_id
         )
         open_count = 0
         pending_count = 0
@@ -522,16 +1010,27 @@ class PaperSignalService:
         closed = 0
         for r in rows:
             px = price_map.get(r.symbol)
+            b_low, b_high = _extract_post_entry_extrema(
+                extrema_map.get(r.symbol), r.opened_at or r.created_at
+            )
             if r.status == "pending":
                 pending_count += 1
-                if px and px > 0 and self.evaluate_pending_order(r, px):
+                if px and px > 0 and self.evaluate_pending_order(r, px, bar_high=b_high, bar_low=b_low):
                     filled += 1
                     open_count += 1
                     updated += 1
             elif r.status == "open":
                 open_count += 1
                 if px and px > 0:
-                    self.mark_to_market(r, px, trailing_cfg=trailing_map.get(str(r.id)))
+                    self.mark_to_market(
+                        r,
+                        px,
+                        bar_high=b_high,
+                        bar_low=b_low,
+                        leverage=lev_map.get(str(r.id), 1.0),
+                        trailing_cfg=trailing_map.get(str(r.id)),
+                        funding_usdt=funding_map.get(str(r.id), 0.0),
+                    )
                     updated += 1
                     if r.status == "closed":
                         closed += 1

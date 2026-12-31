@@ -259,21 +259,22 @@ def test_signal_paper_lifecycle_and_case_outcome_feedback(client: TestClient, se
     assert pos_resp.json()["positions"][0]["entry_price"] == 150.0
 
     # Close at +10% profit and verify manipulation case outcome updated + source stats reflect win
+    # Gross +10.0% ($100) minus 5bps taker entry fee ($0.50) and 2bps maker TP exit fee ($0.22) = $99.28 (9.928%)
     close_resp = client.post(f"/api/v2/signals/{sig_id}/close-paper", json={"exit_price": 165.0, "reason": "take_profit"})
     assert close_resp.status_code == 200
-    assert close_resp.json()["pnl_pct"] == 10.0
-    assert close_resp.json()["pnl_usdt"] == 100.0
+    assert abs(close_resp.json()["pnl_pct"] - 9.928) < 0.01
+    assert abs(close_resp.json()["pnl_usdt"] - 99.28) < 0.05
 
     session.expire_all()
     refreshed_case = session.get(ManipulationCaseRecord, case.id)
     assert refreshed_case.outcome["paper_verified"] is True
-    assert refreshed_case.outcome["paper_pnl_pct"] == 10.0
+    assert abs(refreshed_case.outcome["paper_pnl_pct"] - 9.928) < 0.01
 
     stats_resp = client.get("/api/v2/signals/source-stats")
     assert stats_resp.status_code == 200
     radar_stats = [s for s in stats_resp.json()["sources"] if s["source_type"] == "manipulation_radar"][0]
     assert radar_stats["win_rate_pct"] == 100.0
-    assert radar_stats["total_pnl_usdt"] == 100.0
+    assert abs(radar_stats["total_pnl_usdt"] - 99.28) < 0.05
 
 
 def test_tenant_owner_can_view_own_orders_and_trade_review_only(client: TestClient, session, monkeypatch):
