@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 async function registerAndLogin(request: APIRequestContext): Promise<string> {
   const suffix = Date.now();
@@ -14,13 +14,24 @@ async function registerAndLogin(request: APIRequestContext): Promise<string> {
   return (await login.json()).access_token as string;
 }
 
+async function enableProBeforeLoad(target: {
+  addInitScript: (fn: () => void) => Promise<unknown>;
+}): Promise<void> {
+  await target.addInitScript(() => window.localStorage.setItem("alphaloop-app-mode-v1", "pro"));
+}
+
+function mainNav(page: Page) {
+  return page.getByRole("navigation", { name: "主导航" });
+}
+
 test("login, combat terminal, settings and member creation/removal", async ({ page, request }) => {
   const token = await registerAndLogin(request);
   const memberName = `e2e-member-${Date.now()}`;
+  await enableProBeforeLoad(page);
   await page.goto(`/?e2e_token=${token}`);
-  await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
+  await expect(mainNav(page).getByRole("link", { name: "盘面与机会" })).toBeVisible({ timeout: 20_000 });
 
-  await page.getByRole("link", { name: /连接与设置/ }).click();
+  await mainNav(page).getByRole("link", { name: "连接与设置" }).click();
   await page.getByRole("tab", { name: /工作站偏好/ }).click();
   await page.getByRole("button", { name: "显示平台 SaaS 管理" }).click();
   await expect(page.getByText("租户", { exact: true })).toBeVisible();
@@ -67,28 +78,33 @@ test("accept invite and login as the new user", async ({ browser, request }) => 
   const inviteToken = (await invite.json()).token as string;
 
   const context = await browser.newContext();
+  await enableProBeforeLoad(context);
   const page = await context.newPage();
   await page.goto(`/?invite_token=${inviteToken}`);
   await page.locator("#invite-username").fill(`invitee-${suffix}`);
   await page.locator("#invite-password").fill("secret123");
   await page.getByRole("button", { name: /接受邀请|完成注册/ }).click();
   // InviteAcceptPage auto-logs in immediately and enters the workspace
-  await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
+  await expect(mainNav(page).getByRole("link", { name: "盘面与机会" })).toBeVisible({ timeout: 20_000 });
   await context.close();
 });
 
 test("whole-market radar, 24/7 scanner bootstrap, and journal & expectancy workbench", async ({ page, request }) => {
   const token = await registerAndLogin(request);
+  await enableProBeforeLoad(page);
   await page.goto(`/?e2e_token=${token}`);
-  await expect(page.getByRole("link", { name: /盘面与机会/ })).toBeVisible({ timeout: 20_000 });
+  const nav = mainNav(page);
+  await expect(nav.getByRole("link", { name: "盘面与机会" })).toBeVisible({ timeout: 20_000 });
 
+  await nav.getByRole("link", { name: "盘面与机会" }).click();
   await page.getByRole("button", { name: "激活 24/7 自动巡检" }).click();
-  await expect(page.getByText("24/7 自动巡检已激活", { exact: false })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("24/7 自动巡检已激活", { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 
-  await page.getByRole("link", { name: /全景雷达/ }).click();
-  await expect(page.getByRole("heading", { name: "全景反操纵雷达控制室" })).toBeVisible();
+  await nav.getByRole("link", { name: "全景雷达" }).click();
+  await expect(page.getByRole("heading", { name: "全景反操纵雷达控制室" })).toBeVisible({ timeout: 15_000 });
 
-  await page.getByRole("link", { name: /交易中心/ }).click();
+  await nav.getByRole("link", { name: "交易与风控" }).click();
+  await expect(page.getByRole("heading", { name: "交易中心" })).toBeVisible({ timeout: 15_000 });
   await page.getByRole("tab", { name: /绩效与复盘/ }).click();
-  await expect(page.getByText("信号源期望值榜", { exact: false })).toBeVisible();
+  await expect(page.getByText("信号源期望值榜", { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 });

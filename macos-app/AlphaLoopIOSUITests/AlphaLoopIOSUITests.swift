@@ -1,6 +1,7 @@
 import XCTest
 
 final class AlphaLoopIOSUITests: XCTestCase {
+    @MainActor
     func testLoginAndFourTabQuantNavigation() {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -35,10 +36,16 @@ final class AlphaLoopIOSUITests: XCTestCase {
         settingsBtn.tap()
 
         XCTAssertTrue(app.staticTexts["账户与租户"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["iOS 原生能力"].waitForExistence(timeout: 10))
+        let nativeSection = app.staticTexts["iOS 原生能力"]
+        for _ in 0..<4 {
+            if nativeSection.exists { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(nativeSection.waitForExistence(timeout: 10))
     }
 
     /// Captures full-resolution real iOS 26 Simulator screenshots for visual inspection before release.
+    @MainActor
     func testCaptureSimulatorPreviews() {
         let app = XCUIApplication()
         app.launchArguments = [
