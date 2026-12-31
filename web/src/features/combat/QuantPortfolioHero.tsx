@@ -114,9 +114,9 @@ export function QuantPortfolioHero({
     (paperAccount?.closed_count ?? 0) > 0;
   const hasLiveAccount =
     !isPaperMode && (equity > 0 || openLivePositionsCount > 0 || equityCurve.length >= 2);
-  const paperEquity = paperAccount?.equity ?? 100_000;
-  const paperTotalPnl = paperAccount?.total_pnl ?? 0;
-  const paperCash = paperAccount?.cash ?? paperEquity;
+  const paperEquity: number | null = paperAccount?.equity ?? null;
+  const paperTotalPnl: number | null = paperAccount?.total_pnl ?? null;
+  const paperCash: number | null = paperAccount?.cash ?? paperEquity;
   const paperPendingCount = paperAccount?.pending_count ?? 0;
   const effectivePaperWin = paperAccount?.win_rate_pct ?? (avgPaperWin > 0 ? avgPaperWin : null);
 
@@ -213,21 +213,27 @@ export function QuantPortfolioHero({
                 </Link>
               </div>
               <div className="flex flex-wrap items-baseline gap-3">
-                <AnimatedNumber
-                  value={paperEquity}
-                  prefix="$"
-                  decimals={2}
-                  formatLocale
-                  className="font-display text-[34px] font-bold leading-none tracking-[-0.04em] text-text"
-                />
-                <span
-                  className={cn(
-                    "tnum font-mono text-[13px] font-semibold",
-                    paperTotalPnl >= 0 ? "text-bull" : "text-bear"
-                  )}
-                >
-                  {formatSignedCurrency(paperTotalPnl, "$", 2)} 累计盈亏
-                </span>
+                {paperEquity != null ? (
+                  <AnimatedNumber
+                    value={paperEquity}
+                    prefix="$"
+                    decimals={2}
+                    formatLocale
+                    className="font-display text-[34px] font-bold leading-none tracking-[-0.04em] text-text"
+                  />
+                ) : (
+                  <div className="h-[34px] w-36 animate-pulse rounded bg-surface-2" />
+                )}
+                {paperTotalPnl != null && (
+                  <span
+                    className={cn(
+                      "tnum font-mono text-[13px] font-semibold",
+                      paperTotalPnl >= 0 ? "text-bull" : "text-bear"
+                    )}
+                  >
+                    {formatSignedCurrency(paperTotalPnl, "$", 2)} 累计盈亏
+                  </span>
+                )}
               </div>
             </div>
 
@@ -236,7 +242,9 @@ export function QuantPortfolioHero({
                 <div>
                   <div className="text-[11px] text-text-3">可用余额</div>
                   <div className="tnum mt-0.5 font-mono text-[14px] font-semibold text-text">
-                    ${paperCash.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                    {paperCash != null
+                      ? `$${paperCash.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+                      : "--"}
                   </div>
                 </div>
                 <div>
@@ -271,7 +279,9 @@ export function QuantPortfolioHero({
             <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
               <span className="inline-flex items-center gap-1.5 font-medium text-text-2">
                 <ShieldCheck className="size-3.5 text-bull" />
-                模拟账本就绪（初始 ${paperEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}）· 反操纵风控守护中
+                {paperEquity != null
+                  ? `模拟账本就绪（当前 $${paperEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}）· 反操纵风控守护中`
+                  : "模拟账本同步中… · 反操纵风控守护中"}
               </span>
               <div className="flex items-center gap-3">
                 <Link to="/trade?tab=execution&desk=positions" className="text-[12px] font-medium text-accent-text hover:underline">

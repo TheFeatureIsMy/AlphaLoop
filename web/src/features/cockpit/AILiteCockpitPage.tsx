@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Activity,
+  AlertTriangle,
   ArrowUpRight,
   BarChart3,
   Cpu,
@@ -124,59 +125,6 @@ function computeUnderwaterSeries(series: ChartPoint[], initialPeak = -Infinity):
   });
 }
 
-/** Build deterministic 30-day multi-strategy preview sandbox series (Composer-style zero-state exploration) */
-function buildSandboxPreview(baseEquity: number): {
-  equity: ChartPoint[];
-  benchmark: ChartPoint[];
-} {
-  const base = baseEquity > 0 ? baseEquity : 100000;
-  // Smooth realistic quant portfolio progression vs volatile BTC benchmark
-  const stratDailyRets = [
-    0.004, 0.009, -0.003, 0.012, 0.006, -0.008, -0.005, 0.011, 0.014, 0.003,
-    -0.004, 0.008, 0.015, -0.011, -0.009, -0.004, 0.009, 0.013, 0.007, 0.005,
-    -0.006, 0.011, 0.009, 0.004, -0.003, 0.008, 0.012, -0.005, 0.007, 0.009,
-  ];
-  const benchDailyRets = [
-    0.012, -0.018, -0.014, 0.022, 0.005, -0.026, -0.015, 0.019, 0.011, -0.008,
-    -0.019, 0.014, 0.024, -0.031, -0.017, 0.008, 0.012, 0.018, -0.011, 0.006,
-    -0.022, 0.019, 0.009, -0.007, -0.012, 0.015, 0.013, -0.014, 0.009, 0.004,
-  ];
-
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-
-  let sVal = base;
-  let bVal = base;
-  const equity: ChartPoint[] = [];
-  const benchmark: ChartPoint[] = [];
-
-  for (let i = 0; i < stratDailyRets.length; i++) {
-    const d = new Date(today.getTime() - (stratDailyRets.length - 1 - i) * 86_400_000);
-    const iso = d.toISOString().slice(0, 10);
-    if (i > 0) {
-      sVal = sVal * (1 + stratDailyRets[i]);
-      bVal = bVal * (1 + benchDailyRets[i]);
-    }
-    equity.push({ date: iso, value: Number(sVal.toFixed(2)) });
-    benchmark.push({ date: iso, value: Number(bVal.toFixed(2)) });
-  }
-  return { equity, benchmark };
-}
-
-/** Synthesize normalized reference overlay aligned to real equity dates when user toggles reference curve */
-function buildAlignedBenchmark(series: ChartPoint[]): ChartPoint[] {
-  if (series.length < 2) return [];
-  const startVal = series[0].value;
-  let cur = startVal;
-  return series.map((pt, idx) => {
-    if (idx === 0) return { date: pt.date, value: startVal };
-    // Deterministic subtle reference drift so comparison line stays aligned without mock noise
-    const wave = Math.sin(idx * 0.65) * 0.008 + Math.cos(idx * 0.25) * 0.004;
-    cur = Math.max(startVal * 0.6, cur * (1 + wave));
-    return { date: pt.date, value: Number(cur.toFixed(2)) };
-  });
-}
-
 function sliceByRange(series: ChartPoint[], range: RangeWindow): ChartPoint[] {
   if (range === "ALL" || series.length <= 2) return series;
   const count = range === "7D" ? 7 : range === "30D" ? 30 : 90;
@@ -189,13 +137,12 @@ function DualEquityDrawdownStage({
   underwater,
   currentDrawdownPct,
   maxDrawdownPct,
-  benchmarkSeries,
-  showBenchmark,
   baselineEquity,
   maxDrawdownLimit,
   isCyber,
-  sandboxActive,
-  onEnableSandbox,
+  loading,
+  errorMessage,
+  onRetry,
   hover,
   onHover,
 }: {
@@ -203,21 +150,62 @@ function DualEquityDrawdownStage({
   underwater: ChartPoint[];
   currentDrawdownPct: number;
   maxDrawdownPct: number;
-  benchmarkSeries: ChartPoint[];
-  showBenchmark: boolean;
-  baselineEquity: number;
+  baselineEquity: number | null;
   maxDrawdownLimit: number;
   isCyber: boolean;
-  sandboxActive: boolean;
-  onEnableSandbox: () => void;
+  loading: boolean;
+  errorMessage: string | null;
+  onRetry: () => void;
   hover: EquityChartHover | null;
   onHover: (h: EquityChartHover | null) => void;
 }) {
+  if (errorMessage && series.length < 2) {
+    return (
+      <div
+        className={cn(
+          "flex h-[322px] flex-col items-center justify-center gap-3 border border-bear/35 bg-bear-soft/35 px-6 text-center",
+          isCyber ? "rounded-[4px]" : "rounded-[10px]"
+        )}
+      >
+        <AlertTriangle className="size-6 text-bear" />
+        <div className="space-y-1">
+          <div className="text-[13.5px] font-bold text-text">账户与净值数据获取失败</div>
+          <p className="max-w-md font-mono text-[11.5px] text-text-2">{errorMessage}</p>
+        </div>
+        <VoltButton size="sm" variant="secondary" icon={<RefreshCw />} onClick={onRetry}>
+          重新加载
+        </VoltButton>
+      </div>
+    );
+  }
+
+  if (loading && series.length < 2) {
+    return (
+      <div className="flex flex-col gap-2">
+        <div
+          className={cn(
+            "flex h-[236px] flex-col items-center justify-center gap-2 border border-border bg-surface px-4",
+            isCyber ? "rounded-[4px]" : "rounded-[10px]"
+          )}
+        >
+          <RefreshCw className="size-4 animate-spin text-accent-text" />
+          <span className="font-mono text-[11.5px] text-text-3">正在拉取真实账户净值曲线…</span>
+        </div>
+        <div
+          className={cn(
+            "h-[68px] animate-pulse border border-border bg-surface/70",
+            isCyber ? "rounded-[4px]" : "rounded-[8px]"
+          )}
+        />
+      </div>
+    );
+  }
 
   if (series.length < 2) {
-    const base = baselineEquity > 0 ? baselineEquity : 100000;
-    const targetUp = base * 1.05;
-    const riskFloor = base * (1 - Math.min(maxDrawdownLimit, 15) / 100);
+    const hasBase = baselineEquity != null && baselineEquity > 0;
+    const base = hasBase ? baselineEquity : 0;
+    const targetUp = hasBase ? base * 1.05 : 0;
+    const riskFloor = hasBase ? base * (1 - Math.min(maxDrawdownLimit, 15) / 100) : 0;
     const fmtK = (v: number) =>
       v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${v.toFixed(0)}`;
 
@@ -249,8 +237,10 @@ function DualEquityDrawdownStage({
           </div>
 
           <div className="pointer-events-none relative z-10 flex items-center justify-between font-mono text-[10px]">
-            <span className="text-bull/90 tnum">目标收益带 (+5.0% · {fmtK(targetUp)})</span>
-            <span className="text-text-3 tnum">{fmtK(targetUp)}</span>
+            <span className="text-bull/90 tnum">
+              {hasBase ? `目标收益带 (+5.0% · ${fmtK(targetUp)})` : "目标收益带 (+5.0%)"}
+            </span>
+            <span className="text-text-3 tnum">{hasBase ? fmtK(targetUp) : "--"}</span>
           </div>
 
           <div className="relative z-10 flex flex-col items-center justify-center gap-2.5 text-center">
@@ -261,40 +251,45 @@ function DualEquityDrawdownStage({
               )}
             >
               <span className="volt-led-bull" />
-              <span>初始净值基线 {formatUsd(base)} · 策略首笔成交后自动绘制真实组合曲线</span>
+              <span>
+                {hasBase
+                  ? `真实净值基线 ${formatUsd(base)} · 积累 2 个交易日快照后自动绘制曲线`
+                  : "暂无历史净值快照 · 策略产生交易与快照后将自动绘制真实曲线"}
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={onEnableSandbox}
+              <Link
+                to="/factory"
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 border border-accent/40 bg-accent-soft px-3 py-1 font-mono text-[11px] font-bold text-accent-text transition hover:bg-accent hover:text-on-accent",
+                  "inline-flex items-center gap-1 border border-accent/40 bg-accent-soft px-3 py-1 font-mono text-[11px] font-bold text-accent-text no-underline transition hover:bg-accent hover:text-on-accent",
                   isCyber ? "rounded-[3px]" : "rounded-[7px]"
                 )}
               >
-                <Sparkles className="size-3" />
-                <span>加载 30D 演示组合曲线预览</span>
-              </button>
+                <span>前往策略工坊</span>
+                <ArrowUpRight className="size-3" />
+              </Link>
               <Link
-                to="/factory"
+                to="/trade?tab=deployments"
                 className={cn(
                   "inline-flex items-center gap-1 border border-border bg-card px-3 py-1 font-mono text-[11px] font-semibold text-text-2 no-underline transition hover:border-border-hover hover:text-text",
                   isCyber ? "rounded-[3px]" : "rounded-[7px]"
                 )}
               >
-                <span>去创建策略</span>
+                <span>查看托管运行</span>
                 <ArrowUpRight className="size-3" />
               </Link>
             </div>
           </div>
 
           <div className="pointer-events-none relative z-10 flex items-center justify-between font-mono text-[10px]">
-            <span className="text-bear/90 tnum">风控回撤红线 (-{maxDrawdownLimit}% · {fmtK(riskFloor)})</span>
+            <span className="text-bear/90 tnum">
+              {hasBase ? `风控回撤红线 (-${maxDrawdownLimit}% · ${fmtK(riskFloor)})` : `风控回撤红线 (-${maxDrawdownLimit}%)`}
+            </span>
             <div className="flex items-center gap-4 text-text-3">
               <span>T-0</span>
               <span>NOW</span>
-              <span className="tnum">{fmtK(riskFloor)}</span>
+              <span className="tnum">{hasBase ? fmtK(riskFloor) : "--"}</span>
             </div>
           </div>
         </div>
@@ -327,17 +322,10 @@ function DualEquityDrawdownStage({
 
   const positive = series[series.length - 1].value >= series[0].value;
   const primaryVal = hover?.values.primary;
-  const overlayVal = hover?.values.overlay;
-  const startPrimary = series[0].value;
-  const startBench = benchmarkSeries[0]?.value ?? startPrimary;
-  const alphaPct =
-    primaryVal != null && overlayVal != null && startPrimary > 0 && startBench > 0
-      ? ((primaryVal - startPrimary) / startPrimary - (overlayVal - startBench) / startBench) * 100
-      : null;
 
   return (
     <div className="flex flex-col gap-2">
-      {/* Upper Chart: Portfolio Equity + Optional Benchmark Overlay */}
+      {/* Upper Chart: Portfolio Equity */}
       <div
         className={cn(
           "relative overflow-hidden border border-border bg-surface",
@@ -349,31 +337,13 @@ function DualEquityDrawdownStage({
             <div className="inline-flex items-center gap-2.5 rounded-[6px] border border-border bg-card/95 px-2.5 py-1 backdrop-blur-md">
               <span className="text-text-3">{hover.date}</span>
               <strong className="text-text tnum">{formatUsd(primaryVal)}</strong>
-              {showBenchmark && overlayVal != null && (
-                <>
-                  <span className="text-text-3">·</span>
-                  <span className="text-accent-text tnum">基准 {formatUsd(overlayVal)}</span>
-                  {alphaPct != null && (
-                    <span className={cn("font-bold tnum", alphaPct >= 0 ? "text-bull" : "text-bear")}>
-                      α {alphaPct >= 0 ? "+" : ""}
-                      {alphaPct.toFixed(2)}%
-                    </span>
-                  )}
-                </>
-              )}
             </div>
           ) : (
             <div className="inline-flex items-center gap-2 rounded-[6px] border border-border/80 bg-card/85 px-2.5 py-0.5 text-[10px] text-text-3">
               <span className="inline-flex items-center gap-1 text-text-2">
                 <i className={cn("inline-block h-0.5 w-2.5", positive ? "bg-bull" : "bg-bear")} />
-                {sandboxActive ? "30D 演示组合" : "组合净值"}
+                组合净值
               </span>
-              {showBenchmark && (
-                <span className="inline-flex items-center gap-1 text-accent-text">
-                  <i className="inline-block h-0.5 w-2.5 border-t border-dashed border-accent" />
-                  演示参考线
-                </span>
-              )}
             </div>
           )}
         </div>
@@ -381,7 +351,7 @@ function DualEquityDrawdownStage({
         <EquityChartV5
           mode="equity"
           primaryData={series}
-          overlayData={showBenchmark ? benchmarkSeries : []}
+          overlayData={[]}
           positive={positive}
           height={236}
           valueSuffix=""
@@ -428,8 +398,6 @@ export default function AILiteCockpitPage() {
   const [detailTab, setDetailTab] = useState<DetailTab>("positions");
   const [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("equity");
   const [rangeWindow, setRangeWindow] = useState<RangeWindow>("30D");
-  const [showBenchmark, setShowBenchmark] = useState(false);
-  const [sandboxPreview, setSandboxPreview] = useState(false);
   const [chartHover, setChartHover] = useState<EquityChartHover | null>(null);
   const [pulseTick, setPulseTick] = useState(0);
 
@@ -438,12 +406,30 @@ export default function AILiteCockpitPage() {
     accountMode === "live" ? "live" : accountMode === "broker_demo" ? "broker_demo" : "paper";
 
   const { data: copilotState } = useCopilotState();
-  const { data: paperAccount } = usePaperBrokerAccount();
-  const { data: dashboard } = useDashboard();
+  const {
+    data: paperAccount,
+    isLoading: paperAccountLoading,
+    isError: paperAccountIsError,
+    error: paperAccountErr,
+    refetch: refetchPaperAccount,
+  } = usePaperBrokerAccount();
+  const {
+    data: dashboard,
+    isLoading: dashboardLoading,
+    isError: dashboardIsError,
+    error: dashboardErr,
+    refetch: refetchDashboard,
+  } = useDashboard();
   const { data: globalStatus } = useGlobalStatus();
   const { data: readiness } = useLiveReadiness();
   const { data: eqCurve } = useEquityCurve();
-  const { data: journalOverview } = useJournalOverview(effectiveAccountMode);
+  const {
+    data: journalOverview,
+    isLoading: journalLoading,
+    isError: journalIsError,
+    error: journalErr,
+    refetch: refetchJournal,
+  } = useJournalOverview(effectiveAccountMode);
   const { data: deploymentsResp, isLoading: depsLoading } = useStrategyDeployments();
   const { data: paperOpenResp } = usePaperSignalPositions("open");
   const { data: paperPendingResp } = usePaperSignalPositions("pending");
@@ -460,14 +446,32 @@ export default function AILiteCockpitPage() {
   const activeDepCount = deployments.filter((d) => d.status === "active").length;
   const pendingApprovalCount = copilotState?.pending_actions.length ?? 0;
 
-  const realEquity = isPaper
-    ? paperAccount?.equity ?? journalOverview?.summary.paper_equity_usd ?? 100000
-    : dashboard?.account?.equity ?? journalOverview?.summary.broker_equity_usd ?? 0;
+  const realEquity: number | null = isPaper
+    ? (paperAccount?.equity ?? journalOverview?.summary.paper_equity_usd ?? null)
+    : (dashboard?.account?.equity ?? journalOverview?.summary.broker_equity_usd ?? null);
+
+  const accountLoading =
+    realEquity == null && (isPaper ? paperAccountLoading || journalLoading : dashboardLoading || journalLoading);
+  const accountErrorObj = isPaper
+    ? (paperAccountIsError ? paperAccountErr : journalIsError ? journalErr : null)
+    : (dashboardIsError ? dashboardErr : journalIsError ? journalErr : null);
+  const accountErrorMessage =
+    realEquity == null && accountErrorObj
+      ? (accountErrorObj instanceof Error ? accountErrorObj.message : "请检查网络或后端服务状态")
+      : null;
+
+  const handleRetryAccount = () => {
+    void refetchPaperAccount();
+    void refetchJournal();
+    void refetchDashboard();
+  };
 
   const realPnl = isPaper
-    ? paperAccount?.total_pnl ?? journalOverview?.summary.total_realized_pnl_usd ?? 0
+    ? paperAccount?.total_pnl ?? journalOverview?.summary.total_realized_pnl_usd ?? null
     : journalOverview?.summary.daily_pnl_usd ??
-      ((dashboard?.account?.equity ?? 0) * (dashboard?.account?.today_pnl_pct ?? 0)) / 100;
+      (dashboard?.account?.equity != null
+        ? (dashboard.account.equity * (dashboard.account.today_pnl_pct ?? 0)) / 100
+        : null);
 
   const realizedPnl =
     paperAccount?.realized_pnl ?? journalOverview?.summary.total_realized_pnl_usd ?? 0;
@@ -522,16 +526,11 @@ export default function AILiteCockpitPage() {
     Math.abs(Number(journalOverview?.summary.drawdown_pct ?? 0))
   );
 
-  const sandboxBundle = useMemo(() => buildSandboxPreview(realEquity), [realEquity]);
-  const usingSandbox = sandboxPreview && realChartSeries.length < 2;
-
   const activeSeries = useMemo(() => {
-    const raw = usingSandbox ? sandboxBundle.equity : realChartSeries;
-    return sliceByRange(raw, rangeWindow);
-  }, [usingSandbox, sandboxBundle, realChartSeries, rangeWindow]);
+    return sliceByRange(realChartSeries, rangeWindow);
+  }, [realChartSeries, rangeWindow]);
 
   const activeUnderwater = useMemo<ChartPoint[]>(() => {
-    if (usingSandbox) return computeUnderwaterSeries(activeSeries);
     const startDate = activeSeries[0]?.date;
     let priorPeak = -Infinity;
     if (startDate) {
@@ -540,36 +539,14 @@ export default function AILiteCockpitPage() {
       }
     }
     return computeUnderwaterSeries(activeSeries, priorPeak);
-  }, [usingSandbox, activeSeries, realChartSeries]);
+  }, [activeSeries, realChartSeries]);
 
-  const activeBenchmark = useMemo(() => {
-    if (!showBenchmark) return [];
-    if (usingSandbox) return sliceByRange(sandboxBundle.benchmark, rangeWindow);
-    return buildAlignedBenchmark(activeSeries);
-  }, [showBenchmark, usingSandbox, sandboxBundle, rangeWindow, activeSeries]);
-
-  const totalEquity = usingSandbox
-    ? sandboxBundle.equity[sandboxBundle.equity.length - 1].value
-    : realEquity;
-  const totalPnl = usingSandbox
-    ? totalEquity - sandboxBundle.equity[0].value
-    : realPnl;
+  const totalEquity = realEquity ?? 0;
+  const totalPnl = realPnl ?? 0;
   const returnPct =
-    totalEquity > 0 ? (totalPnl / Math.max(totalEquity - totalPnl, 1)) * 100 : 0;
-
-  const benchmarkReturnPct = useMemo(() => {
-    if (activeBenchmark.length < 2) return null;
-    const first = activeBenchmark[0].value;
-    const last = activeBenchmark[activeBenchmark.length - 1].value;
-    if (first <= 0) return null;
-    return ((last - first) / first) * 100;
-  }, [activeBenchmark]);
-
-  const sandboxMaxDd = useMemo(() => {
-    if (!usingSandbox) return 0;
-    const u = computeUnderwaterSeries(sandboxBundle.equity);
-    return Math.abs(Math.min(...u.map((x) => x.value), 0));
-  }, [usingSandbox, sandboxBundle]);
+    realEquity != null && realEquity > 0 && realPnl != null
+      ? (realPnl / Math.max(realEquity - realPnl, 1)) * 100
+      : null;
 
   const realCurveMaxDd = useMemo(() => {
     if (realChartSeries.length < 2) return 0;
@@ -577,14 +554,13 @@ export default function AILiteCockpitPage() {
     return Math.abs(Math.min(...u.map((x) => x.value), 0));
   }, [realChartSeries]);
 
-  const realMaxDrawdown = Math.max(
+  const maxDrawdown = Math.max(
     realCurrentDrawdown,
     Math.max(0, Number(journalOverview?.summary.max_drawdown_pct ?? 0)),
     realCurveMaxDd
   );
-  const maxDrawdown = usingSandbox ? sandboxMaxDd : realMaxDrawdown;
-  const currentDrawdown = usingSandbox ? sandboxMaxDd : realCurrentDrawdown;
-  const winRate = usingSandbox ? 64.3 : realWinRate;
+  const currentDrawdown = realCurrentDrawdown;
+  const winRate = realWinRate;
 
   const safetyHeadroomPct = Math.round(
     Math.max(
@@ -690,7 +666,6 @@ export default function AILiteCockpitPage() {
   }, [journalOverview, paperClosedResp]);
 
   const profitFactor = useMemo(() => {
-    if (usingSandbox) return 2.18;
     let grossWin = 0;
     let grossLoss = 0;
     for (const f of recentDeals) {
@@ -699,7 +674,7 @@ export default function AILiteCockpitPage() {
     }
     if (grossLoss <= 0) return grossWin > 0 ? grossWin : null;
     return grossWin / grossLoss;
-  }, [recentDeals, usingSandbox]);
+  }, [recentDeals]);
 
   /** Bitsgap-style Capital Allocation & Hyperliquid Net Exposure */
   const allocationStats = useMemo(() => {
@@ -882,6 +857,18 @@ export default function AILiteCockpitPage() {
 
       {/* Main Institutional Quant Cockpit */}
       <div className="mx-auto flex w-full max-w-[1480px] flex-1 flex-col gap-3.5 px-4 py-3.5 pb-20 lg:px-6">
+        {accountErrorMessage && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bear/35 bg-bear-soft/45 px-4 py-2.5 text-[12px]">
+            <div className="flex items-center gap-2 text-bear">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>账户数据暂时无法获取：{accountErrorMessage}</span>
+            </div>
+            <VoltButton size="sm" variant="secondary" icon={<RefreshCw />} onClick={handleRetryAccount}>
+              重新加载
+            </VoltButton>
+          </div>
+        )}
+
         {/* ── 0. QUANTCONNECT / FEY COMPACT RUNTIME STATISTICS STRIP (~74px, ZERO BLOATED CARDS) ── */}
         <VoltCard className="relative overflow-hidden">
           <div
@@ -898,31 +885,32 @@ export default function AILiteCockpitPage() {
             <div className="flex flex-col justify-between px-4 py-3">
               <div className="flex items-center justify-between gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-3">
                 <span>{isPaper ? "模拟账户权益" : "实盘账户权益"}</span>
-                {usingSandbox && (
-                  <span className={cn("bg-accent-soft px-1 py-0.2 text-[9px] text-accent-text", badgeRadius)}>
-                    演示
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-1.5">
+                {accountLoading ? (
+                  <div className="h-[22px] w-24 animate-pulse rounded bg-surface-2" />
+                ) : realEquity == null ? (
+                  <span className="font-mono text-[16px] font-bold text-bear">获取失败</span>
+                ) : (
+                  <span className="font-display text-[19px] leading-none font-extrabold tracking-tight text-text tnum">
+                    <CountUp to={realEquity} prefix="$" decimals={2} separator="," duration={0.55} />
                   </span>
                 )}
               </div>
-              <div className="mt-1.5 flex items-baseline gap-1.5">
-                <span className="font-display text-[19px] leading-none font-extrabold tracking-tight text-text tnum">
-                  <CountUp to={totalEquity} prefix="$" decimals={2} separator="," duration={0.55} />
-                </span>
-              </div>
               <div className="mt-1 flex items-center gap-1.5 font-mono text-[10px] tnum">
-                <span
-                  className={cn(
-                    "font-bold",
-                    returnPct >= 0 ? "text-bull" : "text-bear"
-                  )}
-                >
-                  {returnPct >= 0 ? "+" : ""}
-                  {returnPct.toFixed(2)}%
-                </span>
-                {benchmarkReturnPct != null && showBenchmark && (
-                  <span className="text-text-3">
-                    vs 参考 {benchmarkReturnPct >= 0 ? "+" : ""}
-                    {benchmarkReturnPct.toFixed(1)}%
+                {accountLoading ? (
+                  <span className="text-text-3">同步中…</span>
+                ) : returnPct == null ? (
+                  <span className="text-text-3">--</span>
+                ) : (
+                  <span
+                    className={cn(
+                      "font-bold",
+                      returnPct >= 0 ? "text-bull" : "text-bear"
+                    )}
+                  >
+                    {returnPct >= 0 ? "+" : ""}
+                    {returnPct.toFixed(2)}%
                   </span>
                 )}
               </div>
@@ -933,18 +921,24 @@ export default function AILiteCockpitPage() {
               <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-text-3">
                 {isPaper ? "组合净盈亏" : "今日组合盈亏"}
               </span>
-              <div
-                className={cn(
-                  "mt-1.5 font-display text-[19px] leading-none font-extrabold tracking-tight tnum",
-                  totalPnl >= 0 ? "text-bull" : "text-bear"
-                )}
-              >
-                {formatSignedUsd(totalPnl)}
-              </div>
+              {accountLoading ? (
+                <div className="mt-1.5 h-[22px] w-20 animate-pulse rounded bg-surface-2" />
+              ) : realPnl == null ? (
+                <div className="mt-1.5 font-mono text-[16px] font-bold text-text-3">--</div>
+              ) : (
+                <div
+                  className={cn(
+                    "mt-1.5 font-display text-[19px] leading-none font-extrabold tracking-tight tnum",
+                    totalPnl >= 0 ? "text-bull" : "text-bear"
+                  )}
+                >
+                  {formatSignedUsd(totalPnl)}
+                </div>
+              )}
               <div className="mt-1 flex items-center gap-2 font-mono text-[10px] text-text-3 tnum">
-                <span>浮盈 {formatSignedUsd(unrealizedPnl)}</span>
+                <span>浮盈 {realEquity != null ? formatSignedUsd(unrealizedPnl) : "--"}</span>
                 <span>·</span>
-                <span>实结 {formatSignedUsd(realizedPnl)}</span>
+                <span>实结 {realEquity != null ? formatSignedUsd(realizedPnl) : "--"}</span>
               </div>
             </div>
 
@@ -960,7 +954,7 @@ export default function AILiteCockpitPage() {
                 </span>
               </div>
               <div className="mt-1 font-mono text-[10px] text-text-3 tnum">
-                {usingSandbox ? "30D 演示统计 · 28 笔" : `累计结算 ${totalTrades} 笔回合`}
+                {`累计结算 ${totalTrades} 笔回合`}
               </div>
             </div>
 
@@ -1026,7 +1020,7 @@ export default function AILiteCockpitPage() {
                 </span>
               </div>
               <div className="mt-1 font-mono text-[10px] text-text-3 tnum">
-                日亏余量 {formatUsd(dailyLossRemainingUsd)} · {fastTrackMs && fastTrackMs > 0 ? `${Math.round(fastTrackMs)}ms` : "实时"}
+                日亏余量 {realEquity != null ? formatUsd(dailyLossRemainingUsd) : "--"} · {fastTrackMs && fastTrackMs > 0 ? `${Math.round(fastTrackMs)}ms` : "实时"}
               </div>
             </div>
           </div>
@@ -1043,20 +1037,6 @@ export default function AILiteCockpitPage() {
                   <VoltCardTitle icon={analyticsTab === "equity" ? <TrendingUp /> : <BarChart3 />}>
                     {analyticsTab === "equity" ? "组合净值与水下回撤" : "Tearsheet 绩效与实盘诊断"}
                   </VoltCardTitle>
-                  {usingSandbox && (
-                    <button
-                      type="button"
-                      onClick={() => setSandboxPreview(false)}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1 border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-bold text-accent-text transition hover:bg-accent hover:text-on-accent",
-                        badgeRadius
-                      )}
-                      title="点击退出 30D 演示预览，恢复真实账户视图"
-                    >
-                      <span>SANDBOX 30D</span>
-                      <span>× 退出</span>
-                    </button>
-                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1069,48 +1049,29 @@ export default function AILiteCockpitPage() {
                   )}
 
                   {analyticsTab === "equity" && (
-                    <>
-                      {/* Range selector */}
-                      <div
-                        className={cn(
-                          "inline-flex items-center border border-border bg-surface p-0.5 font-mono text-[10.5px]",
-                          isCyber ? "rounded-[3px]" : "rounded-[7px]"
-                        )}
-                      >
-                        {(["7D", "30D", "90D", "ALL"] as RangeWindow[]).map((rw) => (
-                          <button
-                            key={rw}
-                            type="button"
-                            onClick={() => setRangeWindow(rw)}
-                            className={cn(
-                              "cursor-pointer px-2 py-0.5 font-semibold transition",
-                              isCyber ? "rounded-[2px]" : "rounded-[5px]",
-                              rangeWindow === rw
-                                ? "bg-surface-2 text-text"
-                                : "text-text-3 hover:text-text-2"
-                            )}
-                          >
-                            {rw}
-                          </button>
-                        ))}
-                      </div>
-
-                      {/* Benchmark Overlay Toggle */}
-                      <button
-                        type="button"
-                        onClick={() => setShowBenchmark((v) => !v)}
-                        className={cn(
-                          "inline-flex cursor-pointer items-center gap-1.5 border px-2.5 py-1 font-mono text-[10.5px] font-semibold transition",
-                          isCyber ? "rounded-[3px]" : "rounded-[7px]",
-                          showBenchmark
-                            ? "border-accent/40 bg-accent-soft text-accent-text"
-                            : "border-border bg-surface text-text-3 hover:text-text-2"
-                        )}
-                      >
-                        <i className="inline-block h-0.5 w-2.5 border-t border-dashed border-current" />
-                        <span>演示参考线</span>
-                      </button>
-                    </>
+                    <div
+                      className={cn(
+                        "inline-flex items-center border border-border bg-surface p-0.5 font-mono text-[10.5px]",
+                        isCyber ? "rounded-[3px]" : "rounded-[7px]"
+                      )}
+                    >
+                      {(["7D", "30D", "90D", "ALL"] as RangeWindow[]).map((rw) => (
+                        <button
+                          key={rw}
+                          type="button"
+                          onClick={() => setRangeWindow(rw)}
+                          className={cn(
+                            "cursor-pointer px-2 py-0.5 font-semibold transition",
+                            isCyber ? "rounded-[2px]" : "rounded-[5px]",
+                            rangeWindow === rw
+                              ? "bg-surface-2 text-text"
+                              : "text-text-3 hover:text-text-2"
+                          )}
+                        >
+                          {rw}
+                        </button>
+                      ))}
+                    </div>
                   )}
 
                   <RubberSegment
@@ -1139,13 +1100,12 @@ export default function AILiteCockpitPage() {
                     underwater={activeUnderwater}
                     currentDrawdownPct={currentDrawdown}
                     maxDrawdownPct={maxDrawdown}
-                    benchmarkSeries={activeBenchmark}
-                    showBenchmark={showBenchmark}
                     baselineEquity={realEquity}
                     maxDrawdownLimit={maxDrawdownLimit}
                     isCyber={isCyber}
-                    sandboxActive={usingSandbox}
-                    onEnableSandbox={() => setSandboxPreview(true)}
+                    loading={accountLoading}
+                    errorMessage={accountErrorMessage}
+                    onRetry={handleRetryAccount}
                     hover={chartHover}
                     onHover={setChartHover}
                   />
@@ -1166,7 +1126,7 @@ export default function AILiteCockpitPage() {
                           title: "胜率",
                           val: winRate != null ? `${winRate.toFixed(1)}%` : "--",
                           ok: winRate != null && winRate >= 50,
-                          sub: `${usingSandbox ? 28 : totalTrades} 笔统计`,
+                          sub: `${totalTrades} 笔统计`,
                         },
                         {
                           label: "MAX DRAWDOWN",

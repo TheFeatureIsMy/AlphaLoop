@@ -64,11 +64,22 @@ export default function LiteRiskCenterPage() {
   const effectiveAccountMode =
     accountMode === "live" ? "live" : accountMode === "broker_demo" ? "broker_demo" : "paper";
 
-  const { data: riskOverview } = useRiskOverview();
+  const { data: riskOverview, isError: riskError, refetch: refetchRisk } = useRiskOverview();
   const { data: riskRules, isLoading: rulesLoading } = useRiskRules();
-  const { data: journalOverview } = useJournalOverview(effectiveAccountMode);
-  const { data: paperAccount } = usePaperBrokerAccount();
-  const { data: dashboard } = useDashboard();
+  const {
+    data: journalOverview,
+    isLoading: journalLoading,
+    isError: journalError,
+    refetch: refetchJournal,
+  } = useJournalOverview(effectiveAccountMode);
+  const {
+    data: paperAccount,
+    isLoading: paperLoading,
+    isError: paperError,
+    error: paperErrObj,
+    refetch: refetchPaper,
+  } = usePaperBrokerAccount();
+  const { data: dashboard, isLoading: dashLoading, refetch: refetchDash } = useDashboard();
   const { data: paperOpenResp } = usePaperSignalPositions("open");
   const { data: ordersPosResp } = useOrdersPositions();
   const updateRules = useUpdateRiskRules();
@@ -97,9 +108,16 @@ export default function LiteRiskCenterPage() {
   const newEntriesBlocked = emergencyLocked || activeLocks.length > 0;
   const guards = riskOverview?.guards ?? [];
 
-  const totalEquity = isPaper
-    ? paperAccount?.equity ?? journalOverview?.summary.paper_equity_usd ?? 100000
-    : dashboard?.account?.equity ?? journalOverview?.summary.broker_equity_usd ?? 0;
+  const realEquity: number | null = isPaper
+    ? (paperAccount?.equity ?? journalOverview?.summary.paper_equity_usd ?? null)
+    : (dashboard?.account?.equity ?? journalOverview?.summary.broker_equity_usd ?? null);
+  const equityLoading =
+    realEquity == null && (isPaper ? paperLoading || journalLoading : dashLoading || journalLoading);
+  const equityError =
+    realEquity == null && (isPaper ? paperError || journalError : journalError || riskError);
+  const equityErrorMsg =
+    paperErrObj instanceof Error ? paperErrObj.message : "请检查网络或后端服务连接";
+  const totalEquity = realEquity ?? 0;
 
   const exposureUsd = useMemo(() => {
     if (isPaper) {
@@ -193,6 +211,27 @@ export default function LiteRiskCenterPage() {
   return (
     <>
       <div className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 px-4 py-4 pb-24 lg:px-6">
+        {equityError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bear/35 bg-bear-soft/45 px-4 py-2.5 text-[12px]">
+            <div className="flex items-center gap-2 text-bear">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>账户与风控预算数据获取失败：{equityErrorMsg}</span>
+            </div>
+            <VoltButton
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                void refetchPaper();
+                void refetchJournal();
+                void refetchDash();
+                void refetchRisk();
+              }}
+            >
+              重新加载
+            </VoltButton>
+          </div>
+        )}
+
         {/* ── 1. MASTER FIREWALL HEADER: REAL DOLLAR BUDGETS + TACTILE HARDWARE CONTROLS ── */}
         <VoltCard voltBorder={newEntriesBlocked || breachMaxDd} className="w-full overflow-hidden">
           <div className="flex flex-col justify-between gap-5 p-5 lg:flex-row lg:items-center">
@@ -294,17 +333,35 @@ export default function LiteRiskCenterPage() {
                 <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px] sm:grid-cols-4">
                   <div className={cn("border border-border bg-surface px-2.5 py-1.5", isCyber ? "rounded-[3px]" : "rounded-[7px]")}>
                     <div className="text-[9.5px] text-text-3">今日熔断额度</div>
-                    <div className="mt-0.5 font-bold text-text tnum">{formatUsd(dailyBudgetUsd)}</div>
+                    <div className="mt-0.5 font-bold text-text tnum">
+                      {equityLoading ? (
+                        <span className="inline-block h-3.5 w-14 animate-pulse rounded bg-surface-2 align-middle" />
+                      ) : realEquity == null ? (
+                        "--"
+                      ) : (
+                        formatUsd(dailyBudgetUsd)
+                      )}
+                    </div>
                   </div>
                   <div className={cn("border border-border bg-surface px-2.5 py-1.5", isCyber ? "rounded-[3px]" : "rounded-[7px]")}>
                     <div className="text-[9.5px] text-text-3">最大回撤余量</div>
-                    <div className="mt-0.5 font-bold text-bull tnum">{formatUsd(remainingMaxDdUsd)}</div>
+                    <div className="mt-0.5 font-bold text-bull tnum">
+                      {equityLoading ? (
+                        <span className="inline-block h-3.5 w-14 animate-pulse rounded bg-surface-2 align-middle" />
+                      ) : realEquity == null ? (
+                        "--"
+                      ) : (
+                        formatUsd(remainingMaxDdUsd)
+                      )}
+                    </div>
                   </div>
                   <div className={cn("border border-border bg-surface px-2.5 py-1.5", isCyber ? "rounded-[3px]" : "rounded-[7px]")}>
                     <div className="text-[9.5px] text-text-3">当前名义敞口</div>
                     <div className="mt-0.5 font-bold text-text tnum">
                       {formatUsd(exposureUsd)}{" "}
-                      <span className="text-[9.5px] text-text-3">({exposurePct.toFixed(0)}%)</span>
+                      <span className="text-[9.5px] text-text-3">
+                        ({realEquity != null ? `${exposurePct.toFixed(0)}%` : "--"})
+                      </span>
                     </div>
                   </div>
                   <div className={cn("border border-border bg-surface px-2.5 py-1.5", isCyber ? "rounded-[3px]" : "rounded-[7px]")}>
@@ -435,7 +492,7 @@ export default function LiteRiskCenterPage() {
                 onChange={setStressShockPct}
               />
               <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-text-3 tnum">
-                <span>基准净值 {formatUsd(totalEquity)}</span>
+                <span>基准净值 {realEquity != null ? formatUsd(realEquity) : equityLoading ? "同步中…" : "--"}</span>
                 <span>推演后净值 {formatUsd(projectedEquity)}</span>
               </div>
             </div>

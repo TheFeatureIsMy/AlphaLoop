@@ -142,7 +142,13 @@ export default function ExecutionCenterPage({
   const { data: dashboard } = useDashboard();
   const { data: ordersData } = useOrdersPositions();
   const { data: paperData, isLoading: paperLoading } = usePaperSignalPositions(undefined, true);
-  const { data: paperAccount } = usePaperBrokerAccount();
+  const {
+    data: paperAccount,
+    isLoading: paperAccountLoading,
+    isError: paperAccountError,
+    error: paperAccountErrObj,
+    refetch: refetchPaperAccount,
+  } = usePaperBrokerAccount();
   const { data: depData } = useStrategyDeployments();
   const { data: riskOverview } = useRiskOverview();
   const { data: readinessData } = useLiveReadiness({});
@@ -174,7 +180,7 @@ export default function ExecutionCenterPage({
 
   // Paper capital reset / adjust modal
   const [showResetModal, setShowResetModal] = useState(false);
-  const [resetCapitalDraft, setResetCapitalDraft] = useState("100000");
+  const [resetCapitalDraft, setResetCapitalDraft] = useState("");
   const [resetClearHistory, setResetClearHistory] = useState(false);
   const [reviewingTrade, setReviewingTrade] = useState<ReviewableTradeInput | null>(null);
 
@@ -292,16 +298,18 @@ export default function ExecutionCenterPage({
     0
   );
 
-  // Mode-aware top banner metrics
-  const bannerEquity = isPaperMode ? paperAccount?.equity ?? 100_000 : liveEquity;
-  const bannerCash = isPaperMode ? paperAccount?.cash ?? bannerEquity : liveBrokerCash;
+  // Mode-aware top banner metrics (never fabricate $100,000 before real data arrives)
+  const bannerEquity: number | null = isPaperMode ? (paperAccount?.equity ?? null) : liveEquity;
+  const bannerCash: number | null = isPaperMode
+    ? (paperAccount?.cash ?? paperAccount?.equity ?? null)
+    : liveBrokerCash;
   const bannerUsedMargin = isPaperMode ? paperAccount?.used_margin ?? 0 : liveOpenNotional;
   const bannerFrozenMargin = isPaperMode ? paperAccount?.frozen_margin ?? 0 : 0;
-  const bannerUnrealized = isPaperMode
-    ? paperAccount?.unrealized_pnl ?? openPaperPositions.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0)
+  const bannerUnrealized: number | null = isPaperMode
+    ? (paperAccount?.unrealized_pnl ?? (paperData ? openPaperPositions.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0) : null))
     : liveUnrealizedPnl;
-  const bannerRealized = isPaperMode
-    ? paperAccount?.realized_pnl ?? closedPaperTrades.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0)
+  const bannerRealized: number | null = isPaperMode
+    ? (paperAccount?.realized_pnl ?? (paperData ? closedPaperTrades.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0) : null))
     : 0;
   const bannerWinRate = isPaperMode ? paperAccount?.win_rate_pct ?? null : null;
 
@@ -377,7 +385,11 @@ export default function ExecutionCenterPage({
                   }}
                 />
                 {isPaperMode
-                  ? `统一模拟账本 · 初始 $${(paperAccount?.starting_equity ?? 100000).toLocaleString()}`
+                  ? paperAccount?.starting_equity != null
+                    ? `统一模拟账本 · 初始 $${paperAccount.starting_equity.toLocaleString()}`
+                    : paperAccountError
+                      ? "统一模拟账本 · 账户数据获取失败"
+                      : "统一模拟账本 · 同步中…"
                   : directBrokerMode
                   ? `直连在线 · ${(brokerOverview?.accounts?.[0]?.provider ?? brokerStatus?.market_routes?.crypto?.provider_name ?? "API").toUpperCase()}`
                   : healthy
@@ -413,7 +425,11 @@ export default function ExecutionCenterPage({
                     variant="secondary"
                     icon={<RotateCcw />}
                     onClick={() => {
-                      setResetCapitalDraft(String(Math.round(paperAccount?.starting_equity ?? 100000)));
+                      setResetCapitalDraft(
+                        paperAccount?.starting_equity != null
+                          ? String(Math.round(paperAccount.starting_equity))
+                          : ""
+                      );
                       setResetClearHistory(false);
                       setShowResetModal(true);
                     }}
@@ -436,6 +452,21 @@ export default function ExecutionCenterPage({
             </div>
           </div>
 
+          {isPaperMode && paperAccountError && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bear/35 bg-bear-soft/45 px-3.5 py-2 text-[12px]">
+              <div className="flex items-center gap-2 text-bear">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>
+                  模拟账本权益获取失败：
+                  {paperAccountErrObj instanceof Error ? paperAccountErrObj.message : "请检查网络或后端状态"}
+                </span>
+              </div>
+              <VoltButton size="sm" variant="secondary" icon={<RefreshCw />} onClick={() => void refetchPaperAccount()}>
+                重新加载
+              </VoltButton>
+            </div>
+          )}
+
           {/* 5-Column Account Equity & P&L Telemetry Strip */}
           <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
@@ -443,27 +474,51 @@ export default function ExecutionCenterPage({
                 {isPaperMode ? "模拟总资产净值" : "实盘 / 券商总权益"}
               </div>
               <div className="tnum mt-1 font-display text-[19px] font-bold tracking-tight text-text">
-                {isPaperMode ? "$" : currSym}
-                {fmt2(bannerEquity)}
+                {isPaperMode && paperAccountLoading && bannerEquity == null ? (
+                  <div className="h-[22px] w-24 animate-pulse rounded bg-surface-2" />
+                ) : bannerEquity == null ? (
+                  <span className="font-mono text-[14px] text-bear">获取失败</span>
+                ) : (
+                  <>
+                    {isPaperMode ? "$" : currSym}
+                    {fmt2(bannerEquity)}
+                  </>
+                )}
               </div>
             </div>
 
             <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
               <div className="text-[11px] text-text-3">可用余额 / 购买力</div>
               <div className="tnum mt-1 font-mono text-[16px] font-bold text-text">
-                {isPaperMode ? "$" : currSym}
-                {fmt2(bannerCash)}
+                {isPaperMode && paperAccountLoading && bannerCash == null ? (
+                  <div className="h-[20px] w-20 animate-pulse rounded bg-surface-2" />
+                ) : bannerCash == null ? (
+                  <span className="text-text-3">--</span>
+                ) : (
+                  <>
+                    {isPaperMode ? "$" : currSym}
+                    {fmt2(bannerCash)}
+                  </>
+                )}
               </div>
             </div>
 
             <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
               <div className="text-[11px] text-text-3">持仓占用 / 挂单冻结</div>
               <div className="tnum mt-1 font-mono text-[14px] font-semibold text-text">
-                ${bannerUsedMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
-                {bannerFrozenMargin > 0 && (
-                  <span className="ml-1.5 text-[11.5px] text-warn">
-                    + 冻 ${bannerFrozenMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
-                  </span>
+                {isPaperMode && paperAccountLoading && bannerEquity == null ? (
+                  <div className="h-[18px] w-16 animate-pulse rounded bg-surface-2" />
+                ) : bannerEquity == null ? (
+                  <span className="text-text-3">--</span>
+                ) : (
+                  <>
+                    ${bannerUsedMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
+                    {bannerFrozenMargin > 0 && (
+                      <span className="ml-1.5 text-[11.5px] text-warn">
+                        + 冻 ${bannerFrozenMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -473,12 +528,22 @@ export default function ExecutionCenterPage({
               <div
                 className={cn(
                   "tnum mt-1 font-mono text-[16px] font-bold",
-                  bannerUnrealized >= 0 ? "text-bull" : "text-bear"
+                  bannerUnrealized == null
+                    ? "text-text-3"
+                    : bannerUnrealized >= 0
+                      ? "text-bull"
+                      : "text-bear"
                 )}
               >
-                {bannerUnrealized >= 0 ? "+" : ""}
-                {isPaperMode ? "$" : currSym}
-                {fmt2(bannerUnrealized)}
+                {bannerUnrealized == null ? (
+                  "--"
+                ) : (
+                  <>
+                    {bannerUnrealized >= 0 ? "+" : ""}
+                    {isPaperMode ? "$" : currSym}
+                    {fmt2(bannerUnrealized)}
+                  </>
+                )}
               </div>
             </div>
 
@@ -488,9 +553,13 @@ export default function ExecutionCenterPage({
               </div>
               {isPaperMode ? (
                 <div className="tnum mt-1 flex items-baseline gap-2 font-mono text-[16px] font-bold">
-                  <span className={bannerRealized >= 0 ? "text-bull" : "text-bear"}>
-                    {bannerRealized >= 0 ? "+" : ""}${fmt2(bannerRealized)}
-                  </span>
+                  {bannerRealized == null ? (
+                    <span className="text-text-3">--</span>
+                  ) : (
+                    <span className={bannerRealized >= 0 ? "text-bull" : "text-bear"}>
+                      {bannerRealized >= 0 ? "+" : ""}${fmt2(bannerRealized)}
+                    </span>
+                  )}
                   {bannerWinRate != null && (
                     <span className="text-[11.5px] font-semibold text-accent-text">
                       胜率 {bannerWinRate.toFixed(0)}%

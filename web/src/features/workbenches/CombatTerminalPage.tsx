@@ -804,7 +804,9 @@ export default function CombatTerminalPage() {
             title={`${quickPaperModal.symbol} · 模拟建仓 / 限价挂单`}
             subtitle={
               quickPaperModal.refPrice > 0
-                ? `参考现价 $${quickPaperModal.refPrice} · 模拟账本可用 $${(paperAccount?.cash ?? 100000).toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+                ? paperAccount?.cash != null
+                  ? `参考现价 $${quickPaperModal.refPrice} · 模拟账本可用 $${paperAccount.cash.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+                  : `参考现价 $${quickPaperModal.refPrice} · 模拟账本余额同步中…`
                 : "免真钱模拟账本 · 自动计入持仓、挂单与盈亏统计"
             }
             footer={

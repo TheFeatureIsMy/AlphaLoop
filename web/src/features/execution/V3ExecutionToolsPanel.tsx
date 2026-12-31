@@ -70,7 +70,7 @@ export function QuickOrderTicketCard({
 
   // Collapsible R-Multiple Position Sizer
   const [showSizer, setShowSizer] = useState(false);
-  const [equity, setEquity] = useState("100000");
+  const [equity, setEquity] = useState("");
   const [riskPct, setRiskPct] = useState("1.0");
   const [leverage, setLeverage] = useState("1");
   const [sizerEntry, setSizerEntry] = useState("");
