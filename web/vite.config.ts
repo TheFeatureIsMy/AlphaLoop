@@ -2,9 +2,40 @@ import { defineConfig } from "vite";
 import react from "@tailwindcss/vite";
 import reactPlugin from "@vitejs/plugin-react";
 import { execSync } from "node:child_process";
+import { lookup } from "node:dns/promises";
+import https from "node:https";
 import path from "node:path";
 
 const apiTarget = process.env.VITE_API_TARGET || "http://127.0.0.1:8000";
+
+async function resolveProxyAgent(): Promise<https.Agent | undefined> {
+  try {
+    const url = new URL(apiTarget);
+    if (url.protocol !== "https:" || url.hostname === "localhost") return undefined;
+    const sysAddrs = await Promise.race([
+      lookup(url.hostname, { all: true }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("dns timeout")), 2000)),
+    ]);
+    if (!sysAddrs.some((a) => a.address.startsWith("59.82."))) return undefined;
+
+    const dohRes = await fetch(`https://223.5.5.5/resolve?name=${encodeURIComponent(url.hostname)}&type=A`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    const dohJson = (await dohRes.json()) as { Answer?: Array<{ type: number; data: string }> };
+    const ips = (dohJson.Answer ?? []).filter((r) => r.type === 1).map((r) => r.data);
+    if (ips.length === 0) return undefined;
+    console.log(`[vite] ${url.hostname} resolved to local sinkhole; proxy pinned to ${ips.join(", ")}`);
+    return new https.Agent({
+      lookup: (_host, opts, cb) => {
+        const all = ips.map((ip) => ({ address: ip, family: 4 }));
+        if (opts?.all) cb(null, all);
+        else cb(null, ips[0], 4);
+      },
+    });
+  } catch {
+    return undefined;
+  }
+}
 
 function resolveBuildCommit(): string {
   const fromEnv = process.env.VITE_BUILD_SHA || process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA;
@@ -22,7 +53,9 @@ const buildCommit = resolveBuildCommit();
 const buildTime = new Date().toISOString();
 const buildVersion = `${buildCommit}-${buildTime.slice(0, 16).replace(/[-:T]/g, "")}`;
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(async ({ command }) => {
+  const proxyAgent = command === "serve" ? await resolveProxyAgent() : undefined;
+  return {
   define: {
     __APP_BUILD_INFO__: JSON.stringify({
       version: buildVersion,
@@ -134,10 +167,21 @@ export default defineConfig(({ command }) => ({
       "/api": {
         target: apiTarget,
         changeOrigin: true,
+        secure: false,
+        agent: proxyAgent,
       },
       "/auth": {
         target: apiTarget,
         changeOrigin: true,
+        secure: false,
+        agent: proxyAgent,
+      },
+      "/ws": {
+        target: apiTarget,
+        changeOrigin: true,
+        ws: true,
+        secure: false,
+        agent: proxyAgent,
       },
     },
   },
@@ -147,11 +191,23 @@ export default defineConfig(({ command }) => ({
       "/api": {
         target: apiTarget,
         changeOrigin: true,
+        secure: true,
+        agent: proxyAgent,
       },
       "/auth": {
         target: apiTarget,
         changeOrigin: true,
+        secure: true,
+        agent: proxyAgent,
+      },
+      "/ws": {
+        target: apiTarget,
+        changeOrigin: true,
+        ws: true,
+        secure: true,
+        agent: proxyAgent,
       },
     },
   },
-}));
+  };
+});
