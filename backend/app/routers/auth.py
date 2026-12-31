@@ -204,6 +204,9 @@ def revoke_session(
         raise HTTPException(status_code=404, detail="Session not found")
     session.revoked_at = datetime.now(timezone.utc)
     db.commit()
+    from app.security.ws_auth import invalidate_device_session_cache
+
+    invalidate_device_session_cache(session_id)
     return {"status": "revoked", "session_id": session_id}
 
 
@@ -224,6 +227,9 @@ def logout(
         if session is not None and session.user_id == current_user.id:
             session.revoked_at = datetime.now(timezone.utc)
             db.commit()
+            from app.security.ws_auth import invalidate_device_session_cache
+
+            invalidate_device_session_cache(sid)
     return {"status": "logged_out"}
 
 

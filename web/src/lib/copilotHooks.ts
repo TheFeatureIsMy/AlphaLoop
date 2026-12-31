@@ -167,7 +167,7 @@ export function useCopilotState() {
   return useQuery({
     queryKey: ["copilot", "state"],
     queryFn: () => api.get<CopilotStateResponse>("/api/copilot/state"),
-    refetchInterval: 15_000,
+    refetchInterval: 45_000,
   });
 }
 

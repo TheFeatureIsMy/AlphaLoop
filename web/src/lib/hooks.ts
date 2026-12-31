@@ -165,8 +165,9 @@ export function useDashboardKPIs() {
   });
 }
 
-export function useEquityCurve() {
+export function useEquityCurve(enabled = true) {
   return useQuery({
+    enabled,
     placeholderData: keepPreviousData,
     queryKey: ["dashboard", "equity-curve"],
     queryFn: () => api.get<EquityPoint[]>("/api/dashboard/equity-curve"),
@@ -200,8 +201,9 @@ export function useHotspotsFeed(symbol?: string, source?: string) {
   });
 }
 
-export function usePaperSignalPositions(status?: string, refresh = false) {
+export function usePaperSignalPositions(status?: string, refresh = false, enabled = true) {
   return useQuery({
+    enabled,
     placeholderData: keepPreviousData,
     queryKey: ["signals", "paper-positions", status ?? "all", refresh],
     queryFn: () => {

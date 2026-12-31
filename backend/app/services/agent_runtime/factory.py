@@ -22,10 +22,12 @@ def get_runtime(runtime_type: str) -> AgentRuntime | None:
     return _RUNTIMES.get(runtime_type)
 
 
-def runtime_status() -> dict[str, dict[str, object]]:
+def runtime_status(*, skip_antigravity: bool = False) -> dict[str, dict[str, object]]:
     """所有运行时的可用性状态(供 API 展示)。"""
     out: dict[str, dict[str, object]] = {}
     for key, rt in _RUNTIMES.items():
+        if skip_antigravity and key == "antigravity":
+            continue
         ok, reason = rt.available()
         out[key] = {"available": ok, "reason": reason}
     out["native"] = {"available": True, "reason": None}

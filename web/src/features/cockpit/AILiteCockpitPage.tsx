@@ -422,7 +422,7 @@ export default function AILiteCockpitPage() {
   } = useDashboard();
   const { data: globalStatus } = useGlobalStatus();
   const { data: readiness } = useLiveReadiness();
-  const { data: eqCurve } = useEquityCurve();
+  const { data: eqCurve } = useEquityCurve(!isPaper);
   const {
     data: journalOverview,
     isLoading: journalLoading,
@@ -433,7 +433,7 @@ export default function AILiteCockpitPage() {
   const { data: deploymentsResp, isLoading: depsLoading } = useStrategyDeployments();
   const { data: paperOpenResp } = usePaperSignalPositions("open");
   const { data: paperPendingResp } = usePaperSignalPositions("pending");
-  const { data: paperClosedResp } = usePaperSignalPositions("closed");
+  const { data: paperClosedResp } = usePaperSignalPositions("closed", false, detailTab === "deals");
   const { data: ordersPosResp } = useOrdersPositions(!isPaper);
   const { data: riskOverview } = useRiskOverview();
 

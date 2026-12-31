@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_SYSTEM_PROBE_CACHE: dict[int | None, tuple[float, dict[str, Any]]] = {}
+_SYSTEM_PROBE_TTL_S: float = 15.0
 
 
 def _provider_category_state(
@@ -261,6 +266,13 @@ class OverviewAggregatorService:
         }
 
     async def _fetch_system(self, db=None, tenant_id: int | None = None) -> dict:
+        in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        now_m = time.monotonic()
+        if not in_pytest:
+            cached = _SYSTEM_PROBE_CACHE.get(tenant_id)
+            if cached and (now_m - cached[0]) < _SYSTEM_PROBE_TTL_S:
+                return dict(cached[1])
+
         from app.config import settings
         from app.services.freqtrade_client import FreqtradeClient
         from app.services.runtime_redis_store import RuntimeRedisStore
@@ -268,14 +280,30 @@ class OverviewAggregatorService:
         ft = FreqtradeClient()
         store = RuntimeRedisStore(redis_url=settings.redis_url)
 
-        ft_connected = await ft.ping()
-        redis_ok = await store.ping()
+        async def _fast_ft_ping() -> bool:
+            try:
+                return bool(await asyncio.wait_for(ft.ping(), timeout=1.0))
+            except Exception:
+                return False
 
+        async def _fast_redis_probe() -> tuple[bool, float | None, float | None]:
+            try:
+                ok = bool(await asyncio.wait_for(store.ping(), timeout=1.0))
+                if not ok:
+                    return False, None, None
+                rtt, ft_ms = await asyncio.wait_for(
+                    asyncio.gather(store.ping_rtt_ms(), store.probe_fast_track_latency_ms()),
+                    timeout=1.5,
+                )
+                return True, rtt, ft_ms
+            except Exception:
+                return False, None, None
+
+        ft_connected, (redis_ok, redis_rtt, fast_track) = await asyncio.gather(
+            _fast_ft_ping(),
+            _fast_redis_probe(),
+        )
         ft_state = "connected" if ft_connected else "disconnected"
-
-        # Real latency probes (None → -1 means unavailable, never fake zeros)
-        redis_rtt = await store.ping_rtt_ms()
-        fast_track = await store.probe_fast_track_latency_ms()
 
         reason_codes: list[str] = []
         if store.is_degraded:
@@ -283,7 +311,7 @@ class OverviewAggregatorService:
         if fast_track is None:
             reason_codes.append("fast_track_unavailable")
 
-        return {
+        result = {
             "live_readiness_state": "live_ready" if (ft_connected and redis_ok) else "NOT_READY",
             "fast_track_latency_ms": fast_track if fast_track is not None else -1,
             "redis_rtt_ms": redis_rtt if redis_rtt is not None else -1,
@@ -291,6 +319,9 @@ class OverviewAggregatorService:
             "exchange_state": _provider_category_state("cex", db=db, tenant_id=tenant_id),
             "reason_codes": reason_codes,
         }
+        if not in_pytest:
+            _SYSTEM_PROBE_CACHE[tenant_id] = (now_m, result)
+        return result
 
     async def _fetch_recent_decisions(self, db=None, tenant_id: int | None = None) -> list[dict]:
         """Fetch last 10 risk decisions from Ledger."""

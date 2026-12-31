@@ -330,13 +330,58 @@ def _reader_loop(sess: _LoginSession) -> None:
         sess.done_event.set()
 
 
+_AGY_STATUS_CACHE: dict[int | None, tuple[float, bool, str | None]] = {}
+_AGY_STATUS_TTL_S: float = 120.0
+
+
+def invalidate_agy_status_cache(tenant_id: int | None = None) -> None:
+    if tenant_id is None:
+        _AGY_STATUS_CACHE.clear()
+    else:
+        _AGY_STATUS_CACHE.pop(tenant_id, None)
+
+
+def _has_local_agy_creds(home: Path) -> bool:
+    """Cheap O(1) check for any non-empty file inside tenant's isolated credential subdirs."""
+    for rel_root in _CRED_SUBDIRS:
+        base = home / rel_root
+        if not base.is_dir():
+            continue
+        for root, dirs, filenames in os.walk(base):
+            dirs[:] = [d for d in dirs if d.lower() not in _SKIP_DIR_NAMES]
+            for fname in filenames:
+                fpath = Path(root) / fname
+                try:
+                    if not fpath.is_symlink() and fpath.is_file() and fpath.stat().st_size > 0:
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
 def check_agy_login_status(tenant_id: int | None, db: Session | None = None) -> tuple[bool, str | None]:
-    """Run `agy login --status` inside the tenant's isolated HOME."""
+    """Run `agy login --status` inside the tenant's isolated HOME (fast-path + 120s cache)."""
     binary = find_agy_binary()
     if not binary:
         return False, "Antigravity CLI (agy) 未安装"
 
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    now_m = time.monotonic()
+    if not in_pytest:
+        cached = _AGY_STATUS_CACHE.get(tenant_id)
+        if cached and (now_m - cached[0]) < _AGY_STATUS_TTL_S:
+            return cached[1], cached[2]
+
     hydrate_tenant_credentials(db, tenant_id)
+    home = tenant_cli_home(tenant_id)
+    # Fast-path: if tenant has zero credential files in their isolated HOME (never logged in),
+    # skip spawning a slow subprocess that would block the server!
+    if not _has_local_agy_creds(home):
+        res = (False, "Antigravity CLI 尚未登录授权")
+        if not in_pytest:
+            _AGY_STATUS_CACHE[tenant_id] = (now_m, res[0], res[1])
+        return res
+
     env = build_tenant_cli_env(tenant_id)
     try:
         proc = subprocess.run(
@@ -344,15 +389,22 @@ def check_agy_login_status(tenant_id: int | None, db: Session | None = None) -> 
             env=env,
             capture_output=True,
             text=True,
-            timeout=6,
+            timeout=2.5,
             check=False,
         )
         if proc.returncode == 0:
-            return True, None
-        detail = (proc.stderr or proc.stdout or "").strip()
-        return False, detail[:180] if detail else "Antigravity CLI 尚未登录授权"
+            res = (True, None)
+        else:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            res = (False, detail[:180] if detail else "Antigravity CLI 尚未登录授权")
+        if not in_pytest:
+            _AGY_STATUS_CACHE[tenant_id] = (now_m, res[0], res[1])
+        return res
     except Exception as exc:
-        return False, f"检测 Antigravity 登录状态失败: {type(exc).__name__}"
+        res = (False, f"检测 Antigravity 登录状态失败: {type(exc).__name__}")
+        if not in_pytest:
+            _AGY_STATUS_CACHE[tenant_id] = (now_m, res[0], res[1])
+        return res
 
 
 class AntigravityAuthService:
@@ -501,6 +553,7 @@ class AntigravityAuthService:
             err_tail = " | ".join(sess.output_lines[-4:]) or f"exit code {rc}"
             raise RuntimeError(f"授权码校验失败：{err_tail[:260]}")
 
+        invalidate_agy_status_cache(tenant_id)
         authed, reason = check_agy_login_status(tenant_id, db=None)
         if not authed:
             raise RuntimeError(reason or "登录状态校验未通过，请重试")
@@ -549,6 +602,7 @@ class AntigravityAuthService:
 
         # Wipe isolated per-tenant directory cleanly
         shutil.rmtree(home, ignore_errors=True)
+        invalidate_agy_status_cache(tenant_id)
 
         if db is not None:
             row = _find_provider_row(db, tenant_id)

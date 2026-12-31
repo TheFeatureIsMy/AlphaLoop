@@ -275,8 +275,10 @@ class CopilotControlService:
         from app.services.copilot_mcp_tools import control_mcp_tools_list, load_ops_skills_metadata
         from app.services.research.tool_registry import mcp_tools_list
 
-        engines = runtime_status()
-        agy_status = AntigravityAuthService().get_status(db, tenant_id)
+        import asyncio
+
+        engines = runtime_status(skip_antigravity=True)
+        agy_status = await asyncio.to_thread(AntigravityAuthService().get_status, db, tenant_id)
         engines["antigravity"] = {
             "available": agy_status["available"],
             "installed": agy_status["installed"],
