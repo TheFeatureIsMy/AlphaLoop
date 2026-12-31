@@ -298,17 +298,14 @@ def _fetch_binance_batch_prices(symbols: list[str]) -> dict[str, float]:
         merged: dict[str, float] = {}
         ctx = client_ssl_context()
         headers = {"User-Agent": "AlphaLoop/2.5", "Accept": "application/json"}
-        # Fetch Spot first, then Binance Futures overwrites so perp contracts use live perp price;
-        # also fetch OKX SWAP as fallback for OKX-only contracts.
-        for url in (
-            "https://data-api.binance.vision/api/v3/ticker/price",
-            "https://fapi.binance.com/fapi/v1/ticker/price",
-        ):
+
+        def _pull_binance_url(url: str) -> list[tuple[str, float]]:
+            pairs: list[tuple[str, float]] = []
             try:
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+                with urllib.request.urlopen(req, timeout=2.5, context=ctx) as resp:
                     if getattr(resp, "status", 200) != 200:
-                        continue
+                        return pairs
                     rows = json.loads(resp.read().decode("utf-8"))
                 if isinstance(rows, list):
                     for item in rows:
@@ -318,13 +315,25 @@ def _fetch_binance_batch_prices(symbols: list[str]) -> dict[str, float]:
                             try:
                                 px = float(px_raw)
                                 if px > 0:
-                                    merged[str(sym_key).upper()] = px
+                                    pairs.append((str(sym_key).upper(), px))
                             except (TypeError, ValueError):
                                 continue
             except Exception as exc:
                 logger.debug("Batch crypto price fetch skipped (%s): %s", url, exc)
+            return pairs
 
-        # Fill any OKX-only SWAP contracts not present on Binance
+        # Fetch Spot & Futures in parallel (Futures overwrites Spot so perps use live perp price)
+        spot_url = "https://data-api.binance.vision/api/v3/ticker/price"
+        fapi_url = "https://fapi.binance.com/fapi/v1/ticker/price"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_spot = pool.submit(_pull_binance_url, spot_url)
+            f_fapi = pool.submit(_pull_binance_url, fapi_url)
+            for k, v in f_spot.result():
+                merged[k] = v
+            for k, v in f_fapi.result():
+                merged[k] = v
+
+        # Fill any OKX-only SWAP contracts not present on Binance (short 2.5s timeout)
         missing_keys = {_binance_symbol_key(s) for s in symbols} - set(merged.keys())
         if missing_keys or not merged:
             try:
@@ -332,7 +341,7 @@ def _fetch_binance_batch_prices(symbols: list[str]) -> dict[str, float]:
                     "https://www.okx.com/api/v5/market/tickers?instType=SWAP",
                     headers=headers,
                 )
-                with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+                with urllib.request.urlopen(req, timeout=2.5, context=ctx) as resp:
                     if getattr(resp, "status", 200) == 200:
                         payload = json.loads(resp.read().decode("utf-8"))
                         for item in (payload.get("data") or []):
@@ -1035,7 +1044,13 @@ class PaperSignalService:
 
         return price_map
 
-    def refresh_open_positions(self, *, tenant_id: int | None = None, limit: int = 200) -> dict[str, int]:
+    def refresh_open_positions(
+        self,
+        *,
+        tenant_id: int | None = None,
+        limit: int = 200,
+        fetch_1m_extrema: bool = True,
+    ) -> dict[str, int]:
         """Evaluate pending limit orders & mark-to-market open PaperSignalPosition rows using real prices."""
         q = self._db.query(PaperSignalPosition).filter(
             PaperSignalPosition.status.in_(("open", "pending"))
@@ -1051,7 +1066,7 @@ class PaperSignalService:
 
         active_syms = [r.symbol for r in rows]
         price_map = self._batch_fetch_prices(active_syms)
-        extrema_map = _fetch_binance_recent_1m_extrema(active_syms)
+        extrema_map = _fetch_binance_recent_1m_extrema(active_syms) if fetch_1m_extrema else {}
         open_rows = [r for r in rows if r.status == "open"]
         trailing_map = self._load_deployment_trailing_configs(open_rows)
         from app.services.providers.categories.cex.paper import PaperBrokerService

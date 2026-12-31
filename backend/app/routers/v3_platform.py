@@ -436,11 +436,17 @@ async def reset_paper_broker_account(
 @router.get("/api/v2/journal/overview")
 async def get_journal_overview(
     account_mode: Literal["all", "paper", "broker_demo", "live"] = Query(default="all"),
+    include_correlation: bool = Query(default=True),
     db: Session = Depends(get_db),
     tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     tid = parse_tenant_int(tenant_raw)
-    data = await PortfolioJournalService().get_overview(db, tenant_id=tid, account_mode=account_mode)
+    data = await PortfolioJournalService().get_overview(
+        db,
+        tenant_id=tid,
+        account_mode=account_mode,
+        include_correlation=include_correlation,
+    )
     db.commit()
     return data
 

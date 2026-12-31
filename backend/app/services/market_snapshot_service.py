@@ -453,13 +453,18 @@ class MarketSnapshotService:
             except Exception as exc:
                 logger.debug("Binance Spot ticker fetch skipped (%s): %s", spot_url, exc)
 
-        # 3. Binance Futures 24h tickers (adds perp-only contracts like MAGMA/USDT & uses perp volume/price)
+        # 3. Binance Futures 24h tickers (strictly pure Crypto COIN perpetuals — exclude TradFi stock/commodity perps)
         try:
+            from app.services.apex_monster_engine import fetch_binance_crypto_perp_symbols_sync
+
+            crypto_perp_set = fetch_binance_crypto_perp_symbols_sync()
             fapi_rows = self._rest_get_json("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout=8.0)
             if isinstance(fapi_rows, list) and fapi_rows:
                 for r in fapi_rows:
                     sym = str(r.get("symbol") or "").upper()
                     if not sym.endswith("USDT") or len(sym) <= 4:
+                        continue
+                    if crypto_perp_set and sym not in crypto_perp_set:
                         continue
                     pair = f"{sym[:-4]}/USDT"
                     last = _safe_float(r.get("lastPrice"))

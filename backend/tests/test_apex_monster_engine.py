@@ -309,6 +309,31 @@ async def test_paper_broker_partial_reduce_only_and_deployment_isolation(session
     assert dep2_partial.pnl_usdt == pytest.approx(59.93, abs=0.25)
 
 
+def test_binance_fapi_crypto_filter_excludes_tradfi_stock_contracts():
+    from app.services.apex_monster_engine import is_pure_crypto_fapi_symbol_info
+
+    # Pure Crypto USDT-M perpetuals -> ALLOWED
+    assert is_pure_crypto_fapi_symbol_info({
+        "symbol": "MAGMAUSDT", "status": "TRADING", "quoteAsset": "USDT",
+        "contractType": "PERPETUAL", "underlyingType": "COIN", "underlyingSubType": ["Crypto"],
+    }) is True
+    assert is_pure_crypto_fapi_symbol_info({
+        "symbol": "PEPEUSDT", "status": "TRADING", "quoteAsset": "USDT",
+        "contractType": "PERPETUAL", "underlyingType": "COIN", "underlyingSubType": ["Meme", "Crypto"],
+    }) is True
+
+    # Binance TradFi Stock / Commodity / FX / Pre-IPO / Index contracts -> EXCLUDED!
+    for bad in (
+        {"symbol": "CYPHUSDT", "status": "TRADING", "quoteAsset": "USDT", "contractType": "TRADIFI_PERPETUAL", "underlyingType": "EQUITY", "underlyingSubType": ["TradFi"]},
+        {"symbol": "TSLAUSDT", "status": "TRADING", "quoteAsset": "USDT", "contractType": "TRADIFI_PERPETUAL", "underlyingType": "EQUITY", "underlyingSubType": ["TradFi"]},
+        {"symbol": "XIAOMIUSDT", "status": "TRADING", "quoteAsset": "USDT", "contractType": "TRADIFI_PERPETUAL", "underlyingType": "HK_EQUITY", "underlyingSubType": ["TradFi"]},
+        {"symbol": "XAUUSDT", "status": "TRADING", "quoteAsset": "USDT", "contractType": "TRADIFI_PERPETUAL", "underlyingType": "COMMODITY", "underlyingSubType": ["TradFi"]},
+        {"symbol": "OPENAIUSDT", "status": "TRADING", "quoteAsset": "USDT", "contractType": "TRADIFI_PERPETUAL", "underlyingType": "PREMARKET", "underlyingSubType": ["Pre-IPO", "TradFi"]},
+        {"symbol": "BTCDOMUSDT", "status": "TRADING", "quoteAsset": "USDT", "contractType": "PERPETUAL", "underlyingType": "INDEX", "underlyingSubType": ["Index", "Crypto"]},
+    ):
+        assert is_pure_crypto_fapi_symbol_info(bad) is False, f"Must exclude {bad['symbol']}"
+
+
 @pytest.mark.asyncio
 async def test_live_dsl_runner_dispatches_apex_and_executes_entry_and_ladder(session):
     dep = StrategyDeployment(

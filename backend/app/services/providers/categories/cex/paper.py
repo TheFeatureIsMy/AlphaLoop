@@ -35,7 +35,7 @@ PAPER_EQUITY_SETTING_PREFIX = "paper_account.starting_equity"
 PAPER_REGIME_SETTING_PREFIX = "paper_account.regime"
 PAPER_SETTING_CATEGORY = "trading"
 _ACCOUNT_MTM_LAST_TS: dict[int | None, float] = {}
-_ACCOUNT_MTM_COOLDOWN_S: float = 5.0
+_ACCOUNT_MTM_COOLDOWN_S: float = 20.0
 _LEV_PATTERN = re.compile(r":(\d+(?:\.\d+)?)x$", re.IGNORECASE)
 
 
@@ -176,8 +176,8 @@ class PaperBrokerService:
         return out
 
     async def get_account_summary(self, db: Session, *, tenant_id: int | None) -> dict[str, Any]:
-        # Opportunistically mark-to-market open/pending rows at most once per 5s
-        # so the account header always shows live PnL even between background worker ticks.
+        # Opportunistically mark-to-market open/pending rows at most once per 20s with a strict 2s budget
+        # (heavy 1m klines & funding accrual run continuously in the dedicated worker container so reads stay instant).
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             now_m = time.monotonic()
             if (now_m - _ACCOUNT_MTM_LAST_TS.get(tenant_id, 0.0)) >= _ACCOUNT_MTM_COOLDOWN_S:
@@ -185,7 +185,6 @@ class PaperBrokerService:
                 try:
                     import asyncio
 
-                    # Pre-warm batch prices, 1m intrabar extrema, and funding rates off-loop
                     open_syms = [
                         r.symbol
                         for r in self._tenant_filter(
@@ -197,12 +196,14 @@ class PaperBrokerService:
                         if r.symbol
                     ]
                     if open_syms:
-                        await asyncio.gather(
+                        await asyncio.wait_for(
                             asyncio.to_thread(_fetch_binance_batch_prices, open_syms),
-                            asyncio.to_thread(_fetch_binance_recent_1m_extrema, open_syms),
-                            asyncio.to_thread(_fetch_binance_funding_rates),
+                            timeout=2.0,
                         )
-                        mtm_res = PaperSignalService(db).refresh_open_positions(tenant_id=tenant_id)
+                        mtm_res = PaperSignalService(db).refresh_open_positions(
+                            tenant_id=tenant_id,
+                            fetch_1m_extrema=False,
+                        )
                         if mtm_res.get("updated", 0) > 0 or mtm_res.get("closed", 0) > 0:
                             db.commit()
                 except Exception:

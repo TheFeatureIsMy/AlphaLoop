@@ -279,10 +279,17 @@ export interface JournalOverviewResponse {
   };
 }
 
-export function useJournalOverview(accountMode: "all" | "paper" | "broker_demo" | "live" = "all") {
+export function useJournalOverview(
+  accountMode: "all" | "paper" | "broker_demo" | "live" = "all",
+  options?: { includeCorrelation?: boolean },
+) {
+  const includeCorrelation = options?.includeCorrelation ?? true;
   return useQuery({
-    queryKey: ["journal", "overview", accountMode],
-    queryFn: () => api.get<JournalOverviewResponse>(`/api/v2/journal/overview?account_mode=${accountMode}`),
+    queryKey: ["journal", "overview", accountMode, includeCorrelation],
+    queryFn: () =>
+      api.get<JournalOverviewResponse>(
+        `/api/v2/journal/overview?account_mode=${accountMode}&include_correlation=${includeCorrelation ? "true" : "false"}`,
+      ),
     refetchInterval: 45_000,
   });
 }

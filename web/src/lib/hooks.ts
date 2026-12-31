@@ -256,8 +256,9 @@ export function useExecutionCenter() {
   });
 }
 
-export function useOrdersPositions() {
+export function useOrdersPositions(enabled = true) {
   return useQuery({
+    enabled,
     placeholderData: keepPreviousData,
     queryKey: ["execution", "orders-positions"],
     queryFn: () => api.get<OrdersPositionsResponse>("/api/execution/orders"),

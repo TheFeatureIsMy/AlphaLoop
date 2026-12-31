@@ -1,8 +1,11 @@
 """Portfolio Equity Snapshot, Trading Journal, and Open-Position Correlation Matrix service."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import os
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
@@ -18,6 +21,12 @@ from app.services.providers.categories.cex.paper import PaperBrokerService
 from app.services.risk_rules_service import RiskRulesService
 
 logger = logging.getLogger(__name__)
+
+# Short in-memory TTL caches so repeated cockpit/dashboard polls return in <50ms
+_SNAPSHOT_LAST_TS: dict[tuple[int | None, bool], float] = {}
+_SNAPSHOT_COOLDOWN_S: float = 20.0
+_CORR_CACHE: dict[tuple[int | None, tuple[str, ...]], tuple[float, dict[str, Any]]] = {}
+_CORR_TTL_S: float = 300.0
 
 # Conservative reference FX rates to USD for unified multi-currency equity reporting
 FX_TO_USD: dict[str, float] = {
@@ -88,23 +97,28 @@ class PortfolioJournalService:
         db: Session,
         *,
         tenant_id: int | None,
+        include_brokers: bool = True,
     ) -> PortfolioEquitySnapshot:
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
-        # 1. Direct Broker Accounts (OKX / Alpaca / Futu / LongPort / QMT)
+        # 1. Direct Broker Accounts (skip when querying paper-only cockpit so page load never stalls on external broker APIs)
         broker_usd = 0.0
         breakdown: dict[str, float] = {}
-        try:
-            ov = await BrokerExecutionService().get_overview(db, tenant_id=tenant_id)
-            for acc in ov.get("accounts") or []:
-                eq = float(acc.get("equity") or acc.get("cash") or 0.0)
-                cur = str(acc.get("currency") or "USD")
-                usd_val = round(_to_usd(eq, cur), 2)
-                prov = str(acc.get("provider") or "broker")
-                broker_usd += usd_val
-                breakdown[prov] = round(breakdown.get(prov, 0.0) + usd_val, 2)
-        except Exception as exc:
-            logger.debug("Broker overview skipped during equity snapshot: %s", exc)
+        if include_brokers:
+            try:
+                ov = await asyncio.wait_for(
+                    BrokerExecutionService().get_overview(db, tenant_id=tenant_id),
+                    timeout=3.5,
+                )
+                for acc in ov.get("accounts") or []:
+                    eq = float(acc.get("equity") or acc.get("cash") or 0.0)
+                    cur = str(acc.get("currency") or "USD")
+                    usd_val = round(_to_usd(eq, cur), 2)
+                    prov = str(acc.get("provider") or "broker")
+                    broker_usd += usd_val
+                    breakdown[prov] = round(breakdown.get(prov, 0.0) + usd_val, 2)
+            except Exception as exc:
+                logger.debug("Broker overview skipped during equity snapshot: %s", exc)
 
         # 2. Unified Paper Broker Equity
         paper_acc = await PaperBrokerService().get_account_summary(db, tenant_id=tenant_id)
@@ -170,17 +184,22 @@ class PortfolioJournalService:
         db: Session,
         *,
         tenant_id: int | None,
+        include_brokers: bool = True,
     ) -> dict[str, Any]:
-        """Compute pairwise 30-day return Pearson correlation across all currently open positions."""
+        """Compute pairwise 30-day return Pearson correlation across open positions (parallel + 5m cached)."""
         symbols: list[str] = []
-        try:
-            ov = await BrokerExecutionService().get_overview(db, tenant_id=tenant_id)
-            for p in ov.get("positions") or []:
-                s = str(p.get("symbol") or "").strip().upper()
-                if s and s not in symbols:
-                    symbols.append(s)
-        except Exception:
-            pass
+        if include_brokers:
+            try:
+                ov = await asyncio.wait_for(
+                    BrokerExecutionService().get_overview(db, tenant_id=tenant_id),
+                    timeout=3.0,
+                )
+                for p in ov.get("positions") or []:
+                    s = str(p.get("symbol") or "").strip().upper()
+                    if s and s not in symbols:
+                        symbols.append(s)
+            except Exception:
+                pass
 
         pq = db.query(PaperSignalPosition).filter(PaperSignalPosition.status == "open")
         pq = pq.filter(PaperSignalPosition.tenant_id == tenant_id) if tenant_id is not None else pq.filter(PaperSignalPosition.tenant_id.is_(None))
@@ -201,14 +220,29 @@ class PortfolioJournalService:
                 "threshold": threshold,
             }
 
-        returns_map: dict[str, np.ndarray] = {}
-        for sym in symbols:
-            candles = await market_data_bus.get_candles(sym, "1d", limit=35, ttl_s=60.0)
-            closes = [float(c["close"]) for c in candles if float(c.get("close", 0)) > 0]
-            if len(closes) >= 10:
-                arr = np.array(closes, dtype=float)
-                rets = np.diff(arr) / arr[:-1]
-                returns_map[sym] = rets
+        cache_key = (tenant_id, tuple(symbols))
+        now_m = time.monotonic()
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            cached = _CORR_CACHE.get(cache_key)
+            if cached and (now_m - cached[0]) < _CORR_TTL_S:
+                return {**cached[1], "threshold": threshold}
+
+        async def _pull_returns(sym: str) -> tuple[str, np.ndarray | None]:
+            try:
+                candles = await asyncio.wait_for(
+                    market_data_bus.get_candles(sym, "1d", limit=35, ttl_s=300.0),
+                    timeout=3.0,
+                )
+                closes = [float(c["close"]) for c in candles if float(c.get("close", 0)) > 0]
+                if len(closes) >= 10:
+                    arr = np.array(closes, dtype=float)
+                    return sym, np.diff(arr) / arr[:-1]
+            except Exception:
+                pass
+            return sym, None
+
+        fetched = await asyncio.gather(*(_pull_returns(s) for s in symbols))
+        returns_map: dict[str, np.ndarray] = {s: r for s, r in fetched if r is not None}
 
         valid_syms = [s for s in symbols if s in returns_map]
         if len(valid_syms) < 2:
@@ -238,12 +272,15 @@ class PortfolioJournalService:
             matrix.append(row_vals)
 
         high_pairs.sort(key=lambda x: abs(x["correlation"]), reverse=True)
-        return {
+        result = {
             "symbols": valid_syms,
             "matrix": matrix,
             "high_correlation_pairs": high_pairs,
             "threshold": threshold,
         }
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            _CORR_CACHE[cache_key] = (now_m, result)
+        return result
 
     async def get_overview(
         self,
@@ -251,16 +288,35 @@ class PortfolioJournalService:
         *,
         tenant_id: int | None,
         account_mode: str = "all",
+        include_correlation: bool = True,
     ) -> dict[str, Any]:
-        # Ensure today's snapshot is fresh
-        today_snap = await self.capture_daily_snapshot(db, tenant_id=tenant_id)
+        mode = account_mode if account_mode in ("all", "paper", "broker_demo", "live") else "all"
+        include_brokers = mode != "paper"
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
         sq = db.query(PortfolioEquitySnapshot)
         sq = sq.filter(PortfolioEquitySnapshot.tenant_id.is_(None)) if tenant_id is None else sq.filter(PortfolioEquitySnapshot.tenant_id == tenant_id)
+        existing_today = sq.filter(PortfolioEquitySnapshot.snapshot_date == today_str).first()
+
+        # Refresh today's snapshot at most once per 20s in production (always fresh in tests or if missing)
+        snap_key = (tenant_id, include_brokers)
+        now_m = time.monotonic()
+        need_capture = (
+            existing_today is None
+            or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+            or (now_m - _SNAPSHOT_LAST_TS.get(snap_key, 0.0)) >= _SNAPSHOT_COOLDOWN_S
+        )
+        if need_capture:
+            today_snap = await self.capture_daily_snapshot(
+                db, tenant_id=tenant_id, include_brokers=include_brokers
+            )
+            _SNAPSHOT_LAST_TS[snap_key] = now_m
+        else:
+            today_snap = existing_today
+
         snaps_desc = sq.order_by(PortfolioEquitySnapshot.snapshot_date.desc()).limit(500).all()
         snaps = list(reversed(snaps_desc))
 
-        mode = account_mode if account_mode in ("all", "paper", "broker_demo", "live") else "all"
         paper_regime = PaperBrokerService.get_equity_regime(db, tenant_id=tenant_id)
         start_date = str(paper_regime.get("start_date") or "") if paper_regime else ""
         base_eq = float(paper_regime.get("base_equity") or 0.0) if paper_regime else 0.0
@@ -484,7 +540,12 @@ class PortfolioJournalService:
             )
         source_expectancy.sort(key=lambda x: x["total_pnl_usd"], reverse=True)
 
-        corr = await self.compute_open_correlation_matrix(db, tenant_id=tenant_id)
+        if include_correlation:
+            corr = await self.compute_open_correlation_matrix(
+                db, tenant_id=tenant_id, include_brokers=include_brokers
+            )
+        else:
+            corr = {"symbols": [], "matrix": [], "high_correlation_pairs": [], "threshold": 0.75}
         total_trades = len(trades)
         win_trades = sum(1 for t in trades if float(t["pnl_usd"]) > 0)
         total_pnl = round(sum(float(t["pnl_usd"]) for t in trades), 2)

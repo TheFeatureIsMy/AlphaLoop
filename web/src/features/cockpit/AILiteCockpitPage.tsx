@@ -429,12 +429,12 @@ export default function AILiteCockpitPage() {
     isError: journalIsError,
     error: journalErr,
     refetch: refetchJournal,
-  } = useJournalOverview(effectiveAccountMode);
+  } = useJournalOverview(effectiveAccountMode, { includeCorrelation: false });
   const { data: deploymentsResp, isLoading: depsLoading } = useStrategyDeployments();
   const { data: paperOpenResp } = usePaperSignalPositions("open");
   const { data: paperPendingResp } = usePaperSignalPositions("pending");
   const { data: paperClosedResp } = usePaperSignalPositions("closed");
-  const { data: ordersPosResp } = useOrdersPositions();
+  const { data: ordersPosResp } = useOrdersPositions(!isPaper);
   const { data: riskOverview } = useRiskOverview();
 
   const controlDeployment = useControlDeployment();

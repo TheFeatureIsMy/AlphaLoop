@@ -49,10 +49,55 @@ DEFAULT_APEX_LADDER: list[tuple[float, float]] = [
 # Lightweight process-level caches to stay far below Binance REST weight limits
 _SPOT_CACHE_TS: float = 0.0
 _SPOT_SYMBOLS: set[str] = set()
+_FAPI_CRYPTO_CACHE_TS: float = 0.0
+_FAPI_CRYPTO_SYMBOLS: set[str] = set()
 _BATCH_CACHE_TS: float = 0.0
 _BATCH_CACHE_DATA: dict[str, Any] = {}
 _BREADTH_CACHE_TS: float = 0.0
 _BREADTH_CACHE_VAL: float = 0.35
+
+
+def is_pure_crypto_fapi_symbol_info(sym_info: dict[str, Any]) -> bool:
+    """Return True ONLY for pure Crypto USDT-M perpetuals (excludes all Binance TradFi stock/commodity/FX perps)."""
+    if not isinstance(sym_info, dict):
+        return False
+    if str(sym_info.get("status") or "").upper() != "TRADING":
+        return False
+    if str(sym_info.get("quoteAsset") or "").upper() != "USDT":
+        return False
+    if str(sym_info.get("contractType") or "").upper() != "PERPETUAL":
+        return False
+    underlying = str(sym_info.get("underlyingType") or "").upper()
+    if underlying and underlying != "COIN":
+        return False
+    subtypes = sym_info.get("underlyingSubType") or []
+    if isinstance(subtypes, list):
+        lowered = {str(x).strip().lower() for x in subtypes}
+        if lowered & {"tradfi", "pre-ipo", "equity", "stock", "commodity", "forex", "fx", "index"}:
+            return False
+    return True
+
+
+def fetch_binance_crypto_perp_symbols_sync() -> set[str]:
+    """Fetch & cache (6h) the exact set of pure Crypto USDT-M perpetual symbols from Binance fapi exchangeInfo."""
+    global _FAPI_CRYPTO_CACHE_TS, _FAPI_CRYPTO_SYMBOLS
+    now = time.monotonic()
+    if _FAPI_CRYPTO_SYMBOLS and (now - _FAPI_CRYPTO_CACHE_TS) < 6 * 3600:
+        return _FAPI_CRYPTO_SYMBOLS
+    try:
+        data = _http_get_json("https://fapi.binance.com/fapi/v1/exchangeInfo", timeout_s=10.0)
+        if isinstance(data, dict) and isinstance(data.get("symbols"), list):
+            syms = {
+                str(s["symbol"]).upper()
+                for s in data["symbols"]
+                if is_pure_crypto_fapi_symbol_info(s)
+            }
+            if syms:
+                _FAPI_CRYPTO_SYMBOLS = syms
+                _FAPI_CRYPTO_CACHE_TS = now
+    except Exception as exc:
+        logger.debug("Binance fapi crypto-perp allowlist fetch skipped: %s", exc)
+    return _FAPI_CRYPTO_SYMBOLS
 
 
 def _to_slash_symbol(binance_sym: str) -> str:
@@ -364,6 +409,7 @@ def _fetch_binance_fapi_batch_sync() -> dict[str, Any]:
     tickers = _http_get_json("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout_s=10.0)
     premiums = _http_get_json("https://fapi.binance.com/fapi/v1/premiumIndex", timeout_s=10.0)
     spot_set = _fetch_binance_spot_symbols_sync()
+    crypto_perp_set = fetch_binance_crypto_perp_symbols_sync()
 
     fr_map: dict[str, float] = {}
     mark_map: dict[str, float] = {}
@@ -371,6 +417,8 @@ def _fetch_binance_fapi_batch_sync() -> dict[str, Any]:
         for p in premiums:
             sym = str(p.get("symbol") or "").upper()
             if not sym.endswith("USDT"):
+                continue
+            if crypto_perp_set and sym not in crypto_perp_set:
                 continue
             try:
                 fr_map[sym] = float(p.get("lastFundingRate") or 0.0)
@@ -383,6 +431,9 @@ def _fetch_binance_fapi_batch_sync() -> dict[str, Any]:
         for t in tickers:
             sym = str(t.get("symbol") or "").upper()
             if not sym.endswith("USDT") or sym in APEX_EXCLUDED_SYMBOLS:
+                continue
+            # Strictly exclude all 269+ Binance TradFi stock/commodity/FX/Pre-IPO contracts (e.g. CYPHUSDT, TSLAUSDT)
+            if crypto_perp_set and sym not in crypto_perp_set:
                 continue
             try:
                 ticker_map[sym] = {
@@ -398,6 +449,7 @@ def _fetch_binance_fapi_batch_sync() -> dict[str, Any]:
         "funding": fr_map,
         "marks": mark_map,
         "spot_set": spot_set,
+        "crypto_perp_set": crypto_perp_set,
     }
     if ticker_map:
         _BATCH_CACHE_DATA = payload
@@ -558,6 +610,7 @@ class ApexMonsterEngine:
         ticker_map: dict[str, dict[str, float]] = batch.get("tickers") or {}
         fr_map: dict[str, float] = batch.get("funding") or {}
         spot_set: set[str] = batch.get("spot_set") or set()
+        crypto_perp_set: set[str] = batch.get("crypto_perp_set") or set()
 
         btc_df = await asyncio.to_thread(_fetch_binance_4h_df_sync, "BTCUSDT", 55)
         if btc_df is None or len(btc_df) < 45:
@@ -596,6 +649,42 @@ class ApexMonsterEngine:
             live_px = float(tk.get("last") or 0.0)
             if live_px <= 0 and df_o is not None and len(df_o) > 0:
                 live_px = float(df_o["close"].iloc[-1])
+
+            # Auto-evict any legacy non-crypto TradFi stock/commodity contract (e.g. CYPH/USDT)
+            if crypto_perp_set and bsym not in crypto_perp_set and not dry_evaluate:
+                evict_px = live_px if live_px > 0 else float(held.get("entry_price") or 0.0)
+                if evict_px > 0:
+                    try:
+                        res = await runner._execute_order(
+                            db,
+                            deployment=deployment,
+                            symbol=sym,
+                            side="sell",
+                            qty=float(held.get("qty") or 0.0),
+                            price=evict_px,
+                            stop_loss=None,
+                            take_profit=None,
+                            reduce_only=True,
+                            leverage=eff_leverage,
+                            margin_mode=eff_margin_mode,
+                        )
+                        open_positions.pop(sym, None)
+                        pos_states.pop(sym, None)
+                        deployment.total_orders = int(deployment.total_orders or 0) + 1
+                        rpnl = float((res or {}).get("realized_pnl") or 0.0)
+                        deployment.realized_pnl = round(float(deployment.realized_pnl or 0.0) + rpnl, 2)
+                        actions.append({
+                            "symbol": sym,
+                            "action": "exit_non_crypto_tradfi",
+                            "reason": "tradfi_stock_contract_excluded",
+                            "price": evict_px,
+                            "realized_pnl": rpnl,
+                            "executed": True,
+                        })
+                    except Exception as exc:
+                        logger.warning("Failed to evict TradFi position %s: %s", sym, exc)
+                continue
+
             if live_px <= 0:
                 continue
 
