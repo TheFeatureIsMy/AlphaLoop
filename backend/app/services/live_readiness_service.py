@@ -1129,8 +1129,10 @@ class LiveReadinessService:
         if not self._ft:
             return CheckResult(key="freqtrade", label="Freqtrade", status="failed", value="not configured", threshold="running")
         try:
+            import asyncio
+
             start = time.monotonic()
-            version = await self._ft.version()
+            version = await asyncio.wait_for(self._ft.version(), timeout=1.0)
             latency = int((time.monotonic() - start) * 1000)
             if version:
                 status = "healthy" if latency < 500 else "warning"

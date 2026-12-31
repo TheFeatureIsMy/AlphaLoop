@@ -176,9 +176,12 @@ class PaperBrokerService:
         return out
 
     async def get_account_summary(self, db: Session, *, tenant_id: int | None) -> dict[str, Any]:
-        # Opportunistically mark-to-market open/pending rows at most once per 20s with a strict 2s budget
-        # (heavy 1m klines & funding accrual run continuously in the dedicated worker container so reads stay instant).
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
+        # In production (BACKGROUND_LOOPS_ENABLED=false), the dedicated worker container runs
+        # PaperSignalMarkToMarketScheduler every 15s, so API reads return directly from PostgreSQL (<10ms).
+        # In single-process dev mode, opportunistically warm batch prices at most once per 20s (2s cap).
+        from app.config import settings
+
+        if settings.background_loops_enabled and not os.environ.get("PYTEST_CURRENT_TEST"):
             now_m = time.monotonic()
             if (now_m - _ACCOUNT_MTM_LAST_TS.get(tenant_id, 0.0)) >= _ACCOUNT_MTM_COOLDOWN_S:
                 _ACCOUNT_MTM_LAST_TS[tenant_id] = now_m

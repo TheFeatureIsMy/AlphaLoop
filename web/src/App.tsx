@@ -10,9 +10,11 @@ import { ReleaseUpdateBanner } from "@/components/shell/ReleaseUpdateBanner";
 import { PageHeader } from "@/components/shell/PageHeader";
 import { VoltTickerTape } from "@/components/shell/VoltTickerTape";
 import { FloatingMascotCopilot } from "@/features/cockpit/FloatingMascotCopilot";
+import AILiteCockpitPage from "@/features/cockpit/AILiteCockpitPage";
 import { ActiveContextProvider } from "@/lib/activeContext";
 import { AppModeProvider, useAppMode } from "@/lib/appMode";
 import { getAuthToken } from "@/lib/api";
+import { clearPersistedQueryCache } from "@/lib/queryPersistence";
 import { MarketScopeProvider } from "@/lib/market";
 import { ALL_ROUTES, navGroupsForMode } from "@/lib/nav";
 import { ThesisProvider } from "@/lib/thesisStore";
@@ -40,7 +42,6 @@ const DesignPreviews = import.meta.env.DEV
   ? lazy(() => import("@/pages/Previews/DesignPreviews"))
   : null;
 
-const AILiteCockpitPage = lazy(() => import("@/features/cockpit/AILiteCockpitPage"));
 const LiteRiskCenterPage = lazy(() => import("@/features/cockpit/LiteRiskCenterPage"));
 const CombatTerminalPage = lazy(() => import("@/features/workbenches/CombatTerminalPage"));
 const QuantFactoryPage = lazy(() => import("@/features/workbenches/QuantFactoryPage"));
@@ -375,6 +376,7 @@ export default function App() {
 
   useEffect(() => {
     const onUnauthorized = () => {
+      clearPersistedQueryCache();
       qc.clear();
       setAuthed(false);
     };
