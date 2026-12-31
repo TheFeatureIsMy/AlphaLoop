@@ -79,7 +79,10 @@ def _find_strategy(db: Session, tenant_id: int, preset: dict[str, Any]) -> Strat
     tag = _preset_tag(preset)
     rows = (
         db.query(StrategyV2)
-        .filter(StrategyV2.tenant_id == tenant_id)
+        .filter(
+            StrategyV2.tenant_id == tenant_id,
+            StrategyV2.status != "archived",
+        )
         .all()
     )
     by_name = next((row for row in rows if row.name == preset["name"]), None)
@@ -90,6 +93,28 @@ def _find_strategy(db: Session, tenant_id: int, preset: dict[str, Any]) -> Strat
         if latest is not None and tag in _tags_of(latest.rule_dsl):
             return row
     return None
+
+
+def _has_valid_active_strategy(db: Session, tenant_id: int, dep: StrategyDeployment) -> bool:
+    """Return True if deployment already points to an existing non-archived StrategyV2 for this tenant."""
+    if not dep.strategy_id:
+        return False
+    try:
+        import uuid
+
+        sid = uuid.UUID(str(dep.strategy_id))
+    except (TypeError, ValueError):
+        return False
+    row = (
+        db.query(StrategyV2)
+        .filter(
+            StrategyV2.id == sid,
+            StrategyV2.tenant_id == tenant_id,
+            StrategyV2.status != "archived",
+        )
+        .first()
+    )
+    return row is not None
 
 
 def _append_version(db: Session, strategy: StrategyV2, dsl: dict[str, Any], tenant_id: int) -> StrategyVersion:
@@ -149,6 +174,26 @@ def ensure_deployed_workshop_strategies(db: Session) -> list[dict[str, Any]]:
             matched = [dep for dep in tenant_deps if _deployment_matches(preset["key"], dep)]
             if not matched:
                 continue
+            # Only backfill deployments that lack a valid non-archived StrategyV2 link;
+            # never clobber existing 1-to-1 strategy links (e.g. v4 vs v5 or 2x vs 2.5x sibling variants).
+            unlinked = [dep for dep in matched if not _has_valid_active_strategy(db, tenant_id, dep)]
+            if not unlinked:
+                for dep in matched:
+                    snap = dict(dep.dsl_snapshot or {})
+                    if snap.get("symbols"):
+                        snap["symbols"] = []
+                        dep.dsl_snapshot = snap
+                    if dep.symbols:
+                        dep.symbols = []
+                results.append({
+                    "tenant_id": tenant_id,
+                    "key": preset["key"],
+                    "strategy_id": str(matched[0].strategy_id),
+                    "version_id": str(matched[0].strategy_version_id or ""),
+                    "action": "exists",
+                    "deployments": [dep.id for dep in matched],
+                })
+                continue
             strategy = _find_strategy(db, tenant_id, preset)
             action = "exists"
             if strategy is None:
@@ -176,7 +221,7 @@ def ensure_deployed_workshop_strategies(db: Session) -> list[dict[str, Any]]:
                 else:
                     version = latest
             strategy.description = preset["description"]
-            for dep in matched:
+            for dep in unlinked:
                 snap = dict(dep.dsl_snapshot or {})
                 if snap.get("symbols"):
                     snap["symbols"] = []
@@ -191,7 +236,7 @@ def ensure_deployed_workshop_strategies(db: Session) -> list[dict[str, Any]]:
                 "strategy_id": str(strategy.id),
                 "version_id": str(version.id),
                 "action": action,
-                "deployments": [dep.id for dep in matched],
+                "deployments": [dep.id for dep in unlinked],
             })
     db.flush()
     return results

@@ -196,8 +196,11 @@ export function StrategyCatalogView({
         isAdaptiveDna ||
         dsl?.universe?.mode === "dynamic_screener" ||
         dsl?.universe?.mode === "scanner_replay";
+      const dnaEngineCount = Array.isArray((dsl as { adaptive_dna_config?: { engines?: unknown[] } } | null)?.adaptive_dna_config?.engines)
+        ? ((dsl as { adaptive_dna_config?: { engines?: unknown[] } }).adaptive_dna_config?.engines?.length ?? 7)
+        : 7;
       const universeLabel = isAdaptiveDna
-        ? "全币安 550+ 纯加密永续 · 自进化 7 引擎"
+        ? `全币安 514 纯加密永续 · 自进化 ${dnaEngineCount} 引擎`
         : isApex
           ? "全币安 500+ USDT 永续 · 动态扫描"
           : isDynamic

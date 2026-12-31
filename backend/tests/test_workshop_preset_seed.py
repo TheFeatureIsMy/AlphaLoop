@@ -81,3 +81,68 @@ def test_seed_does_nothing_without_a_matching_deployment(session):
     session.commit()
     assert ensure_deployed_workshop_strategies(session) == []
     assert session.query(StrategyV2).count() == 0
+
+
+def test_seed_preserves_distinct_sibling_strategy_links_and_ignores_archived(session):
+    from app.services.strategy_presets import CRYPTO_ADAPTIVE_DNA_V3_1H_DSL
+
+    tenant = Tenant(name="Multi", slug="multi", status="active", plan="free")
+    session.add(tenant)
+    session.flush()
+
+    archived = StrategyV2(
+        name=CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["metadata"]["name"],
+        strategy_type="rule_dsl",
+        source_type="research",
+        status="archived",
+        tenant_id=tenant.id,
+    )
+    s_v4 = StrategyV2(
+        name="Adaptive DNA v4 · 凯利冲锋7引擎 (1h · 5槽 · 2.5x)",
+        strategy_type="rule_dsl",
+        source_type="research",
+        status="draft",
+        tenant_id=tenant.id,
+    )
+    s_v5 = StrategyV2(
+        name="Adaptive DNA v5 · 复利极限8引擎自进化 (1h · 6槽 · 2x)",
+        strategy_type="rule_dsl",
+        source_type="research",
+        status="draft",
+        tenant_id=tenant.id,
+    )
+    session.add_all([archived, s_v4, s_v5])
+    session.flush()
+
+    d_v4 = StrategyDeployment(
+        tenant_id=tenant.id,
+        name=s_v4.name,
+        strategy_id=str(s_v4.id),
+        symbols=[],
+        timeframe="1h",
+        broker_provider="paper",
+        execution_mode="paper",
+        status="active",
+        dsl_snapshot=dict(CRYPTO_ADAPTIVE_DNA_V3_1H_DSL),
+    )
+    d_v5 = StrategyDeployment(
+        tenant_id=tenant.id,
+        name=s_v5.name,
+        strategy_id=str(s_v5.id),
+        symbols=[],
+        timeframe="1h",
+        broker_provider="paper",
+        execution_mode="paper",
+        status="active",
+        dsl_snapshot=dict(CRYPTO_ADAPTIVE_DNA_V3_1H_DSL),
+    )
+    session.add_all([d_v4, d_v5])
+    session.commit()
+
+    ensure_deployed_workshop_strategies(session)
+    session.commit()
+    session.refresh(d_v4)
+    session.refresh(d_v5)
+
+    assert d_v4.strategy_id == str(s_v4.id)
+    assert d_v5.strategy_id == str(s_v5.id)
