@@ -293,15 +293,19 @@ export function StrategyStudioView({
   const baseUnivCfg = (baseDsl?.universe ?? {}) as Record<string, unknown>;
   const baseRiskCfg = (baseDsl?.risk ?? {}) as Record<string, unknown>;
   const isApexEngine = String(dsl?.engine_profile ?? "") === "apex_512_monster_4h";
+  const isAdaptiveDnaEngine = String(dsl?.engine_profile ?? "") === "adaptive_dna_v3_1h";
   const isDynamicUniverse =
     isApexEngine ||
+    isAdaptiveDnaEngine ||
     String(univCfg.mode ?? "") === "dynamic_screener" ||
     String(univCfg.mode ?? "") === "scanner_replay";
-  const dynamicUniverseLabel = isApexEngine
-    ? "全币安 500+ USDT 永续 · 动态扫描"
-    : univCfg.top_k
-      ? `全市场动态扫描 Top ${String(univCfg.top_k)}`
-      : "全市场动态扫描";
+  const dynamicUniverseLabel = isAdaptiveDnaEngine
+    ? "全币安 550+ 纯加密永续 · 自进化 4 引擎"
+    : isApexEngine
+      ? "全币安 500+ USDT 永续 · 动态扫描"
+      : univCfg.top_k
+        ? `全市场动态扫描 Top ${String(univCfg.top_k)}`
+        : "全市场动态扫描";
   const explicitSymbols = useMemo(
     () => (Array.isArray(dsl?.symbols) ? (dsl.symbols as unknown[]).map(String).filter(Boolean) : []),
     [dsl],

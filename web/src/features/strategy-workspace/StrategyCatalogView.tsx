@@ -178,16 +178,20 @@ export function StrategyCatalogView({
       const pausedDep = linkedDeps.find((d) => d.status === "paused") ?? null;
       const dsl = latestVer?.rule_dsl;
       const isApex = dsl?.engine_profile === "apex_512_monster_4h";
+      const isAdaptiveDna = dsl?.engine_profile === "adaptive_dna_v3_1h";
       const isDynamic =
         isApex ||
+        isAdaptiveDna ||
         dsl?.universe?.mode === "dynamic_screener" ||
         dsl?.universe?.mode === "scanner_replay";
-      const universeLabel = isApex
-        ? "全币安 500+ USDT 永续 · 动态扫描"
-        : isDynamic
-          ? dsl?.universe?.top_k
-            ? `全市场动态扫描 Top ${dsl.universe.top_k}`
-            : "全市场动态扫描"
+      const universeLabel = isAdaptiveDna
+        ? "全币安 550+ 纯加密永续 · 自进化 4 引擎"
+        : isApex
+          ? "全币安 500+ USDT 永续 · 动态扫描"
+          : isDynamic
+            ? dsl?.universe?.top_k
+              ? `全市场动态扫描 Top ${dsl.universe.top_k}`
+              : "全市场动态扫描"
           : null;
       return {
         strategy: s,

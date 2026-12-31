@@ -172,10 +172,20 @@ class LiveDSLStrategyRunner:
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         dsl = deployment.dsl_snapshot or {}
-        if str(dsl.get("engine_profile") or "").strip().lower() == "apex_512_monster_4h":
+        engine_profile = str(dsl.get("engine_profile") or "").strip().lower()
+        if engine_profile == "apex_512_monster_4h":
             from app.services.apex_monster_engine import ApexMonsterEngine
 
             return await ApexMonsterEngine().evaluate_deployment(
+                db,
+                deployment,
+                runner=self,
+                dry_evaluate=dry_evaluate,
+            )
+        if engine_profile == "adaptive_dna_v3_1h":
+            from app.services.adaptive_dna_v3_engine import AdaptiveDnaV3Engine
+
+            return await AdaptiveDnaV3Engine().evaluate_deployment(
                 db,
                 deployment,
                 runner=self,

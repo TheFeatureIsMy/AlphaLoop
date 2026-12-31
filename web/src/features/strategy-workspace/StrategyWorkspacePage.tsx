@@ -64,6 +64,7 @@ interface StrategyBrief {
 }
 
 type StarterTemplateId =
+  | "adaptive_dna_v3_1h"
   | "apex_512_monster_4h"
   | "champion_f_1h"
   | "crypto_core_trend_4h"
@@ -83,6 +84,148 @@ const STARTER_TEMPLATES: {
   tag: string;
   dsl: Record<string, unknown>;
 }[] = [
+  {
+    id: "adaptive_dna_v3_1h",
+    name: "Adaptive DNA v3 · 复利爆发自进化 (2x)",
+    desc: "全市场 550+ 纯加密永续 1h 四引擎（逼空多/极负多/费率拐头右肩空/破位空）· 宏观切档路由 + 在线影子冻结解冻 · 6槽 2x",
+    risk: "复利爆发自进化",
+    riskTone: "text-bull bg-bull/15",
+    tag: "自进化 4引擎 1h",
+    dsl: {
+      schema_version: "2.5",
+      timeframe: "1h",
+      engine_profile: "adaptive_dna_v3_1h",
+      symbols: [],
+      adaptive_dna_config: {
+        engines: ["E1_SQZ_L", "E2_EXT_L", "E3_DIST_S", "E4_FLOW_S"],
+        use_macro_regime: true,
+        use_bandit_evolution: true,
+        use_dd_lock: true,
+        leverage: 2.0,
+        max_open_trades: 6,
+        cooldown_hours: 48,
+      },
+      entry: {
+        logic: "AND",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "volume",
+            params: {},
+            operator: ">",
+            rhs_indicator: "volume_sma",
+            rhs_params: { period: 20, multiplier: 3.0 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "close",
+            params: {},
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 20 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "rsi",
+            params: { period: 14 },
+            operator: ">",
+            value: 60,
+          },
+        ],
+      },
+      exit: {
+        logic: "OR",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "close",
+            params: {},
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 20 },
+          },
+        ],
+      },
+      short_entry: {
+        logic: "AND",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "close",
+            params: {},
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 20 },
+          },
+          {
+            type: "indicator_threshold",
+            indicator: "close",
+            params: {},
+            operator: "<",
+            rhs_indicator: "ema",
+            rhs_params: { period: 60 },
+          },
+        ],
+      },
+      short_exit: {
+        logic: "OR",
+        rules: [
+          {
+            type: "indicator_threshold",
+            indicator: "close",
+            params: {},
+            operator: ">",
+            rhs_indicator: "ema",
+            rhs_params: { period: 20 },
+          },
+        ],
+      },
+      filters: [
+        {
+          type: "funding_filter",
+          indicator: "funding_rate",
+          operator: "between",
+          min_value: -0.03,
+          max_value: 0.001,
+          missing_data_policy: "degrade_to_paper_only",
+        },
+      ],
+      position_sizing: { type: "fixed_pct", position_pct: 0.1667 },
+      risk: {
+        stoploss: -0.08,
+        trailing_stop: true,
+        trailing_stop_positive: 0.06,
+        trailing_stop_positive_offset: 0.12,
+        max_open_trades: 6,
+        leverage: 2.0,
+      },
+      universe: {
+        mode: "dynamic_screener",
+        market_id: "crypto",
+        exchange: "binance",
+        filters: {
+          quote_asset: "USDT",
+          min_24h_volume: 20_000_000,
+          max_spread_bps: 45,
+          perp_only: true,
+          exclude_stables: true,
+          exclude_leveraged_tokens: true,
+        },
+        rank_by: "volume_surge",
+        rank_direction: "desc",
+        top_k: 48,
+        rebalance_interval: "1h",
+        max_open_trades: 6,
+      },
+      metadata: {
+        name: "Adaptive DNA v3 · 复利爆发自进化 (1h · 4引擎 · 6槽 · 2x)",
+        description:
+          "融合个人 5,511 笔实盘盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化引擎：宏观大盘四态切档 + 20笔滚动 PF 在线影子冻结/解冻 + 高水位回撤自动降档。",
+        tags: ["crypto", "adaptive_dna_v3", "self_evolving", "1h", "bidirectional", "dynamic_screener"],
+        author: "AlphaLoop Research",
+      },
+    },
+  },
   {
     id: "apex_512_monster_4h",
     name: "APEX · 全市场512冷币抓妖 (1.5x)",

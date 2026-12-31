@@ -22,6 +22,11 @@ import {
 import { cn } from "@/lib/utils";
 
 function formatDeploymentUniverse(d: StrategyDeploymentItem): string {
+  if (d.engine_profile === "adaptive_dna_v3_1h") {
+    const st = (d.sidecar_metadata?.adaptive_dna_state ?? null) as Record<string, unknown> | null;
+    const reg = typeof st?.macro_regime === "string" ? ` · ${st.macro_regime}` : "";
+    return `全币安 550+ 纯加密永续 · Adaptive DNA v3${reg}`;
+  }
   if (d.engine_profile === "apex_512_monster_4h") {
     return "全币安 500+ USDT 永续 · APEX 引擎";
   }

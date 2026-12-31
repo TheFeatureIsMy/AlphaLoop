@@ -41,8 +41,10 @@ function deriveDeployDefaultsFromDsl(
 
   const budget = Math.max(1000, initialCapital || 10000);
   const isApex = String(dsl?.engine_profile ?? "") === "apex_512_monster_4h";
+  const isAdaptiveDna = String(dsl?.engine_profile ?? "") === "adaptive_dna_v3_1h";
   const isDynamic =
     isApex ||
+    isAdaptiveDna ||
     String(univ.mode ?? "") === "dynamic_screener" ||
     String(univ.mode ?? "") === "scanner_replay";
   const topK = Number(univ.top_k) || 0;

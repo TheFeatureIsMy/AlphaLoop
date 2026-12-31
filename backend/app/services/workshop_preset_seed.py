@@ -20,11 +20,13 @@ from app.services.strategy_presets import CRYPTO_CORE_SATELLITE_PRESETS
 logger = logging.getLogger(__name__)
 
 WORKSHOP_PRESET_KEYS = (
+    "crypto_adaptive_dna_v3_1h",
     "crypto_apex_512_monster_4h",
     "crypto_whole_market_alpha_1h",
 )
 
 _TAG_BY_KEY = {
+    "crypto_adaptive_dna_v3_1h": "adaptive_dna_v3",
     "crypto_apex_512_monster_4h": "apex_512",
     "crypto_whole_market_alpha_1h": "champion_f",
 }
@@ -47,6 +49,8 @@ def _tags_of(dsl: dict | None) -> list[str]:
 def _deployment_matches(preset_key: str, dep: StrategyDeployment) -> bool:
     dsl = dep.dsl_snapshot if isinstance(dep.dsl_snapshot, dict) else {}
     tags = _tags_of(dsl)
+    if preset_key == "crypto_adaptive_dna_v3_1h":  # gitleaks:allow
+        return dsl.get("engine_profile") == "adaptive_dna_v3_1h" or "adaptive_dna_v3" in tags
     if preset_key == "crypto_apex_512_monster_4h":  # gitleaks:allow
         return dsl.get("engine_profile") == "apex_512_monster_4h" or "apex_512" in tags
     if preset_key == "crypto_whole_market_alpha_1h":

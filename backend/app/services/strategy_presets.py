@@ -1127,7 +1127,161 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
 }
 
 
+CRYPTO_ADAPTIVE_DNA_V3_1H_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "1h",
+    "engine_profile": "adaptive_dna_v3_1h",
+    "symbols": [],
+    "adaptive_dna_config": {
+        "engines": ["E1_SQZ_L", "E2_EXT_L", "E3_DIST_S", "E4_FLOW_S"],
+        "use_macro_regime": True,
+        "use_bandit_evolution": True,
+        "use_dd_lock": True,
+        "leverage": 2.0,
+        "max_open_trades": 6,
+        "cooldown_hours": 48,
+    },
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "volume",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "volume_sma",
+                "rhs_params": {"period": 20, "multiplier": 3.0},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 20},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "rsi",
+                "params": {"period": 14},
+                "operator": ">",
+                "value": 60,
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 20},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 20},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 60},
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 20},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "funding_filter",
+            "indicator": "funding_rate",
+            "operator": "between",
+            "min_value": -0.03,
+            "max_value": 0.001,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.1667},
+    "risk": {
+        "stoploss": -0.08,
+        "trailing_stop": True,
+        "trailing_stop_positive": 0.06,
+        "trailing_stop_positive_offset": 0.12,
+        "max_open_trades": 6,
+        "leverage": 2.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 20_000_000.0,
+            "max_spread_bps": 45.0,
+            "perp_only": True,
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "volume_surge",
+        "rank_direction": "desc",
+        "top_k": 48,
+        "rebalance_interval": "1h",
+        "max_open_trades": 6,
+    },
+    "metadata": {
+        "name": "Adaptive DNA v3 · 复利爆发自进化 (1h · 4引擎 · 6槽 · 2x)",
+        "description": (
+            "融合个人 5,511 笔实盘盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化引擎："
+            "E1 逼空点火多 + E2 极负费率轧空多 + E3 费率拐头派发右肩空 + E4 主动砸盘破位空，"
+            "内置宏观大盘四态切档路由、20笔滚动 PF 在线 Bandit 影子冻结/解冻进化、高水位回撤自动降档与 ATR 自适应止盈止损。"
+        ),
+        "tags": [
+            "crypto",
+            "adaptive_dna_v3",
+            "self_evolving",
+            "1h",
+            "bidirectional",
+            "dynamic_screener",
+        ],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
 CRYPTO_CORE_SATELLITE_PRESETS: list[dict[str, Any]] = [
+    {
+        "key": "crypto_adaptive_dna_v3_1h",
+        "name": CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["metadata"]["description"],
+        "dsl": CRYPTO_ADAPTIVE_DNA_V3_1H_DSL,
+    },
     {
         "key": "crypto_apex_512_monster_4h",
         "name": CRYPTO_APEX_512_MONSTER_4H_DSL["metadata"]["name"],

@@ -813,6 +813,31 @@ export function ManagedDeploymentsPanel() {
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-text-3">
                     {(() => {
+                      const dnaState = (dep.sidecar_metadata?.adaptive_dna_state ?? null) as Record<string, unknown> | null;
+                      if (dep.engine_profile === "adaptive_dna_v3_1h") {
+                        const univSize = Number(dnaState?.universe_size || 0);
+                        const regime = typeof dnaState?.macro_regime === "string" ? dnaState.macro_regime : null;
+                        const ddPct = typeof dnaState?.current_dd_pct === "number" ? Number(dnaState.current_dd_pct) : null;
+                        const shadowMap = (dnaState?.engine_shadow ?? {}) as Record<string, boolean>;
+                        const activeCnt = Object.values(shadowMap).filter((v) => !v).length || 4;
+                        return (
+                          <>
+                            <span className="rounded bg-bull/15 px-1.5 py-0.5 text-bull">
+                              自进化 4 引擎 · {univSize > 0 ? `${univSize} 永续` : "550+ 永续"}
+                            </span>
+                            {regime && (
+                              <span className={regime === "TRANSITION" ? "text-warn" : "text-accent-text"}>
+                                · 大盘 {regime} · 在线 {activeCnt}/4
+                              </span>
+                            )}
+                            {ddPct != null && ddPct > 0 && (
+                              <span className={ddPct >= 8 ? "text-warn" : "text-text-3"}>
+                                · 回撤 {ddPct.toFixed(1)}%
+                              </span>
+                            )}
+                          </>
+                        );
+                      }
                       const apexState = (dep.sidecar_metadata?.apex_state ?? null) as Record<string, unknown> | null;
                       if (dep.engine_profile === "apex_512_monster_4h") {
                         const univSize = Number(apexState?.universe_size || 0);
