@@ -82,11 +82,11 @@ MARKET_EXECUTION_CAPABILITIES: dict[str, dict[str, Any]] = {
 }
 
 DEFAULT_SIGNAL_PUSH_CONFIG: dict[str, Any] = {
-    "enabled": True,
-    "mode": "instant_and_daily",
+    "enabled": False,
+    "mode": "off",
     "daily_time_utc8": "09:15",
     "channels": [],
-    "markets": ["a_share", "hk_stock", "us_stock", "crypto"],
+    "markets": ["crypto"],
     "only_when_no_auto_broker": True,
     "default_order_amount_cny": 10000.0,
     "default_order_amount_usd": 1000.0,

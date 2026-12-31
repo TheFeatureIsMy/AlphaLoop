@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_bark_url_for_tenant(db: Session | None, tenant_id: int | None) -> tuple[str, dict[str, Any]]:
-    """Resolve active Bark URL from tenant provider_configs first, falling back to settings.bark_url."""
+    """Resolve active Bark URL strictly from tenant provider_configs (never hijack OTA BARK_URL env)."""
     if db is not None:
         try:
             cfg_svc = ProviderConfigService()
@@ -40,8 +40,7 @@ def resolve_bark_url_for_tenant(db: Session | None, tenant_id: int | None) -> tu
                         return url, dict(row.config or {})
         except Exception as exc:
             logger.debug("Tenant Bark config lookup skipped: %s", exc)
-    env_url = (settings.bark_url or os.environ.get("BARK_URL") or "").strip()
-    return env_url, {"group": "AlphaLoop", "sound": "minuet", "level": "timeSensitive"}
+    return "", {}
 
 
 def build_app_url(path: str = "") -> str | None:
@@ -85,7 +84,6 @@ async def dispatch_notification(
     if allowed:
         rows = [r for r in rows if str(r.provider_name).lower() in allowed]
     results: list[dict[str, Any]] = []
-    bark_sent = False
     for row in rows:
         try:
             creds = cfg_svc.decrypt_credentials(row) or {}
@@ -106,7 +104,6 @@ async def dispatch_notification(
                     url=bark_link,
                     level="critical" if level == "critical" else "timeSensitive",
                 )
-                bark_sent = True
                 results.append({"provider": "bark", "ok": ok, "latency_ms": latency, "error": err})
             continue
 
@@ -193,24 +190,6 @@ async def dispatch_notification(
                             results.append({"provider": "webhook", "ok": 200 <= resp.status < 300})
                 except Exception as exc:
                     results.append({"provider": "webhook", "ok": False, "error": str(exc)[:120]})
-
-    # System-level Bark fallback (env BARK_URL) when no tenant-specific Bark row is configured
-    env_bark_url = (settings.bark_url or os.environ.get("BARK_URL") or "").strip()
-    bark_allowed = allowed is None or "bark" in allowed
-    if not bark_sent and bark_allowed and env_bark_url and not os.environ.get("PYTEST_CURRENT_TEST"):
-        adapter = registry.get(ProviderCategory.NOTIFICATION, "bark")
-        send_fn = getattr(adapter, "send_message", None)
-        if send_fn is not None:
-            bark_link = action_url or (buttons[0]["actionURL"] if buttons else "alphaloop://strategies")
-            ok, latency, err = await send_fn(
-                {"bark_url": env_bark_url},
-                {"group": "AlphaLoop", "sound": "minuet", "level": "timeSensitive"},
-                title=title,
-                markdown_text=message,
-                url=bark_link,
-                level="critical" if level == "critical" else "timeSensitive",
-            )
-            results.append({"provider": "bark", "ok": ok, "latency_ms": latency, "error": err})
     return results
 
 

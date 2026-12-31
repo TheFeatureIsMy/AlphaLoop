@@ -92,7 +92,6 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:?set ALLOWED_HOSTS}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
-      BARK_URL: ${BARK_URL:-}
       TENANT_DATA_ROOT: /var/lib/alphaloop/tenants
       ALPHALOOP_CLI_HOME_ROOT: /var/lib/alphaloop/tenants/cli-homes
       APP_RELEASE_IMAGE: ${BACKEND_IMAGE:-local}
@@ -157,7 +156,6 @@ services:
       APP_RELEASE_IMAGE: ${BACKEND_IMAGE:-local}
       RELEASE_STATUS_FILE: /var/lib/alphaloop/deploy/release-status.json
       APP_ENV: production
-      BARK_URL: ${BARK_URL:-}
       AUTH_REQUIRED: "true"
       RUN_MIGRATIONS_ON_START: "false"
       COMPUTE_CLOUDRUN_URL: ${COMPUTE_CLOUDRUN_URL:-}
