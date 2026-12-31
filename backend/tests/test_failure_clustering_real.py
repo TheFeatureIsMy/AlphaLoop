@@ -91,3 +91,84 @@ class TestFailureClusteringReal:
         names = {c.cluster_name for c in clusters}
         assert "stop_too_close_to_liquidity_pool" in names
         assert "failed_due_to_news_shock" in names
+
+    @pytest.mark.asyncio
+    async def test_summary_reads_v3_paper_positions_and_isolates_tenant(self, session: Session):
+        from app.domain.paper_signal import PaperSignalPosition
+        from app.domain.signal import SignalIdentity
+        from app.models.v3_execution import StrategyDeployment
+        from app.services.failure_clustering import load_clusters, save_clusters
+
+        now = _utcnow()
+        strat_uuid = str(uuid.uuid4())
+        dep = StrategyDeployment(
+            tenant_id=2,
+            name="Champion F Test",
+            strategy_id=strat_uuid,
+            dsl_snapshot={},
+            symbols=["BTC/USDT"],
+            timeframe="1h",
+            broker_provider="paper",
+            execution_mode="paper",
+            status="active",
+            capital_budget=1000.0,
+        )
+        session.add(dep)
+        session.flush()
+
+        samples = [
+            # (tenant_id, source_type, pnl_usdt, pnl_pct, exit_reason, dur_min)
+            (2, f"deployment:{dep.id}", -25.5, -5.1, "stop_loss", 15),
+            (2, f"deployment:{dep.id}", -42.0, -8.4, "stop_loss", 180),
+            (2, f"deployment:{dep.id}", -30.0, -10.0, "liquidation", 60),
+            (2, f"deployment:{dep.id}", -12.5, -2.5, "paper_broker_close", 90),
+            (2, f"deployment:{dep.id}", 35.0, 7.0, "take_profit", 120),  # winning trade ignored
+            (4, "market_scanner", -99.0, -9.9, "stop_loss", 10),  # other tenant isolated
+        ]
+        for tid, src, pnl_usd, pnl_pct, reason, dur_min in samples:
+            ident = SignalIdentity()
+            session.add(ident)
+            session.flush()
+            session.add(
+                PaperSignalPosition(
+                    tenant_id=tid,
+                    signal_id=ident.id,
+                    symbol="ETH/USDT",
+                    source_type=src,
+                    side="long",
+                    entry_price=3000.0,
+                    current_price=2850.0,
+                    exit_price=2850.0,
+                    size_usdt=500.0,
+                    status="closed",
+                    exit_reason=reason,
+                    pnl_pct=pnl_pct,
+                    pnl_usdt=pnl_usd,
+                    opened_at=now - timedelta(minutes=dur_min + 30),
+                    closed_at=now - timedelta(minutes=30),
+                )
+            )
+        session.commit()
+
+        svc = FailureClusteringService()
+        summary = await svc.get_summary(db=session, tenant_id=2)
+        assert summary["state"] == "healthy"
+        assert summary["total_loss_trades"] == 4
+        assert summary["total_loss_amount"] == pytest.approx(-110.0, abs=0.01)
+        cluster_names = {c["cluster_name"] for c in summary["clusters"]}
+        assert "stop_too_close_to_liquidity_pool" in cluster_names
+        assert "failed_due_to_news_shock" in cluster_names
+        assert "liquidation_leverage_too_high" in cluster_names
+        assert "signal_exit_whipsaw" in cluster_names
+        assert all(c["strategy_id"] == strat_uuid for c in summary["clusters"])
+        assert len(summary["regime_matrix"]) >= 4
+
+        # Saving serialized dict clusters persists tenant_id and auto-resolved strategy_id
+        saved = save_clusters(session, summary["clusters"], tenant_id=2)
+        session.commit()
+        assert len(saved) == len(summary["clusters"])
+        loaded = load_clusters(session, tenant_id=2)
+        assert len(loaded) == len(summary["clusters"])
+        assert all(str(r.strategy_id) == strat_uuid for r in loaded)
+        assert all(r.tenant_id == 2 for r in loaded)
+        assert load_clusters(session, tenant_id=4) == []

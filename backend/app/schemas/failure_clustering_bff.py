@@ -14,6 +14,7 @@ class FailureClusterResponse(BaseModel):
     example_trade_ids: list[str] = Field(default_factory=list)
     suggested_fix: str = ""
     severity: str = "medium"  # low / medium / high / critical
+    strategy_id: str | None = None
 
 
 class RegimeFailureCell(BaseModel):
