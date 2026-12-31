@@ -113,15 +113,16 @@ export default function LiteRiskCenterPage() {
 
   const exposurePct = totalEquity > 0 ? (exposureUsd / totalEquity) * 100 : 0;
 
-  const currentDd = Number(journalOverview?.summary.drawdown_pct ?? 0);
-  const projectedDd = currentDd + stressShockPct;
+  const currentDd = Math.max(0, Math.abs(Number(journalOverview?.summary.drawdown_pct ?? 0)));
+  const peakEquityEst = currentDd < 99.9 ? totalEquity / Math.max(0.001, 1 - currentDd / 100) : totalEquity;
   const simulatedLossUsd = totalEquity * (stressShockPct / 100);
   const projectedEquity = Math.max(0, totalEquity - simulatedLossUsd);
+  const projectedDd = peakEquityEst > 0 ? ((peakEquityEst - projectedEquity) / peakEquityEst) * 100 : 0;
 
   const dailyBudgetUsd = totalEquity * (dailyLoss / 100);
   const weeklyBudgetUsd = totalEquity * (weeklyLoss / 100);
-  const maxDdBudgetUsd = totalEquity * (maxDrawdown / 100);
-  const remainingMaxDdUsd = Math.max(0, totalEquity * ((maxDrawdown - currentDd) / 100));
+  const maxDdBudgetUsd = peakEquityEst * (maxDrawdown / 100);
+  const remainingMaxDdUsd = Math.max(0, (peakEquityEst * (maxDrawdown - currentDd)) / 100);
 
   // Stress-test breach detection
   const breachDaily = stressShockPct > 0 && stressShockPct >= dailyLoss;
@@ -726,9 +727,7 @@ export default function LiteRiskCenterPage() {
                 ))}
 
                 {guards.map((g, idx) => {
-                  const ok =
-                    String(g.status || "").toLowerCase() === "ok" ||
-                    String(g.status || "").toLowerCase() === "normal";
+                  const ok = ["ok", "normal", "healthy"].includes(String(g.status || "").toLowerCase());
                   return (
                     <div
                       key={g.key || idx}

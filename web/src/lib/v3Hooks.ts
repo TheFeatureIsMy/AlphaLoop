@@ -221,6 +221,7 @@ export interface JournalOverviewResponse {
     paper_equity_usd: number;
     daily_pnl_usd: number;
     drawdown_pct: number;
+    max_drawdown_pct?: number;
     breakdown: Record<string, number>;
     closed_trades: number;
     win_rate_pct: number;

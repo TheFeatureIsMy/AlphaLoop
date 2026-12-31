@@ -115,8 +115,8 @@ function formatSignedUsd(v: number | null | undefined): string {
 }
 
 /** Compute underwater drawdown series (%) from an equity series */
-function computeUnderwaterSeries(series: ChartPoint[]): ChartPoint[] {
-  let peak = -Infinity;
+function computeUnderwaterSeries(series: ChartPoint[], initialPeak = -Infinity): ChartPoint[] {
+  let peak = initialPeak;
   return series.map((pt) => {
     if (pt.value > peak) peak = pt.value;
     const dd = peak > 0 ? ((pt.value - peak) / peak) * 100 : 0;
@@ -186,6 +186,9 @@ function sliceByRange(series: ChartPoint[], range: RangeWindow): ChartPoint[] {
 
 function DualEquityDrawdownStage({
   series,
+  underwater,
+  currentDrawdownPct,
+  maxDrawdownPct,
   benchmarkSeries,
   showBenchmark,
   baselineEquity,
@@ -197,6 +200,9 @@ function DualEquityDrawdownStage({
   onHover,
 }: {
   series: ChartPoint[];
+  underwater: ChartPoint[];
+  currentDrawdownPct: number;
+  maxDrawdownPct: number;
   benchmarkSeries: ChartPoint[];
   showBenchmark: boolean;
   baselineEquity: number;
@@ -207,12 +213,6 @@ function DualEquityDrawdownStage({
   hover: EquityChartHover | null;
   onHover: (h: EquityChartHover | null) => void;
 }) {
-  const underwater = useMemo(() => computeUnderwaterSeries(series), [series]);
-  const deepestDd = useMemo(() => {
-    if (underwater.length === 0) return 0;
-    return Math.min(...underwater.map((u) => u.value));
-  }, [underwater]);
-  const latestDd = underwater.length > 0 ? underwater[underwater.length - 1].value : 0;
 
   if (series.length < 2) {
     const base = baselineEquity > 0 ? baselineEquity : 100000;
@@ -311,7 +311,9 @@ function DualEquityDrawdownStage({
               <TrendingDown className="size-3 text-bear/80" />
               <span>UNDERWATER DRAWDOWN · 水下回撤同步副图</span>
             </span>
-            <span className="text-text-2 tnum">当前 0.00% · 红线 -{maxDrawdownLimit}%</span>
+            <span className="text-text-2 tnum">
+              当前 -{currentDrawdownPct.toFixed(2)}% · 红线 -{maxDrawdownLimit}%
+            </span>
           </div>
           <div className="relative my-1 h-px w-full bg-bull/45" />
           <div className="flex items-center justify-between font-mono text-[9.5px] text-text-3 tnum">
@@ -402,10 +404,10 @@ function DualEquityDrawdownStage({
           </span>
           <div className="flex items-center gap-3 tnum">
             <span className="text-text-3">
-              当前 <strong className="text-text-2">{latestDd.toFixed(2)}%</strong>
+              当前 <strong className="text-text-2">-{currentDrawdownPct.toFixed(2)}%</strong>
             </span>
             <span className="text-text-3">
-              最深 <strong className="text-bear">{deepestDd.toFixed(2)}%</strong>
+              最深 <strong className="text-bear">-{maxDrawdownPct.toFixed(2)}%</strong>
             </span>
             <span className="hidden text-text-3 sm:inline">红线 -{maxDrawdownLimit}%</span>
           </div>
@@ -479,7 +481,6 @@ export default function AILiteCockpitPage() {
     : journalOverview?.summary.win_rate_pct ?? null;
 
   const totalTrades = journalOverview?.summary.closed_trades ?? 0;
-  const realMaxDrawdown = journalOverview?.summary.drawdown_pct ?? 0;
   const maxDrawdownLimit = copilotState?.risk_summary.max_drawdown ?? 15;
   const dailyLossLimit = copilotState?.risk_summary.daily_loss_limit ?? 5;
   const dailyLossRemainingPct = Math.max(
@@ -510,11 +511,16 @@ export default function AILiteCockpitPage() {
         value: isPaper ? p.paper_equity_usd : p.total_equity_usd,
       }))
       .filter((p) => Boolean(p.date) && Number.isFinite(p.value) && p.value > 0);
-    if (jPoints.length >= 2) return jPoints;
+    if (isPaper || jPoints.length > 0) return jPoints;
     return (eqCurve ?? [])
       .map((p) => ({ date: p.date, value: p.value }))
       .filter((p) => Boolean(p.date) && Number.isFinite(p.value) && p.value > 0);
   }, [journalOverview, eqCurve, isPaper]);
+
+  const realCurrentDrawdown = Math.max(
+    0,
+    Math.abs(Number(journalOverview?.summary.drawdown_pct ?? 0))
+  );
 
   const sandboxBundle = useMemo(() => buildSandboxPreview(realEquity), [realEquity]);
   const usingSandbox = sandboxPreview && realChartSeries.length < 2;
@@ -523,6 +529,18 @@ export default function AILiteCockpitPage() {
     const raw = usingSandbox ? sandboxBundle.equity : realChartSeries;
     return sliceByRange(raw, rangeWindow);
   }, [usingSandbox, sandboxBundle, realChartSeries, rangeWindow]);
+
+  const activeUnderwater = useMemo<ChartPoint[]>(() => {
+    if (usingSandbox) return computeUnderwaterSeries(activeSeries);
+    const startDate = activeSeries[0]?.date;
+    let priorPeak = -Infinity;
+    if (startDate) {
+      for (const pt of realChartSeries) {
+        if (pt.date < startDate && pt.value > priorPeak) priorPeak = pt.value;
+      }
+    }
+    return computeUnderwaterSeries(activeSeries, priorPeak);
+  }, [usingSandbox, activeSeries, realChartSeries]);
 
   const activeBenchmark = useMemo(() => {
     if (!showBenchmark) return [];
@@ -553,13 +571,25 @@ export default function AILiteCockpitPage() {
     return Math.abs(Math.min(...u.map((x) => x.value), 0));
   }, [usingSandbox, sandboxBundle]);
 
+  const realCurveMaxDd = useMemo(() => {
+    if (realChartSeries.length < 2) return 0;
+    const u = computeUnderwaterSeries(realChartSeries);
+    return Math.abs(Math.min(...u.map((x) => x.value), 0));
+  }, [realChartSeries]);
+
+  const realMaxDrawdown = Math.max(
+    realCurrentDrawdown,
+    Math.max(0, Number(journalOverview?.summary.max_drawdown_pct ?? 0)),
+    realCurveMaxDd
+  );
   const maxDrawdown = usingSandbox ? sandboxMaxDd : realMaxDrawdown;
+  const currentDrawdown = usingSandbox ? sandboxMaxDd : realCurrentDrawdown;
   const winRate = usingSandbox ? 64.3 : realWinRate;
 
   const safetyHeadroomPct = Math.round(
     Math.max(
       0,
-      Math.min(100, ((maxDrawdownLimit - maxDrawdown) / Math.max(maxDrawdownLimit, 1)) * 100)
+      Math.min(100, ((maxDrawdownLimit - currentDrawdown) / Math.max(maxDrawdownLimit, 1)) * 100)
     )
   );
 
@@ -796,7 +826,7 @@ export default function AILiteCockpitPage() {
 
   const accentHex = isCyber ? "#00ff9d" : "#d8ff3d";
   const badgeRadius = isCyber ? "rounded-[2px]" : "rounded-[6px]";
-  const ddRatio = Math.min(100, (maxDrawdown / Math.max(maxDrawdownLimit, 1)) * 100);
+  const ddRatio = Math.min(100, Math.max(0, (currentDrawdown / Math.max(maxDrawdownLimit, 1)) * 100));
   const dailyLossRemainingUsd = Math.max(0, totalEquity * (dailyLossLimit / 100));
 
   return (
@@ -941,8 +971,8 @@ export default function AILiteCockpitPage() {
                 <span className="text-text-2 tnum">红线 {maxDrawdownLimit}%</span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5 font-display text-[19px] leading-none font-extrabold tracking-tight text-text tnum">
-                <span className={maxDrawdown > maxDrawdownLimit * 0.6 ? "text-bear" : "text-text"}>
-                  -{maxDrawdown.toFixed(2)}%
+                <span className={currentDrawdown > maxDrawdownLimit * 0.6 ? "text-bear" : "text-text"}>
+                  -{currentDrawdown.toFixed(2)}%
                 </span>
               </div>
               <div className="mt-1.5 flex items-center gap-2">
@@ -1106,6 +1136,9 @@ export default function AILiteCockpitPage() {
                 {analyticsTab === "equity" ? (
                   <DualEquityDrawdownStage
                     series={activeSeries}
+                    underwater={activeUnderwater}
+                    currentDrawdownPct={currentDrawdown}
+                    maxDrawdownPct={maxDrawdown}
                     benchmarkSeries={activeBenchmark}
                     showBenchmark={showBenchmark}
                     baselineEquity={realEquity}
