@@ -7,6 +7,8 @@ struct IOSInteractiveEquityChart: View {
     let points: [IOSJournalEquityPoint]
     let usePaper: Bool
     let accentColor: Color
+    var upColor: Color = IOSTheme.bull
+    var downColor: Color = IOSTheme.bear
 
     @State private var selectedDate: String?
 
@@ -33,7 +35,7 @@ struct IOSInteractiveEquityChart: View {
                         .monospacedDigit()
                     Text(IOSTheme.formatUSD(pt.dailyPnlUsd, signed: true))
                         .font(IOSTheme.monoLabel)
-                        .foregroundStyle(pt.dailyPnlUsd >= 0 ? IOSTheme.bull : IOSTheme.bear)
+                        .foregroundStyle(pt.dailyPnlUsd >= 0 ? upColor : downColor)
                         .monospacedDigit()
                 }
             }
@@ -88,7 +90,7 @@ struct IOSInteractiveEquityChart: View {
                         AxisValueLabel {
                             if let d = value.as(Double.self) {
                                 Text(IOSTheme.formatUSD(d))
-                                    .font(.system(size: 9, design: .monospaced))
+                                    .font(IOSTheme.monoLabel)
                                     .foregroundStyle(IOSTheme.textMuted)
                             }
                         }
@@ -114,8 +116,8 @@ struct IOSInteractiveEquityChart: View {
 
 struct IOSDailyPnlBarChart: View {
     let days: [IOSJournalCalendarDay]
-    let upColor: Color
-    let downColor: Color
+    var upColor: Color = IOSTheme.bull
+    var downColor: Color = IOSTheme.bear
 
     @State private var selectedDate: String?
 
@@ -152,7 +154,7 @@ struct IOSDailyPnlBarChart: View {
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { _ in
                         AxisValueLabel()
-                            .font(.system(size: 9, design: .monospaced))
+                            .font(IOSTheme.monoLabel)
                             .foregroundStyle(IOSTheme.textMuted)
                     }
                 }
@@ -161,7 +163,7 @@ struct IOSDailyPnlBarChart: View {
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                             .foregroundStyle(IOSTheme.border)
                         AxisValueLabel()
-                            .font(.system(size: 9, design: .monospaced))
+                            .font(IOSTheme.monoLabel)
                             .foregroundStyle(IOSTheme.textMuted)
                     }
                 }

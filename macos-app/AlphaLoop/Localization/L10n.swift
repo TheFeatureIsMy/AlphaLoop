@@ -3,15 +3,13 @@
 import SwiftUI
 
 enum L10n {
-    @MainActor
-    static var current: Language {
-        SettingsState.shared.language
+    nonisolated static var current: Language {
+        let raw = UserDefaults.standard.string(forKey: SettingsState.languageDefaultsKey)
+        return raw.flatMap(Language.init(rawValue:)) ?? .zhCN
     }
 
     nonisolated static func zh(_ zh: String, en: String) -> String {
-        MainActor.assumeIsolated {
-            current == .zhCN ? zh : en
-        }
+        current == .zhCN ? zh : en
     }
 }
 

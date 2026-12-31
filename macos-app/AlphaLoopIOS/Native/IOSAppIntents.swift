@@ -13,14 +13,17 @@ struct CheckPortfolioPulseIntent: AppIntent {
             return .result(dialog: "请先打开 AlphaLoop 登录账户。")
         }
         let client = LiveNetworkClient(baseURL: IOSConfig.apiBaseURL)
-        let api = IOSMobileAPI(client: client)
+        let api = IOSBrokerAPI(client: client)
         do {
             let acc = try await api.getPaperAccount()
             let equity = IOSTheme.formatUSD(acc.equity)
             let pnl = IOSTheme.formatUSD(acc.unrealizedPnl, signed: true)
             return .result(dialog: "AlphaLoop 模拟账本总权益 \(equity)，当前浮动盈亏 \(pnl)，活跃持仓 \(acc.openCount) 笔。")
         } catch {
-            if let data = UserDefaults.standard.data(forKey: "ios.pulseCacheSnapshot.v1"),
+            let defaults = UserDefaults.standard
+            let cachedData = defaults.data(forKey: "ios.pulseCacheSnapshot.v1.paper")
+                ?? defaults.data(forKey: "ios.pulseCacheSnapshot.v1")
+            if let data = cachedData,
                let snap = try? JSONDecoder().decode(IOSPulseCacheSnapshot.self, from: data) {
                 let equity = IOSTheme.formatUSD(snap.equity)
                 return .result(dialog: "当前离线，最近缓存权益为 \(equity)，持仓 \(snap.openPositionsCount) 笔，风控状态 \(snap.riskState)。")

@@ -1,299 +1,412 @@
 import LocalAuthentication
 import SwiftUI
 
-// MARK: - Navigation Tabs (4 Pure Quant Pillars — Zero Retail Order Tab)
-
-enum IOSTab: Int, Hashable, CaseIterable {
-    case pulse = 0
-    case strategies = 1
-    case opportunities = 2
-    case shield = 3
-
-    var title: String {
-        switch self {
-        case .pulse: return "态势"
-        case .strategies: return "策略实况"
-        case .opportunities: return "机会"
-        case .shield: return "风控"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .pulse: return "waveform.path.ecg"
-        case .strategies: return "scope"
-        case .opportunities: return "sparkle.magnifyingglass"
-        case .shield: return "shield.lefthalf.filled"
-        }
-    }
-}
-
-// MARK: - OKX / Binance Dual Account Mode (Paper <-> Live ONLY)
-
-enum IOSAccountMode: String, CaseIterable, Identifiable, Codable {
-    case paper = "paper"
-    case live = "live"
-
-    var id: String { rawValue }
-
-    var shortLabel: String {
-        switch self {
-        case .paper: return "模拟盘"
-        case .live: return "实盘"
-        }
-    }
-
-    var codeLabel: String {
-        switch self {
-        case .paper: return "PAPER"
-        case .live: return "LIVE"
-        }
-    }
-
-    var displayName: String {
-        switch self {
-        case .paper: return "模拟量化盘"
-        case .live: return "实盘量化引擎"
-        }
-    }
-
-    var switchSubtitle: String {
-        switch self {
-        case .paper:
-            return "全市场零风险演练 · 支持模拟合约杠杆、美股融资与策略验证"
-        case .live:
-            return "Face ID 保护已启用 · Crypto/美港股直连 API · A 股走挂单指令闭环"
-        }
-    }
-
+extension IOSAccountMode {
     var accentColor: Color {
         switch self {
         case .paper: return IOSTheme.accent
         case .live: return IOSTheme.bull
         }
     }
-
-    var requiresBiometricForExecution: Bool {
-        self == .live
-    }
 }
 
-// MARK: - Price Color Convention
-
-enum IOSPriceColorConvention: String, CaseIterable, Identifiable {
-    case greenUp = "green_up"
-    case redUp = "red_up"
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .greenUp: return "绿涨红跌"
-        case .redUp: return "红涨绿跌"
-        }
-    }
-}
-
-// MARK: - Cached Pulse Snapshot (Offline Resilience)
-
-struct IOSPulseCacheSnapshot: Codable {
-    let accountMode: String
-    let equity: Double
-    let dailyPnl: Double
-    let unrealizedPnl: Double
-    let openPositionsCount: Int
-    let riskState: String
-    let savedAt: Date
-}
-
-struct IOSSymbolInspection: Identifiable, Equatable {
-    let id = UUID()
-    let symbol: String
-    let stopLoss: Double?
-    let takeProfit: Double?
-    let entryPrice: Double?
-
-    init(symbol: String, stopLoss: Double? = nil, takeProfit: Double? = nil, entryPrice: Double? = nil) {
-        self.symbol = symbol
-        self.stopLoss = stopLoss
-        self.takeProfit = takeProfit
-        self.entryPrice = entryPrice
-    }
-}
-
-/// Opportunity payload passed into the Unified Smart Copy-Execution Sheet.
-struct IOSFollowDraft: Identifiable, Equatable {
-    let id = UUID()
-    let signalId: String?
-    let symbol: String
-    let side: String
-    let market: String // crypto | us_stock | hk_stock | a_share
-    let sourceTag: String
-    let confidencePct: Int
-    let thesis: String
-    let evidenceTags: [String]
-    let invalidationNote: String
-    let referencePrice: Double?
-    let stopLoss: Double?
-    let takeProfit: Double?
-}
-
-// MARK: - Global Observable App Environment
-
+/// Single source of truth for iOS navigation, mode switching, native bridges and cross-tab revisions.
 @MainActor
 @Observable
 final class IOSAppEnvironment {
+    enum DefaultsKey {
+        static let apiBaseURL = "apiBaseURL"
+        static let accountMode = "ios.accountMode"
+        static let priceConvention = "ios.priceColorConvention"
+        static let biometricLaunchLock = "ios.biometricLaunchLock"
+        static let biometricLiveGate = "ios.biometricLiveGate"
+        static let privacyBlur = "ios.privacyBlurEnabled"
+        static let favorites = "ios.favoriteSymbols"
+        static let uiTestMockMode = "uiTestMockMode"
+        static let pulseCacheLegacy = "ios.pulseCacheSnapshot.v1"
+    }
+
+    static func pulseCacheKey(for mode: IOSAccountMode) -> String {
+        "ios.pulseCacheSnapshot.v1.\(mode.rawValue)"
+    }
+
+    let defaults: UserDefaults
+    let isUITestMockMode: Bool
+
     var apiBaseURL: URL
-    var client: LiveNetworkClient
+    var client: any NetworkClientProtocol
+
+    // MARK: - Single Router State
+
     var selectedTab: IOSTab = .pulse
-    var opportunitiesSegment: Int = 0 // 0 = Follow Opportunities, 1 = AI News Timeline
-    var showProfileSheet: Bool = false
+    var opportunitiesSegment: IOSOpportunitiesSegment = .signals
+    var navigationPaths: [IOSTab: [IOSRoute]] = IOSNavigationSnapshot.initialPaths()
+    var activeSheet: IOSSheet?
+    var toastMessage: String?
+    var pendingDeepLinkURL: URL?
+
+    // MARK: - Account Mode & Presentation State
+
+    var accountMode: IOSAccountMode {
+        didSet { defaults.set(accountMode.rawValue, forKey: DefaultsKey.accountMode) }
+    }
+
+    var modeTransitionTarget: IOSAccountMode?
+    var priceColorConvention: IOSPriceColorConvention {
+        didSet { defaults.set(priceColorConvention.rawValue, forKey: DefaultsKey.priceConvention) }
+    }
+
+    var biometricLaunchLock: Bool {
+        didSet { defaults.set(biometricLaunchLock, forKey: DefaultsKey.biometricLaunchLock) }
+    }
+
+    var biometricLiveGate: Bool {
+        didSet { defaults.set(biometricLiveGate, forKey: DefaultsKey.biometricLiveGate) }
+    }
+
+    var privacyBlurEnabled: Bool {
+        didSet { defaults.set(privacyBlurEnabled, forKey: DefaultsKey.privacyBlur) }
+    }
+
+    var favoriteSymbols: [String] {
+        didSet { defaults.set(favoriteSymbols, forKey: DefaultsKey.favorites) }
+    }
+
+    var isSessionAuthenticated: Bool = false
     var unreadSignalsCount: Int = 0 {
         didSet {
-            notificationManager.updateBadgeCount(unreadSignalsCount)
+            if !isUITestMockMode { notificationManager.updateBadgeCount(unreadSignalsCount) }
         }
     }
-    var followOpportunityDraft: IOSFollowDraft?
-    var inspectedSymbol: IOSSymbolInspection?
 
-    // OKX/Binance style branded mode transition curtain
-    var modeTransitionTarget: IOSAccountMode?
+    // MARK: - Cross-Tab Revisions (Coalesced by Debouncer in Views)
+
+    var portfolioRevision: Int = 0
+    var journalRevision: Int = 0
+    var alertsRevision: Int = 0
+    var modeRevision: Int = 0
+
+    // MARK: - Native Managers
 
     let realtimeSocket = IOSRealtimeSocket()
     let notificationManager = IOSNotificationManager()
     let liveActivityManager = IOSLiveActivityManager()
 
-    var accountMode: IOSAccountMode {
-        didSet {
-            UserDefaults.standard.set(accountMode.rawValue, forKey: Keys.accountMode)
-        }
-    }
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var modeSwitchTask: Task<Void, Never>?
+    @ObservationIgnored private var recentNotificationKeys: [String: Date] = [:]
 
-    var priceColorConvention: IOSPriceColorConvention {
-        didSet {
-            UserDefaults.standard.set(priceColorConvention.rawValue, forKey: Keys.priceColor)
-        }
-    }
+    init(
+        networkClient: (any NetworkClientProtocol)? = nil,
+        isUITestMockMode: Bool? = nil,
+        defaults: UserDefaults = .standard
+    ) {
+        self.defaults = defaults
+        let mockFlag: Bool = {
+            if let explicit = isUITestMockMode { return explicit }
+            #if DEBUG
+            return defaults.bool(forKey: DefaultsKey.uiTestMockMode)
+            #else
+            return false
+            #endif
+        }()
+        self.isUITestMockMode = mockFlag
 
-    var biometricLaunchLock: Bool {
-        didSet {
-            UserDefaults.standard.set(biometricLaunchLock, forKey: Keys.biometricLaunch)
-        }
-    }
-
-    var biometricLiveGate: Bool {
-        didSet {
-            UserDefaults.standard.set(biometricLiveGate, forKey: Keys.biometricLive)
-        }
-    }
-
-    var privacyBlurEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(privacyBlurEnabled, forKey: Keys.privacyBlur)
-        }
-    }
-
-    var favoriteSymbols: [String] {
-        didSet {
-            UserDefaults.standard.set(favoriteSymbols, forKey: Keys.favorites)
-        }
-    }
-
-    private enum Keys {
-        static let apiBaseURL = "apiBaseURL"
-        static let accountMode = "ios.accountMode"
-        static let priceColor = "ios.priceColorConvention"
-        static let biometricLaunch = "ios.biometricLaunchLock"
-        static let biometricLive = "ios.biometricLiveGate"
-        static let privacyBlur = "ios.privacyBlurEnabled"
-        static let favorites = "ios.favoriteSymbols"
-        static let pulseCache = "ios.pulseCacheSnapshot.v1"
-    }
-
-    init() {
-        let resolvedURL = IOSConfig.apiBaseURL
+        let resolvedURL: URL = {
+            if let raw = defaults.string(forKey: DefaultsKey.apiBaseURL)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty, let url = URL(string: raw), url.scheme != nil {
+                return url
+            }
+            return IOSConfig.apiBaseURL
+        }()
         self.apiBaseURL = resolvedURL
-        self.client = LiveNetworkClient(baseURL: resolvedURL)
 
-        let rawMode = UserDefaults.standard.string(forKey: Keys.accountMode) ?? IOSAccountMode.paper.rawValue
-        self.accountMode = IOSAccountMode(rawValue: rawMode) ?? .paper
-
-        let rawColor = UserDefaults.standard.string(forKey: Keys.priceColor) ?? IOSPriceColorConvention.greenUp.rawValue
-        self.priceColorConvention = IOSPriceColorConvention(rawValue: rawColor) ?? .greenUp
-
-        self.biometricLaunchLock = UserDefaults.standard.bool(forKey: Keys.biometricLaunch)
-        if UserDefaults.standard.object(forKey: Keys.biometricLive) == nil {
-            self.biometricLiveGate = true
+        if let networkClient {
+            self.client = networkClient
         } else {
-            self.biometricLiveGate = UserDefaults.standard.bool(forKey: Keys.biometricLive)
+            #if DEBUG
+            if mockFlag {
+                self.client = IOSUITestStubNetworkClient(baseURL: resolvedURL)
+            } else {
+                self.client = LiveNetworkClient(baseURL: resolvedURL)
+            }
+            #else
+            self.client = LiveNetworkClient(baseURL: resolvedURL)
+            #endif
         }
-        if UserDefaults.standard.object(forKey: Keys.privacyBlur) == nil {
-            self.privacyBlurEnabled = true
-        } else {
-            self.privacyBlurEnabled = UserDefaults.standard.bool(forKey: Keys.privacyBlur)
-        }
-        let savedFavs = UserDefaults.standard.stringArray(forKey: Keys.favorites)
-        self.favoriteSymbols = savedFavs ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT", "NVDA", "300750.SZ"]
+
+        let modeRaw = defaults.string(forKey: DefaultsKey.accountMode) ?? IOSAccountMode.paper.rawValue
+        self.accountMode = IOSAccountMode(rawValue: modeRaw) ?? .paper
+        let convRaw = defaults.string(forKey: DefaultsKey.priceConvention) ?? IOSPriceColorConvention.greenUp.rawValue
+        self.priceColorConvention = IOSPriceColorConvention(rawValue: convRaw) ?? .greenUp
+        self.biometricLaunchLock = defaults.object(forKey: DefaultsKey.biometricLaunchLock) as? Bool ?? false
+        self.biometricLiveGate = defaults.object(forKey: DefaultsKey.biometricLiveGate) as? Bool ?? true
+        self.privacyBlurEnabled = defaults.object(forKey: DefaultsKey.privacyBlur) as? Bool ?? true
+        self.favoriteSymbols = defaults.stringArray(forKey: DefaultsKey.favorites)
+            ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT", "NVDA", "300750.SZ"]
 
         wireNativeCallbacks()
     }
 
-    /// OKX / Binance-inspired branded mode transition with tactile crescendo.
+    // MARK: - Router Methods
+
+    func pathBinding(for tab: IOSTab) -> Binding<[IOSRoute]> {
+        Binding(
+            get: { self.navigationPaths[tab] ?? [] },
+            set: { self.navigationPaths[tab] = $0 }
+        )
+    }
+
+    func navigate(to route: IOSRoute, in tab: IOSTab? = nil) {
+        let targetTab = tab ?? selectedTab
+        var path = navigationPaths[targetTab] ?? []
+        if path.last != route {
+            path.append(route)
+        }
+        navigationPaths[targetTab] = path
+        selectedTab = targetTab
+    }
+
+    func popToRoot(in tab: IOSTab) {
+        navigationPaths[tab] = []
+    }
+
+    func popLast(in tab: IOSTab? = nil) {
+        let targetTab = tab ?? selectedTab
+        var path = navigationPaths[targetTab] ?? []
+        guard !path.isEmpty else { return }
+        path.removeLast()
+        navigationPaths[targetTab] = path
+    }
+
+    func present(_ sheet: IOSSheet) {
+        activeSheet = sheet
+    }
+
+    func dismissSheet() {
+        activeSheet = nil
+    }
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(2800))
+            guard !Task.isCancelled else { return }
+            self?.toastMessage = nil
+        }
+    }
+
     func switchAccountMode(to target: IOSAccountMode) {
         guard target != accountMode else { return }
-        IOSHaptics.mediumTap()
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+        modeSwitchTask?.cancel()
+
+        let applySwitch = { [weak self] in
+            guard let self else { return }
+            self.modeSwitchTask = nil
+            for tab in IOSTab.allCases {
+                self.navigationPaths[tab] = []
+            }
+            self.activeSheet = nil
+            self.accountMode = target
+            self.modeRevision += 1
+            self.portfolioRevision += 1
+            self.journalRevision += 1
+        }
+
+        if isUITestMockMode {
+            modeTransitionTarget = nil
+            applySwitch()
+            return
+        }
+
+        withAnimation(.easeOut(duration: 0.2)) {
             modeTransitionTarget = target
         }
-        Task {
-            try? await Task.sleep(for: .milliseconds(220))
-            withAnimation(.easeInOut(duration: 0.30)) {
-                accountMode = target
-            }
-            if target == .live {
-                IOSHaptics.warning()
-            } else {
-                IOSHaptics.orderSuccess()
-            }
-            try? await Task.sleep(for: .milliseconds(520))
-            withAnimation(.easeOut(duration: 0.24)) {
-                modeTransitionTarget = nil
+        modeSwitchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            applySwitch()
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                self?.modeTransitionTarget = nil
             }
         }
     }
 
-    private func wireNativeCallbacks() {
-        realtimeSocket.onChannelEvent = { [weak self] channel, payload in
-            guard let self else { return }
-            if channel == "signal_new" || channel == "notifications" {
-                let title = (payload["title"] as? String)
-                    ?? "AlphaLoop 新机会 · \((payload["symbol"] as? String) ?? "实时信号")"
-                let dir = (payload["direction"] as? String)?.uppercased() ?? "SIGNAL"
-                let body = (payload["message"] as? String)
-                    ?? "方向 \(dir)，点击查看触发依据并一键跟单。"
-                let link = (payload["deep_link"] as? String) ?? "alphaloop://strategies"
-                self.unreadSignalsCount += 1
-                self.notificationManager.postLocalNotification(
-                    title: title,
-                    body: body,
-                    deepLink: link
-                )
-            } else if channel == "risk_alert" || channel == "risk" || channel == "price_alert" {
-                let isRisk = channel == "risk_alert" || channel == "risk"
-                let title = (payload["title"] as? String) ?? (isRisk ? "AlphaLoop 风控告警" : "AlphaLoop 价格告警")
-                let msg = (payload["message"] as? String)
-                    ?? (payload["event_type"] as? String)
-                    ?? (payload["symbol"] as? String)
-                    ?? "触发规则阈值"
-                self.notificationManager.postLocalNotification(
-                    title: title,
-                    body: msg,
-                    deepLink: isRisk ? "alphaloop://shield" : "alphaloop://opportunities",
-                    isCritical: isRisk
-                )
+    // MARK: - Deep Links & Quick Actions
+
+    func handleDeepLink(_ url: URL) {
+        guard let destination = IOSDeepLinkParser.parse(url) else { return }
+        guard isSessionAuthenticated else {
+            pendingDeepLinkURL = url
+            return
+        }
+        applyDeepLink(destination)
+    }
+
+    func applyDeepLink(_ destination: IOSDeepLinkDestination) {
+        var snapshot = IOSNavigationSnapshot(
+            selectedTab: selectedTab,
+            opportunitySegment: opportunitiesSegment,
+            navigationPaths: navigationPaths,
+            activeSheet: activeSheet
+        )
+        snapshot.apply(destination)
+        selectedTab = snapshot.selectedTab
+        opportunitiesSegment = snapshot.opportunitySegment
+        navigationPaths = snapshot.navigationPaths
+        activeSheet = snapshot.activeSheet
+    }
+
+    func consumePendingDeepLinks() {
+        guard isSessionAuthenticated else { return }
+        if let shortcut = IOSQuickActionsDelegate.pendingDeepLink {
+            IOSQuickActionsDelegate.pendingDeepLink = nil
+            handleDeepLink(shortcut)
+        }
+        if let url = pendingDeepLinkURL {
+            pendingDeepLinkURL = nil
+            handleDeepLink(url)
+        }
+    }
+
+    // MARK: - Convenience Entry Points
+
+    func openFollowOpportunity(_ draft: IOSFollowDraft) {
+        present(.follow(draft))
+    }
+
+    func openQuickFollow(
+        symbol: String,
+        side: String = "buy",
+        thesis: String = L10n.zh("由实时行情 / 持仓发起的量化风控跟单。", en: "Quant risk-sized follow initiated from market / position."),
+        referencePrice: Double? = nil,
+        stopLoss: Double? = nil,
+        takeProfit: Double? = nil
+    ) {
+        present(.follow(IOSFollowDraft.quick(
+            symbol: symbol,
+            side: side,
+            thesis: thesis,
+            referencePrice: referencePrice,
+            stopLoss: stopLoss,
+            takeProfit: takeProfit
+        )))
+    }
+
+    func inspectSymbol(
+        _ symbol: String,
+        entryPrice: Double? = nil,
+        stopLoss: Double? = nil,
+        takeProfit: Double? = nil
+    ) {
+        navigate(to: .symbol(IOSSymbolInspection(
+            symbol: symbol,
+            stopLoss: stopLoss,
+            takeProfit: takeProfit,
+            entryPrice: entryPrice
+        )))
+    }
+
+    func toggleFavorite(_ symbol: String) {
+        let clean = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !clean.isEmpty else { return }
+        if favoriteSymbols.contains(clean) {
+            favoriteSymbols.removeAll { $0 == clean }
+        } else {
+            favoriteSymbols.append(clean)
+        }
+        IOSHaptics.selection()
+    }
+
+    static func inferMarket(for symbol: String) -> String {
+        IOSMarketInference.market(for: symbol)
+    }
+
+    func gainColor(for value: Double) -> Color {
+        IOSTheme.gainColor(value, convention: priceColorConvention)
+    }
+
+    var gainUpColor: Color { gainColor(for: 1) }
+    var gainDownColor: Color { gainColor(for: -1) }
+
+    // MARK: - Biometrics
+
+    func biometricAuthenticate(reason: String) async -> Result<Void, Error> {
+        if isUITestMockMode { return .success(()) }
+        return await IOSBiometricGate.authenticate(reason: reason)
+    }
+
+    // MARK: - Server URL & Session
+
+    @discardableResult
+    func updateServerURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host != nil else {
+            return false
+        }
+        apiBaseURL = url
+        defaults.set(trimmed, forKey: DefaultsKey.apiBaseURL)
+        if !isUITestMockMode {
+            client = LiveNetworkClient(baseURL: url)
+            if isSessionAuthenticated {
+                realtimeSocket.connect(client: client)
             }
         }
+        return true
+    }
 
+    func startRealtimeIfAuthenticated() {
+        guard !isUITestMockMode, isSessionAuthenticated || KeychainService.accessToken != nil else { return }
+        realtimeSocket.connect(client: client)
+    }
+
+    func stopRealtime() {
+        realtimeSocket.disconnect()
+    }
+
+    // MARK: - Mode-Scoped Offline Snapshot Persistence
+
+    func savePulseSnapshot(_ snapshot: IOSPulseCacheSnapshot) {
+        Self.storeSnapshot(snapshot, defaults: defaults)
+    }
+
+    func loadPulseSnapshot(for mode: IOSAccountMode) -> IOSPulseCacheSnapshot? {
+        Self.readSnapshot(for: mode, defaults: defaults)
+    }
+
+    static func storeSnapshot(_ snapshot: IOSPulseCacheSnapshot, defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        let key = "ios.pulseCacheSnapshot.v1.\(snapshot.accountMode)"
+        defaults.set(data, forKey: key)
+        if snapshot.accountMode == IOSAccountMode.paper.rawValue {
+            defaults.set(data, forKey: "ios.pulseCacheSnapshot.v1")
+        }
+    }
+
+    static func readSnapshot(for mode: IOSAccountMode, defaults: UserDefaults) -> IOSPulseCacheSnapshot? {
+        let scopedKey = "ios.pulseCacheSnapshot.v1.\(mode.rawValue)"
+        if let data = defaults.data(forKey: scopedKey),
+           let snap = try? JSONDecoder().decode(IOSPulseCacheSnapshot.self, from: data),
+           snap.accountMode == mode.rawValue {
+            return snap
+        }
+        if let legacy = defaults.data(forKey: "ios.pulseCacheSnapshot.v1"),
+           let snap = try? JSONDecoder().decode(IOSPulseCacheSnapshot.self, from: legacy),
+           snap.accountMode == mode.rawValue {
+            return snap
+        }
+        return nil
+    }
+
+    // MARK: - Native Event Wiring (3s Local Notification Dedup)
+
+    private func wireNativeCallbacks() {
         notificationManager.onDeepLink = { [weak self] url in
             self?.handleDeepLink(url)
         }
@@ -302,154 +415,67 @@ final class IOSAppEnvironment {
                 self?.handleDeepLink(url)
             }
         }
-    }
-
-    func startRealtimeIfAuthenticated() {
-        guard KeychainService.accessToken != nil else { return }
-        realtimeSocket.connect(client: client)
-    }
-
-    func stopRealtime() {
-        realtimeSocket.disconnect()
-    }
-
-    /// Hot-swaps the backend base URL without requiring an app restart.
-    func updateServerURL(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), let scheme = url.scheme,
-              scheme == "http" || scheme == "https", url.host != nil else {
-            return false
-        }
-        UserDefaults.standard.set(trimmed, forKey: Keys.apiBaseURL)
-        self.apiBaseURL = url
-        self.client = LiveNetworkClient(baseURL: url)
-        if KeychainService.accessToken != nil {
-            realtimeSocket.connect(client: self.client)
-        }
-        return true
-    }
-
-    func gainColor(for value: Double) -> Color {
-        if value == 0 { return IOSTheme.textSecondary }
-        let isPositive = value > 0
-        switch priceColorConvention {
-        case .greenUp:
-            return isPositive ? IOSTheme.bull : IOSTheme.bear
-        case .redUp:
-            return isPositive ? IOSTheme.bear : IOSTheme.bull
+        realtimeSocket.onChannelEvent = { [weak self] channel, payload in
+            guard let self else { return }
+            self.handleRealtimeChannel(channel, payload: payload)
         }
     }
 
-    static func inferMarket(for symbol: String) -> String {
-        let s = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if s.hasSuffix(".SH") || s.hasSuffix(".SZ") || s.hasSuffix(".BJ") || (s.count == 6 && s.allSatisfy(\.isNumber)) {
-            return "a_share"
-        }
-        if s.hasSuffix(".HK") { return "hk_stock" }
-        if s.contains("/") || s.hasSuffix("USDT") || s.hasSuffix("USDC") || s.hasSuffix("FDUSD") {
-            return "crypto"
-        }
-        return "us_stock"
-    }
+    private func handleRealtimeChannel(_ channel: String, payload: [String: Any]) {
+        let now = Date()
+        recentNotificationKeys = recentNotificationKeys.filter { now.timeIntervalSince($0.value) < 3.0 }
 
-    func openFollowOpportunity(_ draft: IOSFollowDraft) {
-        IOSHaptics.lightTap()
-        followOpportunityDraft = draft
-    }
-
-    func openQuickFollow(
-        symbol: String,
-        side: String = "buy",
-        thesis: String = "由实时行情 / 持仓发起的量化风控跟单。",
-        referencePrice: Double? = nil,
-        stopLoss: Double? = nil,
-        takeProfit: Double? = nil
-    ) {
-        let mkt = Self.inferMarket(for: symbol)
-        openFollowOpportunity(
-            IOSFollowDraft(
-                signalId: nil,
-                symbol: symbol.uppercased(),
-                side: side,
-                market: mkt,
-                sourceTag: "量化风控跟单",
-                confidencePct: 75,
-                thesis: thesis,
-                evidenceTags: ["R-Multiple 风控定仓", "自动挂 SL/TP"],
-                invalidationNote: "跌破止损位即触发硬止损保护本金。",
-                referencePrice: referencePrice,
-                stopLoss: stopLoss,
-                takeProfit: takeProfit
-            )
-        )
-    }
-
-    func inspectSymbol(_ symbol: String, entryPrice: Double? = nil, stopLoss: Double? = nil, takeProfit: Double? = nil) {
-        IOSHaptics.selection()
-        inspectedSymbol = IOSSymbolInspection(
-            symbol: symbol,
-            stopLoss: stopLoss,
-            takeProfit: takeProfit,
-            entryPrice: entryPrice
-        )
-    }
-
-    func toggleFavorite(_ symbol: String) {
-        let clean = symbol.uppercased()
-        if let idx = favoriteSymbols.firstIndex(of: clean) {
-            favoriteSymbols.remove(at: idx)
-        } else {
-            favoriteSymbols.insert(clean, at: 0)
-        }
-        IOSHaptics.selection()
-    }
-
-    func handleDeepLink(_ url: URL) {
-        guard url.scheme?.lowercased() == "alphaloop" else { return }
-        let host = (url.host ?? "").lowercased()
-        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let queryMap = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-
-        switch host {
-        case "pulse", "home", "dashboard":
-            selectedTab = .pulse
-        case "strategies", "arena", "trade", "execution":
-            selectedTab = .strategies
-        case "opportunities", "signals", "markets", "radar", "scanner", "alerts", "research":
-            opportunitiesSegment = 0
-            selectedTab = .opportunities
-        case "news", "wire", "digest":
-            opportunitiesSegment = 1
-            selectedTab = .opportunities
-        case "shield", "risk", "emergency":
-            selectedTab = .shield
-        case "order", "follow":
-            let sym = queryMap["symbol"]?.isEmpty == false ? queryMap["symbol"]! : "BTC/USDT"
-            let side = queryMap["side"]?.isEmpty == false ? queryMap["side"]! : "buy"
-            selectedTab = .opportunities
-            openQuickFollow(symbol: sym, side: side)
-        case "symbol":
-            let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let sym = rawPath.replacingOccurrences(of: "-", with: "/")
-            if !sym.isEmpty {
-                inspectSymbol(sym)
+        func shouldEmit(_ key: String) -> Bool {
+            if let last = recentNotificationKeys[key], now.timeIntervalSince(last) < 3.0 {
+                return false
             }
-        default:
-            break
+            recentNotificationKeys[key] = now
+            return true
         }
-    }
 
-    // MARK: - Offline Snapshot Persistence
+        if channel == "signal_new" || channel == "notifications" {
+            let symbol = (payload["symbol"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let direction = (payload["direction"] as? String ?? payload["side"] as? String ?? "").lowercased()
+            let title = (payload["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (symbol.isEmpty ? "新量化信号" : "\(symbol) 新信号")
+            let body = (payload["body"] as? String)
+                ?? (payload["summary"] as? String)
+                ?? (payload["thesis"] as? String)
+                ?? "\(direction.isEmpty ? "信号触发" : direction.uppercased()) · 点击查看详情"
+            let dedupKey = symbol.isEmpty ? "notif|\(title)" : "\(symbol.uppercased())|\(direction)"
+            guard shouldEmit(dedupKey) else { return }
 
-    func savePulseSnapshot(_ snapshot: IOSPulseCacheSnapshot) {
-        if let data = try? JSONEncoder().encode(snapshot) {
-            UserDefaults.standard.set(data, forKey: Keys.pulseCache)
+            unreadSignalsCount += 1
+            let signalId = (payload["signal_id"] as? String) ?? (payload["id"] as? String)
+            let deepLink = (payload["deep_link"] as? String)
+                ?? (signalId.map { "alphaloop://signal/\($0)" } ?? "alphaloop://signals")
+            if !isUITestMockMode {
+                notificationManager.postLocalNotification(
+                    title: title,
+                    body: body,
+                    deepLink: deepLink,
+                    isCritical: false
+                )
+            }
+        } else if channel == "risk_alert" || channel == "risk" || channel == "price_alert" {
+            let title = (payload["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (channel == "price_alert" ? "价格提醒触发" : "风控预警")
+            let body = (payload["message"] as? String)
+                ?? (payload["body"] as? String)
+                ?? (payload["reason"] as? String)
+                ?? "请及时前往风控台核查账户状态。"
+            guard shouldEmit("risk|\(title)") else { return }
+            let deepLink = (payload["deep_link"] as? String)
+                ?? (channel == "price_alert" ? "alphaloop://alerts" : "alphaloop://shield")
+            if !isUITestMockMode {
+                notificationManager.postLocalNotification(
+                    title: title,
+                    body: body,
+                    deepLink: deepLink,
+                    isCritical: channel != "price_alert"
+                )
+            }
         }
-    }
-
-    func loadPulseSnapshot() -> IOSPulseCacheSnapshot? {
-        guard let data = UserDefaults.standard.data(forKey: Keys.pulseCache) else { return nil }
-        return try? JSONDecoder().decode(IOSPulseCacheSnapshot.self, from: data)
     }
 }
 
@@ -465,13 +491,11 @@ enum IOSBiometricGate {
         }
         do {
             let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            if ok {
-                return .success(())
-            }
+            if ok { return .success(()) }
             return .failure(NSError(
                 domain: "IOSBiometricGate",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "身份验证未通过"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.zh("身份验证未通过", en: "Biometric verification failed")]
             ))
         } catch {
             return .failure(error)

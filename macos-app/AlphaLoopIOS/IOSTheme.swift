@@ -1,17 +1,33 @@
 import SwiftUI
 
-/// Refined OLED Obsidian design tokens — restrained, high-contrast institutional mobile typography.
+enum IOSSpacing {
+    static let xxs: CGFloat = 4
+    static let xs: CGFloat = 8
+    static let sm: CGFloat = 12
+    static let md: CGFloat = 16
+    static let lg: CGFloat = 20
+    static let xl: CGFloat = 24
+    static let xxl: CGFloat = 32
+}
+
+enum IOSRadius {
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 16
+}
+
 enum IOSTheme {
     static let background = Color(hex: "000000")
     static let card = Color(hex: "111318")
     static let surface = Color(hex: "171A21")
     static let surfaceElevated = Color(hex: "1F232C")
-    static let border = Color.white.opacity(0.08)
-    static let hairline = Color.white.opacity(0.07)
+    static let border = Color(hex: "262B36")
+    static let hairline = Color(hex: "1E232D")
 
     static let accent = Color(hex: "E5A93C")
     static let onAccent = Color(hex: "090B0E")
-    static let platinum = Color(hex: "F8FAFC")
+    static let platinum = Color(hex: "F2F4F7")
+
     static let text = Color(hex: "F2F4F7")
     static let textSecondary = Color(hex: "8E95A2")
     static let textMuted = Color(hex: "5E6573")
@@ -21,18 +37,34 @@ enum IOSTheme {
     static let warning = Color(hex: "F59E0B")
     static let info = Color(hex: "60A5FA")
 
-    // Restrained SF Pro hierarchy (SF Mono strictly for tabular tickers & prices)
-    static let heroNumber = Font.system(size: 36, weight: .bold, design: .rounded)
+    static let riskSafe = bull
+    static let riskDanger = bear
+
+    // Integer point-size SF font tokens (Apple HIG scale, no half points)
+    static let heroNumber = Font.system(size: 34, weight: .bold, design: .rounded)
     static let title = Font.system(size: 28, weight: .bold)
+    static let cardTitle = Font.system(size: 17, weight: .semibold)
     static let sectionTitle = Font.system(size: 15, weight: .semibold)
     static let bodyText = Font.system(size: 14, weight: .regular)
+    static let bodyStrong = Font.system(size: 14, weight: .semibold)
     static let captionText = Font.system(size: 12, weight: .regular)
     static let monoLabel = Font.system(size: 11, weight: .medium, design: .monospaced)
-    static let mono = Font.system(size: 12.5, weight: .medium, design: .monospaced)
+    static let mono = Font.system(size: 12, weight: .medium, design: .monospaced)
     static let monoMetric = Font.system(size: 15, weight: .semibold, design: .monospaced)
+    static let badge = Font.system(size: 11, weight: .semibold, design: .monospaced)
+
+    static func gainColor(_ value: Double, convention: IOSPriceColorConvention) -> Color {
+        if value == 0 { return textSecondary }
+        switch convention {
+        case .greenUp:
+            return value > 0 ? bull : bear
+        case .redUp:
+            return value > 0 ? bear : bull
+        }
+    }
 
     static func backgroundView(modeAccent: Color = accent) -> some View {
-        IOSLiquidGlassBackdrop(modeAccent: modeAccent)
+        IOSMatteBackdrop(modeAccent: modeAccent)
     }
 
     static var backgroundView: some View {
@@ -74,16 +106,15 @@ enum IOSTheme {
 
 struct IOSCardModifier: ViewModifier {
     var accentBorder: Color? = nil
-    var padding: CGFloat = 16
+    var padding: CGFloat = IOSSpacing.md
 
     func body(content: Content) -> some View {
-        content
-            .modifier(IOSMatteCardModifier(accentBorder: accentBorder, cornerRadius: 16, padding: padding))
+        content.modifier(IOSMatteCardModifier(accentBorder: accentBorder, cornerRadius: IOSRadius.md, padding: padding))
     }
 }
 
 extension View {
-    func iosCard(accentBorder: Color? = nil, padding: CGFloat = 16) -> some View {
+    func iosCard(accentBorder: Color? = nil, padding: CGFloat = IOSSpacing.md) -> some View {
         modifier(IOSCardModifier(accentBorder: accentBorder, padding: padding))
     }
 
@@ -94,12 +125,11 @@ extension View {
     }
 }
 
-/// Clean section header — no noisy ALL-CAPS English eyebrows.
 struct IOSSectionLabel: View {
     let text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 13, weight: .semibold))
+            .font(IOSTheme.sectionTitle)
             .foregroundStyle(IOSTheme.textSecondary)
     }
 }

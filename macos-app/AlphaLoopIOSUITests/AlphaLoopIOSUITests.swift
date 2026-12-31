@@ -1,14 +1,58 @@
 import XCTest
 
 final class AlphaLoopIOSUITests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
     @MainActor
-    func testLoginAndFourTabQuantNavigation() {
+    private func launchMockApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-autoLoginEmail", "ios@example.com",
-            "-autoLoginPassword", "secret123",
+            "-uiTestMockMode", "YES",
+            "-apiBaseURL", "http://127.0.0.1:8000",
+            "-app.language", "zh-CN",
+            "-ios.accountMode", "paper",
         ]
         app.launch()
+        return app
+    }
+
+    @MainActor
+    private func elementById(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    @MainActor
+    @discardableResult
+    private func scrollUntilHittable(_ app: XCUIApplication, _ element: XCUIElement, maxSwipes: Int = 10) -> Bool {
+        for _ in 0..<maxSwipes {
+            if element.exists && element.isHittable { return true }
+            app.swipeUp()
+            _ = element.waitForExistence(timeout: 0.8)
+        }
+        return element.exists && element.isHittable
+    }
+
+    @MainActor
+    private func scrollBackToTop(_ app: XCUIApplication, _ element: XCUIElement, maxSwipes: Int = 10) -> Bool {
+        for _ in 0..<maxSwipes {
+            if element.exists && element.isHittable { return true }
+            app.swipeDown()
+        }
+        return element.exists && element.isHittable
+    }
+
+    @MainActor
+    private func waitForPredicate(_ predicate: NSPredicate, on element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let exp = expectation(for: predicate, evaluatedWith: element)
+        return XCTWaiter.wait(for: [exp], timeout: timeout) == .completed
+    }
+
+    @MainActor
+    func testLoginAndFourTabQuantNavigation() {
+        let app = launchMockApp()
 
         // Tab 1: Pulse Cockpit (态势)
         XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
@@ -17,7 +61,7 @@ final class AlphaLoopIOSUITests: XCTestCase {
         app.tabBars.buttons["策略实况"].tap()
         XCTAssertTrue(app.navigationBars["策略实况"].waitForExistence(timeout: 15))
 
-        // Tab 3: Opportunities & AI News Timeline (机会)
+        // Tab 3: Opportunities (机会)
         app.tabBars.buttons["机会"].tap()
         XCTAssertTrue(app.navigationBars["机会"].waitForExistence(timeout: 15))
 
@@ -25,7 +69,8 @@ final class AlphaLoopIOSUITests: XCTestCase {
         app.tabBars.buttons["风控"].tap()
         XCTAssertTrue(app.navigationBars["风控"].waitForExistence(timeout: 15))
         XCTAssertTrue(
-            app.buttons["禁止新开仓"].waitForExistence(timeout: 15)
+            app.buttons["manual-block-toggle-button"].waitForExistence(timeout: 15)
+                || app.buttons["禁止新开仓"].exists
                 || app.buttons["Face ID 解除禁止新开仓"].exists
         )
 
@@ -37,22 +82,94 @@ final class AlphaLoopIOSUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["账户与租户"].waitForExistence(timeout: 10))
         let nativeSection = app.staticTexts["iOS 原生能力"]
-        for _ in 0..<4 {
+        for _ in 0..<5 {
             if nativeSection.exists { break }
             app.swipeUp()
         }
         XCTAssertTrue(nativeSection.waitForExistence(timeout: 10))
+
+        let doneBtn = app.navigationBars.buttons["完成"]
+        XCTAssertTrue(doneBtn.waitForExistence(timeout: 5))
+        doneBtn.tap()
+        XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 10))
     }
 
-    /// Captures full-resolution real iOS 26 Simulator screenshots for visual inspection before release.
+    @MainActor
+    func testPositionDetailCloseJourney() {
+        let app = launchMockApp()
+        XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
+
+        let rowLink = elementById(app, "position-link-paper-pos-btc-001")
+        XCTAssertTrue(scrollUntilHittable(app, rowLink), "BTC paper position row should be reachable on Pulse")
+        rowLink.tap()
+
+        XCTAssertTrue(app.navigationBars["持仓详情"].waitForExistence(timeout: 10))
+        let closeBtn = elementById(app, "position-detail-close-button")
+        XCTAssertTrue(scrollUntilHittable(app, closeBtn), "Close button should be reachable in position detail")
+        closeBtn.tap()
+
+        let confirmBtn = app.buttons["确认平仓"].firstMatch
+        XCTAssertTrue(confirmBtn.waitForExistence(timeout: 5))
+        confirmBtn.tap()
+
+        // Paper close pops back to Pulse, shows toast, and refreshes open positions.
+        XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["已平仓"].waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            waitForPredicate(NSPredicate(format: "exists == false"), on: rowLink, timeout: 15),
+            "Closed paper position must disappear from Pulse open positions"
+        )
+    }
+
+    @MainActor
+    func testAlertManagementJourney() {
+        let app = launchMockApp()
+        XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
+
+        app.tabBars.buttons["机会"].tap()
+        XCTAssertTrue(app.navigationBars["机会"].waitForExistence(timeout: 10))
+        app.buttons["提醒"].tap()
+
+        let newAlertBtn = elementById(app, "new-alert-button")
+        XCTAssertTrue(newAlertBtn.waitForExistence(timeout: 10))
+
+        // 1. Toggle seeded enabled rule 101 -> 已停用
+        let toggle101 = elementById(app, "toggle-alert-101")
+        XCTAssertTrue(scrollUntilHittable(app, toggle101))
+        XCTAssertTrue(toggle101.label.contains("已启用"))
+        toggle101.tap()
+        XCTAssertTrue(
+            waitForPredicate(NSPredicate(format: "label CONTAINS '已停用'"), on: toggle101, timeout: 8),
+            "Toggle must switch rule 101 to disabled"
+        )
+
+        // 2. Delete seeded rule 102
+        let delete102 = elementById(app, "delete-alert-102")
+        XCTAssertTrue(scrollUntilHittable(app, delete102))
+        delete102.tap()
+        XCTAssertTrue(
+            waitForPredicate(NSPredicate(format: "exists == false"), on: delete102, timeout: 10),
+            "Deleted rule 102 must be removed from list"
+        )
+
+        // 3. Create a new alert via sheet (stub assigns id 103 and inserts at index 0)
+        XCTAssertTrue(scrollBackToTop(app, newAlertBtn))
+        newAlertBtn.tap()
+
+        let saveBtn = elementById(app, "alert-save-button")
+        XCTAssertTrue(saveBtn.waitForExistence(timeout: 10))
+        XCTAssertTrue(scrollUntilHittable(app, saveBtn, maxSwipes: 4))
+        saveBtn.tap()
+
+        let toggle103 = elementById(app, "toggle-alert-103")
+        XCTAssertTrue(scrollBackToTop(app, toggle103, maxSwipes: 4))
+        XCTAssertTrue(toggle103.waitForExistence(timeout: 10))
+    }
+
+    /// Captures full-resolution real iOS Simulator screenshots for visual inspection before release.
     @MainActor
     func testCaptureSimulatorPreviews() {
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "-autoLoginEmail", "ios@example.com",
-            "-autoLoginPassword", "secret123",
-        ]
-        app.launch()
+        let app = launchMockApp()
 
         func capture(_ name: String) {
             Thread.sleep(forTimeInterval: 1.2)
@@ -77,21 +194,27 @@ final class AlphaLoopIOSUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["机会"].waitForExistence(timeout: 15))
         capture("03_opportunities")
 
-        // 4. AI News Timeline
-        let newsSeg = app.buttons["快讯时间线"]
+        // 4. News Timeline
+        let newsSeg = app.buttons["快讯"]
         if newsSeg.waitForExistence(timeout: 5) {
             newsSeg.tap()
             capture("04_news_timeline")
-            app.buttons["跟单机会"].tap()
-            Thread.sleep(forTimeInterval: 0.6)
+            let signalsSeg = app.buttons["信号"]
+            if signalsSeg.waitForExistence(timeout: 3) {
+                signalsSeg.tap()
+                Thread.sleep(forTimeInterval: 0.6)
+            }
         }
 
         // 5. Smart Follow Sheet (Leverage / Margin / SL-TP)
         let followBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '跟单'")).firstMatch
         if followBtn.waitForExistence(timeout: 5) {
+            if !followBtn.isHittable {
+                app.swipeUp()
+            }
             followBtn.tap()
             capture("05_follow_sheet")
-            let closeBtn = app.buttons["关闭"]
+            let closeBtn = app.buttons["follow-sheet-close"].exists ? app.buttons["follow-sheet-close"] : app.buttons["关闭"]
             if closeBtn.waitForExistence(timeout: 3) {
                 closeBtn.tap()
             }

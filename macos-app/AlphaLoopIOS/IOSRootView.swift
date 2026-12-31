@@ -1,193 +1,297 @@
 import SwiftUI
 
 struct IOSRootView: View {
+    @State private var env: IOSAppEnvironment
+    @State private var authState: AuthState
+    @State private var settings = SettingsState.shared
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var env = IOSAppEnvironment()
-    @State private var authState = AuthState(authenticated: false)
-    @State private var booting = true
+    @State private var didBootstrap = false
     @State private var isBiometricLocked = false
     @State private var unlockError: String?
+    @State private var isUnlocking = false
+
+    init() {
+        let mockMode: Bool = {
+            #if DEBUG
+            return UserDefaults.standard.bool(forKey: "uiTestMockMode")
+            #else
+            return false
+            #endif
+        }()
+        _env = State(initialValue: IOSAppEnvironment(isUITestMockMode: mockMode))
+        _authState = State(initialValue: AuthState(authenticated: mockMode))
+    }
 
     var body: some View {
         ZStack {
-            Group {
-                if booting {
-                    ZStack {
-                        IOSTheme.backgroundView
-                        VStack(spacing: 14) {
-                            ALVectorIcon(kind: .alphaHex, size: 36, lineWidth: 2, color: IOSTheme.accent)
-                            ProgressView().tint(IOSTheme.accent)
-                            Text("恢复会话…")
-                                .font(IOSTheme.mono)
-                                .foregroundStyle(IOSTheme.textSecondary)
-                        }
-                    }
-                } else if authState.isAuthenticated {
-                    if isBiometricLocked {
-                        biometricLockScreen
-                    } else {
-                        mainTabs
-                    }
-                } else {
-                    IOSLoginView(authState: authState, env: env)
-                }
+            Color(hex: "000000").ignoresSafeArea()
+
+            if authState.isAuthenticated {
+                mainTabs
+                    .id(settings.language)
+                    .environment(settings)
+                    .transition(.opacity)
+            } else {
+                IOSLoginView(authState: authState, env: env)
+                    .id(settings.language)
+                    .transition(.opacity)
             }
 
-            // OKX / Binance Style Branded Mode Switch Curtain
-            if let targetMode = env.modeTransitionTarget {
-                IOSModeSwitchCurtainView(targetMode: targetMode)
-                    .zIndex(50)
+            if let target = env.modeTransitionTarget {
+                IOSModeSwitchCurtainView(targetMode: target)
+                    .zIndex(20)
+                    .transition(.opacity)
             }
 
-            // Native iOS App Switcher Privacy Blur Shield
             if authState.isAuthenticated && env.privacyBlurEnabled && scenePhase != .active {
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
-                    VStack(spacing: 12) {
-                        ALVectorIcon(kind: .shieldCheck, size: 42, lineWidth: 2.0, color: IOSTheme.accent)
-                        Text("ALPHALOOP")
-                            .font(.system(size: 16, weight: .heavy, design: .rounded))
-                            .tracking(1.4)
-                            .foregroundStyle(IOSTheme.platinum)
-                        Text("资产数据隐私保护中")
-                            .font(IOSTheme.monoLabel)
-                            .foregroundStyle(IOSTheme.textSecondary)
-                    }
-                }
-                .transition(.opacity)
-                .zIndex(60)
+                privacyShield
+                    .zIndex(30)
+            }
+
+            if authState.isAuthenticated && isBiometricLocked {
+                biometricLockView
+                    .zIndex(40)
             }
         }
-        .tint(env.accountMode.accentColor)
+        .overlay(alignment: .top) {
+            if let toast = env.toastMessage {
+                HStack(spacing: IOSSpacing.xs) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(IOSTheme.accent)
+                    Text(toast)
+                        .font(IOSTheme.bodyStrong)
+                        .foregroundStyle(IOSTheme.text)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, IOSSpacing.md)
+                .padding(.vertical, IOSSpacing.sm)
+                .background(IOSTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
+                        .stroke(IOSTheme.accent.opacity(0.5), lineWidth: 1)
+                )
+                .padding(.horizontal, IOSSpacing.lg)
+                .padding(.top, IOSSpacing.sm)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("global-toast")
+            }
+        }
+        .sheet(item: $env.activeSheet) { sheet in
+            sheetContent(sheet)
+        }
+        .tint(IOSTheme.accent)
         .preferredColorScheme(.dark)
+        .task { await bootstrap() }
         .onOpenURL { url in
             env.handleDeepLink(url)
         }
-        .sheet(isPresented: $env.showProfileSheet) {
-            IOSProfileSheet(env: env, authState: authState)
-        }
-        .sheet(item: $env.inspectedSymbol) { inspection in
-            IOSSymbolDetailView(env: env, inspection: inspection)
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(item: $env.followOpportunityDraft) { draft in
-            IOSFollowExecutionSheet(env: env, draft: draft)
-                .presentationDragIndicator(.visible)
-        }
-        .onChange(of: authState.isAuthenticated) { _, authed in
-            if authed {
-                env.startRealtimeIfAuthenticated()
-                Task { await env.notificationManager.refreshStatus() }
-                if let pending = IOSQuickActionsDelegate.pendingDeepLink {
-                    IOSQuickActionsDelegate.pendingDeepLink = nil
-                    env.handleDeepLink(pending)
-                }
-            } else {
-                env.stopRealtime()
-            }
+        .onChange(of: authState.isAuthenticated) { _, isAuthed in
+            handleAuthChange(isAuthed)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                if authState.isAuthenticated {
-                    env.startRealtimeIfAuthenticated()
-                }
-                if let pending = IOSQuickActionsDelegate.pendingDeepLink {
-                    IOSQuickActionsDelegate.pendingDeepLink = nil
-                    env.handleDeepLink(pending)
-                }
-            } else if phase == .background {
-                env.stopRealtime()
-                IOSBackgroundRefresh.scheduleNext()
-            }
+            handleScenePhase(phase)
         }
-        .task {
-            await authState.restoreSession(client: env.client)
-            #if DEBUG
-            if !authState.isAuthenticated,
-               let email = UserDefaults.standard.string(forKey: "autoLoginEmail"),
-               let password = UserDefaults.standard.string(forKey: "autoLoginPassword") {
-                await authState.login(email: email, password: password, client: env.client)
-            }
-            #endif
-            if authState.isAuthenticated {
-                env.startRealtimeIfAuthenticated()
-                await env.notificationManager.refreshStatus()
-                if env.biometricLaunchLock {
-                    isBiometricLocked = true
-                }
-                if let pending = IOSQuickActionsDelegate.pendingDeepLink {
-                    IOSQuickActionsDelegate.pendingDeepLink = nil
-                    env.handleDeepLink(pending)
-                }
-            }
-            booting = false
+        .onReceive(NotificationCenter.default.publisher(for: .alphaLoopSessionExpired)) { _ in
+            guard !env.isUITestMockMode else { return }
+            env.stopRealtime()
+            env.isSessionAuthenticated = false
+            authState.logout()
         }
     }
 
-    // Native 4-Tab Bar (automatically renders as iOS 26 floating Liquid Glass TabBar under Xcode 26 SDK)
+    // MARK: - Four-Tab Shell (only place owning NavigationStack for tabs)
+
     private var mainTabs: some View {
         TabView(selection: $env.selectedTab) {
+            ForEach(IOSTab.allCases) { tab in
+                NavigationStack(path: env.pathBinding(for: tab)) {
+                    rootView(for: tab)
+                        .navigationDestination(for: IOSRoute.self) { route in
+                            routeView(route)
+                        }
+                }
+                .tabItem {
+                    Label(tab.title, systemImage: tab.systemImage)
+                }
+                .badge(tab == .opportunities ? env.unreadSignalsCount : 0)
+                .tag(tab)
+            }
+        }
+        .tint(IOSTheme.accent)
+    }
+
+    @ViewBuilder
+    private func rootView(for tab: IOSTab) -> some View {
+        switch tab {
+        case .pulse:
             IOSPulseView(env: env)
-                .tabItem { Label(IOSTab.pulse.title, systemImage: IOSTab.pulse.systemImage) }
-                .tag(IOSTab.pulse)
-
+        case .strategies:
             IOSStrategyArenaView(env: env)
-                .tabItem { Label(IOSTab.strategies.title, systemImage: IOSTab.strategies.systemImage) }
-                .tag(IOSTab.strategies)
-
+        case .opportunities:
             IOSOpportunitiesView(env: env)
-                .tabItem { Label(IOSTab.opportunities.title, systemImage: IOSTab.opportunities.systemImage) }
-                .badge(env.unreadSignalsCount)
-                .tag(IOSTab.opportunities)
-
+        case .shield:
             IOSShieldView(env: env)
-                .tabItem { Label(IOSTab.shield.title, systemImage: IOSTab.shield.systemImage) }
-                .tag(IOSTab.shield)
         }
     }
 
-    private var biometricLockScreen: some View {
+    @ViewBuilder
+    private func routeView(_ route: IOSRoute) -> some View {
+        switch route {
+        case .symbol(let inspection):
+            IOSSymbolDetailView(env: env, inspection: inspection)
+        case .signalDetail(let signalId):
+            IOSSignalDetailView(env: env, signalId: signalId)
+        case .positionDetail(let target):
+            IOSPositionDetailView(env: env, target: target)
+        case .strategyReplay:
+            IOSStrategyReplayView(env: env)
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: IOSSheet) -> some View {
+        switch sheet {
+        case .profile:
+            IOSProfileSheet(env: env, authState: authState)
+        case .follow(let draft):
+            IOSFollowExecutionSheet(env: env, draft: draft)
+        case .alertEditor(let symbol, let referencePrice):
+            IOSAlertEditorSheet(env: env, symbol: symbol, referencePrice: referencePrice)
+        case .journalTag(let trade):
+            IOSJournalTagSheet(trade: trade, env: env)
+        }
+    }
+
+    // MARK: - Privacy & Biometric Matte Shields (opaque black)
+
+    private var privacyShield: some View {
         ZStack {
-            IOSTheme.backgroundView
-            VStack(spacing: 18) {
-                ALVectorIcon(kind: .lockVault, size: 46, lineWidth: 1.9, color: IOSTheme.accent)
-                Text("AlphaLoop 已锁定")
+            Color(hex: "000000").ignoresSafeArea()
+            VStack(spacing: IOSSpacing.sm) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(IOSTheme.heroNumber)
+                    .foregroundStyle(IOSTheme.accent)
+                Text("ALPHALOOP")
+                    .font(IOSTheme.cardTitle)
+                    .foregroundStyle(IOSTheme.text)
+                Text(L10n.zh("资产信息已隐藏", en: "Asset details hidden"))
+                    .font(IOSTheme.captionText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+            }
+        }
+        .accessibilityIdentifier("privacy-matte-shield")
+    }
+
+    private var biometricLockView: some View {
+        ZStack {
+            Color(hex: "000000").ignoresSafeArea()
+            VStack(spacing: IOSSpacing.lg) {
+                Image(systemName: "faceid")
+                    .font(IOSTheme.heroNumber)
+                    .foregroundStyle(IOSTheme.accent)
+                Text(L10n.zh("生物识别锁定", en: "Biometric Lock"))
                     .font(IOSTheme.title)
                     .foregroundStyle(IOSTheme.text)
-                Text("验证 Face ID / 设备密码以继续查看持仓与风控")
-                    .font(IOSTheme.captionText)
+                Text(L10n.zh("验证身份以查看账户态势与交易控制", en: "Authenticate to access account and trading controls"))
+                    .font(IOSTheme.bodyText)
                     .foregroundStyle(IOSTheme.textSecondary)
                     .multilineTextAlignment(.center)
                 if let unlockError {
-                    Text(unlockError)
-                        .font(IOSTheme.mono)
-                        .foregroundStyle(IOSTheme.bear)
+                    IOSStatusBanner(message: unlockError, kind: .warning)
                 }
                 Button {
-                    Task { await attemptUnlock() }
+                    Task { await unlockBiometric() }
                 } label: {
-                    Label("解锁终端", systemImage: "lock.open.fill")
-                        .font(.system(size: 15, weight: .bold))
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 13)
-                        .background(IOSTheme.accent)
-                        .foregroundStyle(IOSTheme.onAccent)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    Text(isUnlocking ? L10n.IOS.loading : L10n.zh("Face ID / Touch ID 解锁", en: "Unlock with Face ID / Touch ID"))
                 }
+                .buttonStyle(.iosPrimary)
+                .disabled(isUnlocking)
             }
-            .padding(28)
+            .padding(IOSSpacing.xl)
         }
-        .task { await attemptUnlock() }
     }
 
-    private func attemptUnlock() async {
+    // MARK: - Lifecycle
+
+    private func bootstrap() async {
+        guard !didBootstrap else { return }
+        didBootstrap = true
+
+        if env.isUITestMockMode {
+            authState.mockLogin()
+            env.isSessionAuthenticated = true
+            return
+        }
+
+        SettingsState.shared.configure(client: env.client)
+        await authState.restoreSession(client: env.client)
+        env.isSessionAuthenticated = authState.isAuthenticated
+
+        if authState.isAuthenticated {
+            if env.biometricLaunchLock {
+                isBiometricLocked = true
+            }
+            env.startRealtimeIfAuthenticated()
+            env.consumePendingDeepLinks()
+            _ = await env.notificationManager.requestAuthorization()
+        }
+    }
+
+    private func handleAuthChange(_ isAuthed: Bool) {
+        env.isSessionAuthenticated = isAuthed
+        if isAuthed {
+            if !env.isUITestMockMode {
+                settings.configure(client: env.client)
+            }
+            if env.biometricLaunchLock && !env.isUITestMockMode {
+                isBiometricLocked = true
+            }
+            env.startRealtimeIfAuthenticated()
+            env.consumePendingDeepLinks()
+            if !env.isUITestMockMode {
+                Task { _ = await env.notificationManager.requestAuthorization() }
+            }
+        } else {
+            env.stopRealtime()
+            isBiometricLocked = false
+            unlockError = nil
+            env.activeSheet = nil
+            for tab in IOSTab.allCases { env.popToRoot(in: tab) }
+            if !env.isUITestMockMode {
+                Task { await env.liveActivityManager.stopAll() }
+            }
+        }
+    }
+
+    private func handleScenePhase(_ phase: ScenePhase) {
+        guard !env.isUITestMockMode else { return }
+        switch phase {
+        case .background:
+            env.stopRealtime()
+            IOSBackgroundRefresh.scheduleNext()
+        case .active:
+            if authState.isAuthenticated {
+                env.startRealtimeIfAuthenticated()
+                env.consumePendingDeepLinks()
+            }
+        default:
+            break
+        }
+    }
+
+    private func unlockBiometric() async {
+        guard !isUnlocking else { return }
+        isUnlocking = true
         unlockError = nil
-        switch await IOSBiometricGate.authenticate(reason: "解锁 AlphaLoop 量化交易终端") {
+        let result = await env.biometricAuthenticate(reason: L10n.zh("解锁 AlphaLoop 量化终端", en: "Unlock AlphaLoop Terminal"))
+        isUnlocking = false
+        switch result {
         case .success:
             isBiometricLocked = false
-        case .failure(let err):
-            unlockError = err.localizedDescription
+        case .failure(let error):
+            unlockError = error.localizedDescription
         }
     }
 }

@@ -3,41 +3,6 @@
 
 import SwiftUI
 
-// MARK: - 一级工作区
-
-enum PrimaryWorkspace: String, CaseIterable, Identifiable {
-    case tradingConsole
-    case strategyLab
-    case operations
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .tradingConsole: return "Trading Console"
-        case .strategyLab: return "Strategy Lab"
-        case .operations: return "Operations"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .tradingConsole: return "cube.transparent"
-        case .strategyLab: return "flask"
-        case .operations: return "gearshape.2"
-        }
-    }
-
-    /// 短标签（用于侧边栏紧凑模式）
-    var shortLabel: String {
-        switch self {
-        case .tradingConsole: return "Trading"
-        case .strategyLab: return "Lab"
-        case .operations: return "Ops"
-        }
-    }
-}
-
 // MARK: - AppState
 
 @Observable

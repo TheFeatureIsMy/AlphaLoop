@@ -214,8 +214,8 @@ extension RiskCenterView {
         }
     }
 
-    private func blockedRow(_ lock: [String: String]) -> some View {
-        let name = lock["lock"] ?? lock["reason"] ?? "—"
+    private func blockedRow(_ lock: ActiveLockResponse) -> some View {
+        let name = lock.lock.isEmpty ? (lock.reason ?? "—") : lock.lock
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(name).font(PulseFonts.body(14, .semibold)).foregroundStyle(colors.textPrimary)
@@ -225,7 +225,7 @@ extension RiskCenterView {
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: PulseRadii.badge).fill(PulseColors.bearishSoft))
             }
-            if let reason = lock["reason"], !reason.isEmpty {
+            if let reason = lock.reason, !reason.isEmpty {
                 Text(reason).font(PulseFonts.body(13)).foregroundStyle(colors.textSecondary)
             }
         }

@@ -1,6 +1,6 @@
 // SettingsState.swift — 应用设置状态
 // 替代 Zustand settings-store.ts
-// 支持后端云端持久化（/auth/settings）
+// 支持后端云端持久化（/auth/settings）与本地 UserDefaults 持久化（语言即时生效、重启保留）
 
 import SwiftUI
 
@@ -10,12 +10,27 @@ final class SettingsState {
     /// 全局单例，供 L10n 等静态访问使用
     static let shared = SettingsState()
 
-    // 语言设置
-    var language: Language = .zhCN
+    nonisolated static let languageDefaultsKey = "app.language"
+
+    private var suppressLanguageSave = false
+
+    // 语言设置（本地持久化 + 防抖同步后端）
+    var language: Language {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: Self.languageDefaultsKey)
+            if !suppressLanguageSave {
+                scheduleSave()
+            }
+        }
+    }
+
+    init() {
+        let raw = UserDefaults.standard.string(forKey: Self.languageDefaultsKey)
+        self.language = raw.flatMap(Language.init(rawValue:)) ?? .zhCN
+    }
 
     func toggleLanguage() {
         language = language == .zhCN ? .enUS : .zhCN
-        scheduleSave()
     }
 
     // 交易所配置
@@ -56,7 +71,7 @@ final class SettingsState {
         Task { await loadFromBackend() }
     }
 
-    /// 从后端拉取设置，覆盖本地对应字段
+    /// 从后端拉取设置，覆盖本地对应字段（不回写后端，避免同步回环）
     func loadFromBackend() async {
         guard let api = settingsAPI else { return }
         do {
@@ -66,10 +81,12 @@ final class SettingsState {
             self.notifyRiskEvents = settings.notificationsEnabled
             self.riskTolerance = settings.riskTolerance
             if let parsed = Language(rawValue: settings.language) {
+                suppressLanguageSave = true
                 self.language = parsed
+                suppressLanguageSave = false
             }
         } catch {
-            // 离线或后端不可用时使用本地默认值，不中断用户操作
+            // 离线或后端不可用时使用本地设置，不中断用户操作
         }
     }
 

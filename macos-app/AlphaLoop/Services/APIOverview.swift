@@ -6,18 +6,6 @@ import Foundation
 
 // MARK: - Action / System
 
-struct AvailableActionResponse: Codable, Hashable {
-    let type: String
-    let enabled: Bool
-    let label: String
-    var confirmRequired: Bool = false
-
-    enum CodingKeys: String, CodingKey {
-        case type, enabled, label
-        case confirmRequired = "confirm_required"
-    }
-}
-
 struct AccountOverviewResponse: Codable {
     let equity: Double
     let currency: String

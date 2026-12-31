@@ -14,47 +14,19 @@ struct IOSLoginView: View {
         ZStack {
             IOSTheme.backgroundView
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(IOSTheme.accent)
-                            .frame(width: 40, height: 40)
-                            .overlay(
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 18, weight: .bold))
-                                    .foregroundStyle(IOSTheme.onAccent)
-                            )
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("ALPHALOOP")
-                                .font(.system(size: 18, weight: .heavy, design: .rounded))
-                                .tracking(0.6)
-                                .foregroundStyle(IOSTheme.text)
-                            Text("MOBILE COMMAND COMPANION")
-                                .font(IOSTheme.monoLabel)
-                                .foregroundStyle(IOSTheme.textMuted)
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, 28)
+                VStack(alignment: .leading, spacing: IOSSpacing.lg) {
+                    brandHeader
+                    heroCopy
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("登录交易终端")
-                            .font(IOSTheme.title)
-                            .foregroundStyle(IOSTheme.text)
-                        Text("10 秒掌握态势 · 30 秒审批信号 · 3 秒风控止损")
-                            .font(IOSTheme.bodyText)
-                            .foregroundStyle(IOSTheme.textSecondary)
-                    }
-
-                    VStack(spacing: 14) {
-                        field("邮箱") {
+                    VStack(spacing: IOSSpacing.md) {
+                        field(L10n.zh("邮箱", en: "Email")) {
                             TextField("you@example.com", text: $email)
                                 .textContentType(.emailAddress)
                                 .keyboardType(.emailAddress)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                        field("密码") {
+                        field(L10n.zh("密码", en: "Password")) {
                             SecureField("••••••••", text: $password)
                                 .textContentType(.password)
                         }
@@ -62,43 +34,68 @@ struct IOSLoginView: View {
                     .iosCard()
 
                     if let error = authState.errorMessage {
-                        Text(error)
-                            .font(IOSTheme.mono)
-                            .foregroundStyle(IOSTheme.bear)
-                            .iosCard(accentBorder: IOSTheme.bear.opacity(0.4), padding: 12)
+                        IOSStatusBanner(message: error, kind: .error)
                     }
 
                     Button {
                         Task { await authState.login(email: email, password: password, client: env.client) }
                     } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: IOSSpacing.xs) {
                             if authState.isLoading { ProgressView().tint(IOSTheme.onAccent) }
-                            Text(authState.isLoading ? "登录中…" : "登录")
-                                .font(.system(size: 16, weight: .bold))
+                            Text(authState.isLoading ? L10n.zh("登录中…", en: "Signing in…") : L10n.zh("登录", en: "Sign In"))
+                                .font(IOSTheme.cardTitle)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(IOSTheme.accent)
-                        .foregroundStyle(IOSTheme.onAccent)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
+                    .buttonStyle(.iosPrimary)
                     .disabled(authState.isLoading || email.isEmpty || password.isEmpty)
-                    .opacity(authState.isLoading || email.isEmpty || password.isEmpty ? 0.5 : 1)
 
                     serverCard
                 }
-                .padding(22)
+                .padding(IOSSpacing.lg)
             }
         }
-        .onAppear {
-            customURL = env.apiBaseURL.absoluteString
+        .onAppear { customURL = env.apiBaseURL.absoluteString }
+    }
+
+    private var brandHeader: some View {
+        HStack(spacing: IOSSpacing.sm) {
+            RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                .fill(IOSTheme.accent)
+                .frame(width: 44, height: 44)
+                .overlay(
+                    Image(systemName: "arrow.up.right")
+                        .font(IOSTheme.cardTitle)
+                        .foregroundStyle(IOSTheme.onAccent)
+                )
+            VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
+                Text("ALPHALOOP")
+                    .font(IOSTheme.cardTitle)
+                    .tracking(1)
+                    .foregroundStyle(IOSTheme.text)
+                Text("MOBILE COMMAND COMPANION")
+                    .font(IOSTheme.monoLabel)
+                    .foregroundStyle(IOSTheme.textMuted)
+            }
+            Spacer()
+        }
+        .padding(.top, IOSSpacing.xl)
+    }
+
+    private var heroCopy: some View {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
+            Text(L10n.zh("登录交易终端", en: "Sign in to Terminal"))
+                .font(IOSTheme.title)
+                .foregroundStyle(IOSTheme.text)
+            Text(L10n.zh("10 秒掌握态势 · 30 秒审批信号 · 3 秒风控止损", en: "Pulse in 10s · Signals in 30s · Risk shield in 3s"))
+                .font(IOSTheme.bodyText)
+                .foregroundStyle(IOSTheme.textSecondary)
         }
     }
 
     private var serverCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
                     IOSSectionLabel(text: "Server Endpoint")
                     Text(env.apiBaseURL.absoluteString)
                         .font(IOSTheme.mono)
@@ -106,49 +103,48 @@ struct IOSLoginView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Button(showServerEditor ? "收起" : "切换") {
+                Button(showServerEditor ? L10n.zh("收起", en: "Hide") : L10n.zh("切换", en: "Change")) {
                     withAnimation { showServerEditor.toggle() }
                 }
-                .font(IOSTheme.mono)
+                .font(IOSTheme.bodyStrong)
                 .foregroundStyle(IOSTheme.accent)
+                .frame(minHeight: 44)
             }
 
             if showServerEditor {
-                HStack(spacing: 8) {
-                    presetButton("生产环境", url: IOSConfig.productionURLString)
-                    presetButton("本机开发", url: IOSConfig.localDevURLString)
+                HStack(spacing: IOSSpacing.xs) {
+                    presetButton(L10n.zh("生产环境", en: "Production"), url: IOSConfig.productionURLString)
+                    presetButton(L10n.zh("本机开发", en: "Local Dev"), url: IOSConfig.localDevURLString)
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: IOSSpacing.xs) {
                     TextField("https://api.novspaceai.xyz", text: $customURL)
                         .font(IOSTheme.mono)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 9)
-                        .background(IOSTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    Button("应用") {
+                        .padding(.horizontal, IOSSpacing.sm)
+                        .frame(minHeight: 44)
+                        .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+                    Button(L10n.IOS.apply) {
                         if env.updateServerURL(customURL) {
                             urlError = nil
                             showServerEditor = false
                         } else {
-                            urlError = "请输入有效的 http:// 或 https:// 地址"
+                            urlError = L10n.zh("请输入有效的 http:// 或 https:// 地址", en: "Enter a valid http:// or https:// URL")
                         }
                     }
-                    .font(.system(size: 13, weight: .bold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(IOSTheme.accent.opacity(0.18))
+                    .font(IOSTheme.bodyStrong)
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, IOSSpacing.sm)
+                    .background(IOSTheme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
                     .foregroundStyle(IOSTheme.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
                 if let urlError {
-                    Text(urlError).font(IOSTheme.monoLabel).foregroundStyle(IOSTheme.bear)
+                    Text(urlError).font(IOSTheme.captionText).foregroundStyle(IOSTheme.riskDanger)
                 }
             }
         }
-        .iosCard(padding: 12)
+        .iosCard()
     }
 
     private func presetButton(_ label: String, url: String) -> some View {
@@ -159,30 +155,32 @@ struct IOSLoginView: View {
             urlError = nil
         } label: {
             Text(label)
-                .font(IOSTheme.monoLabel)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(active ? IOSTheme.accent.opacity(0.2) : IOSTheme.surface)
+                .font(IOSTheme.mono)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(active ? IOSTheme.accent.opacity(0.18) : IOSTheme.surface)
                 .foregroundStyle(active ? IOSTheme.accent : IOSTheme.textSecondary)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
                         .stroke(active ? IOSTheme.accent.opacity(0.5) : IOSTheme.border, lineWidth: 1)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
         }
+        .buttonStyle(.plain)
     }
 
     private func field<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
             IOSSectionLabel(text: label)
             content()
                 .font(IOSTheme.bodyText)
                 .foregroundStyle(IOSTheme.text)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
-                .background(IOSTheme.surface)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(IOSTheme.border, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, IOSSpacing.sm)
+                .frame(minHeight: 44)
+                .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                        .stroke(IOSTheme.border, lineWidth: 1)
+                )
         }
     }
 }

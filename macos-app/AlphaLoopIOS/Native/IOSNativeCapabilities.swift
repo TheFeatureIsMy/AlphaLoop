@@ -138,6 +138,8 @@ final class IOSRealtimeSocket {
     var lastEventSummary: String?
     var lastMessageAt: Date?
     var eventCounter: Int = 0
+    var signalRevision: Int = 0
+    var riskRevision: Int = 0
 
     var onChannelEvent: ((String, [String: Any]) -> Void)?
 
@@ -145,9 +147,9 @@ final class IOSRealtimeSocket {
     private var listenTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var reconnectAttempts = 0
-    private var activeClient: LiveNetworkClient?
+    private var activeClient: (any NetworkClientProtocol)?
 
-    func connect(client: LiveNetworkClient) {
+    func connect(client: any NetworkClientProtocol) {
         disconnect()
         activeClient = client
         state = .connecting
@@ -166,7 +168,7 @@ final class IOSRealtimeSocket {
         state = .disconnected
     }
 
-    private func runConnectionLoop(client: LiveNetworkClient) async {
+    private func runConnectionLoop(client: any NetworkClientProtocol) async {
         while !Task.isCancelled {
             do {
                 state = .connecting
@@ -186,7 +188,7 @@ final class IOSRealtimeSocket {
                 // Subscribe to live quant channels (aligned with backend ws_manager channels)
                 let subPayload: [String: Any] = [
                     "action": "subscribe",
-                    "channels": ["kpi_update", "signal_new", "dryrun_status", "price_alert", "risk_alert", "notifications", "risk"],
+                    "channels": ["signal_new", "notifications", "risk_alert", "price_alert", "risk"],
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: subPayload),
                    let str = String(data: data, encoding: .utf8) {
@@ -233,7 +235,7 @@ final class IOSRealtimeSocket {
         }
     }
 
-    private func handleRawJSON(_ text: String) {
+    func handleRawJSON(_ text: String) {
         guard let data = text.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let channel = obj["channel"] as? String else { return }
@@ -241,6 +243,12 @@ final class IOSRealtimeSocket {
         lastMessageAt = Date()
         eventCounter += 1
         lastEventSummary = channel
+        if channel == "signal_new" || channel == "notifications" {
+            signalRevision += 1
+        }
+        if channel == "risk_alert" || channel == "risk" || channel == "price_alert" {
+            riskRevision += 1
+        }
         onChannelEvent?(channel, payload)
     }
 }
@@ -409,87 +417,82 @@ struct IOSPerformanceShareCardView: View {
     let openCount: Int
     let winRateText: String
     let timestampText: String
+    var pnlColor: Color = IOSTheme.bull
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: IOSSpacing.md) {
             HStack {
-                HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 8)
+                HStack(spacing: IOSSpacing.xs) {
+                    RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
                         .fill(IOSTheme.accent)
                         .frame(width: 28, height: 28)
                         .overlay(
                             Image(systemName: "arrow.up.right")
-                                .font(.system(size: 13, weight: .bold))
+                                .font(IOSTheme.bodyStrong)
                                 .foregroundStyle(IOSTheme.onAccent)
                         )
                     Text("ALPHALOOP")
-                        .font(.system(size: 14, weight: .heavy, design: .rounded))
+                        .font(IOSTheme.cardTitle)
                         .foregroundStyle(IOSTheme.platinum)
                 }
                 Spacer()
                 Text(modeLabel)
                     .font(IOSTheme.monoLabel)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, IOSSpacing.xs)
+                    .padding(.vertical, IOSSpacing.xxs)
                     .background(IOSTheme.accent.opacity(0.18))
                     .foregroundStyle(IOSTheme.accent)
                     .clipShape(Capsule())
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
                 Text("ACCOUNT EQUITY")
                     .font(IOSTheme.monoLabel)
                     .foregroundStyle(IOSTheme.textMuted)
                 Text(equityText)
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .font(IOSTheme.heroNumber)
                     .foregroundStyle(IOSTheme.platinum)
                     .monospacedDigit()
             }
 
-            HStack(spacing: 12) {
-                statBox("盈亏 P&L", pnlText, pnlPositive ? IOSTheme.bull : IOSTheme.bear)
+            HStack(spacing: IOSSpacing.sm) {
+                statBox("盈亏 P&L", pnlText, pnlColor)
                 statBox("活跃持仓", "\(openCount)", IOSTheme.text)
                 statBox("胜率", winRateText, IOSTheme.accent)
             }
 
             HStack {
                 Text("AlphaLoop Quantitative Terminal · iOS")
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(IOSTheme.monoLabel)
                     .foregroundStyle(IOSTheme.textMuted)
                 Spacer()
                 Text(timestampText)
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(IOSTheme.monoLabel)
                     .foregroundStyle(IOSTheme.textMuted)
             }
         }
-        .padding(22)
+        .padding(IOSSpacing.lg)
         .frame(width: 360)
-        .background(
-            LinearGradient(
-                colors: [Color(hex: "0F1218"), Color(hex: "07090D")],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
+        .background(IOSTheme.background)
         .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(IOSTheme.accent.opacity(0.4), lineWidth: 1.2)
+            RoundedRectangle(cornerRadius: IOSRadius.lg, style: .continuous)
+                .stroke(IOSTheme.accent.opacity(0.4), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .clipShape(RoundedRectangle(cornerRadius: IOSRadius.lg, style: .continuous))
     }
 
     private func statBox(_ title: String, _ value: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
             Text(title).font(IOSTheme.monoLabel).foregroundStyle(IOSTheme.textMuted)
             Text(value)
-                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .font(IOSTheme.mono)
                 .foregroundStyle(color)
                 .monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(hex: "141821"))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(IOSSpacing.sm)
+        .background(IOSTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
     }
 }
 
@@ -501,7 +504,8 @@ enum IOSPerformanceCardExporter {
         pnlText: String,
         pnlPositive: Bool,
         openCount: Int,
-        winRateText: String
+        winRateText: String,
+        pnlColor: Color? = nil
     ) -> URL? {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm"
@@ -512,7 +516,8 @@ enum IOSPerformanceCardExporter {
             pnlPositive: pnlPositive,
             openCount: openCount,
             winRateText: winRateText,
-            timestampText: df.string(from: Date())
+            timestampText: df.string(from: Date()),
+            pnlColor: pnlColor ?? (pnlPositive ? IOSTheme.bull : IOSTheme.bear)
         )
         let renderer = ImageRenderer(content: view)
         renderer.scale = 3.0

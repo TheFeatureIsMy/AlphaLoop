@@ -1,104 +1,89 @@
 import SwiftUI
 
-// MARK: - Clean Flat Semantic Tag (Never Nested Glass)
+// ObsidianPill is defined once in DesignSystem/IOSComponents.swift (typealias of IOSBadge).
 
-struct ObsidianPill: View {
-    let text: String
-    var color: Color = IOSTheme.accent
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .foregroundStyle(color)
-    }
-}
-
-// MARK: - OKX / Binance Dual Account Mode Switcher (True Floating Liquid Glass Chrome)
+// MARK: - Paper / Live Account Mode Strip (Matte HIG)
 
 struct IOSAccountModeStrip: View {
     let mode: IOSAccountMode
     let onSelect: (IOSAccountMode) -> Void
 
     var body: some View {
-        IOSGlassGroup(spacing: 2) {
-            HStack(spacing: 2) {
-                ForEach(IOSAccountMode.allCases) { item in
-                    let selected = item == mode
-                    Button {
-                        onSelect(item)
-                    } label: {
+        HStack(spacing: IOSSpacing.xs) {
+            ForEach(IOSAccountMode.allCases) { item in
+                let isActive = item == mode
+                Button {
+                    guard !isActive else { return }
+                    onSelect(item)
+                } label: {
+                    HStack(spacing: IOSSpacing.xs) {
+                        Circle()
+                            .fill(isActive ? item.accentColor : IOSTheme.textMuted)
+                            .frame(width: 6, height: 6)
                         Text(item.shortLabel)
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(selected ? item.accentColor : Color.clear, in: Capsule())
-                            .foregroundStyle(selected ? IOSTheme.onAccent : IOSTheme.textSecondary)
+                            .font(IOSTheme.bodyStrong)
+                            .foregroundStyle(isActive ? IOSTheme.text : IOSTheme.textSecondary)
+                        Text(item.codeLabel)
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(isActive ? item.accentColor : IOSTheme.textMuted)
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(
+                        isActive ? IOSTheme.surfaceElevated : Color.clear,
+                        in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                            .stroke(isActive ? item.accentColor.opacity(0.45) : Color.clear, lineWidth: 0.5)
+                    )
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isActive ? [.isSelected] : [])
             }
-            .padding(3)
-            .liquidGlassCapsule(tint: mode.accentColor, interactive: true)
         }
+        .padding(IOSSpacing.xxs)
+        .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
+                .stroke(IOSTheme.hairline, lineWidth: 0.5)
+        )
     }
 }
 
-// MARK: - OKX / Binance Style Branded Full-Screen Mode Switch Curtain
+// MARK: - Branded Mode Switch Curtain (Opaque Matte)
 
 struct IOSModeSwitchCurtainView: View {
     let targetMode: IOSAccountMode
 
     var body: some View {
         ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .ignoresSafeArea()
-
-            RadialGradient(
-                colors: [targetMode.accentColor.opacity(0.28), Color.black.opacity(0.94)],
-                center: UnitPoint(x: 0.5, y: 0.42),
-                startRadius: 20,
-                endRadius: 340
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 16) {
+            Color(hex: "07090D").ignoresSafeArea()
+            VStack(spacing: IOSSpacing.md) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(targetMode.accentColor.opacity(0.15))
-                        .frame(width: 72, height: 72)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .stroke(targetMode.accentColor.opacity(0.45), lineWidth: 1)
-                        )
-                    ALVectorIcon(
-                        kind: targetMode == .live ? .leverageBolt : .alphaHex,
-                        size: 30,
-                        lineWidth: 2.0,
-                        color: targetMode.accentColor
-                    )
+                    Circle()
+                        .stroke(targetMode.accentColor.opacity(0.28), lineWidth: 1)
+                        .frame(width: 88, height: 88)
+                    Image(systemName: targetMode == .live ? "bolt.shield.fill" : "flask.fill")
+                        .font(IOSTheme.title)
+                        .foregroundStyle(targetMode.accentColor)
                 }
-
-                VStack(spacing: 6) {
-                    Text("已切换至\(targetMode.displayName)")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(IOSTheme.platinum)
-                    Text(targetMode.switchSubtitle)
-                        .font(.system(size: 13))
-                        .foregroundStyle(IOSTheme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 36)
-                }
+                Text(targetMode.displayName)
+                    .font(IOSTheme.title)
+                    .foregroundStyle(IOSTheme.text)
+                Text(targetMode.switchSubtitle)
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, IOSSpacing.xl)
+                IOSBadge(text: targetMode.codeLabel, color: targetMode.accentColor)
             }
         }
-        .transition(.opacity.combined(with: .scale(scale: 1.03)))
+        .transition(.opacity)
     }
 }
 
-// MARK: - Precision Metric Ring (Flat Matte, Zero Glass Nesting)
+// MARK: - Radial Gauge (Integer Tokens)
 
 struct IOSRadialGaugeCard: View {
     let progress: Double
@@ -107,84 +92,73 @@ struct IOSRadialGaugeCard: View {
     let subtitle: String
     let accent: Color
 
+    private var clamped: CGFloat {
+        CGFloat(min(1.0, max(0.0, progress)))
+    }
+
     var body: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: IOSSpacing.md) {
             ZStack {
                 Circle()
-                    .stroke(Color.white.opacity(0.08), lineWidth: 4.5)
+                    .stroke(IOSTheme.surfaceElevated, lineWidth: 8)
                 Circle()
-                    .trim(from: 0, to: min(max(progress, 0.04), 1.0))
-                    .stroke(accent, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                    .trim(from: 0, to: clamped)
+                    .stroke(accent, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(valueText)
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(IOSTheme.platinum)
+                    .font(IOSTheme.mono)
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-            .frame(width: 54, height: 54)
-
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(IOSTheme.text)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundStyle(IOSTheme.textMuted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
+            .frame(width: 64, height: 64)
+
+            VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
+                Text(title)
+                    .font(IOSTheme.sectionTitle)
+                    .foregroundStyle(IOSTheme.text)
+                Text(subtitle)
+                    .font(IOSTheme.captionText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+            }
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .iosCard()
     }
 }
-
-// MARK: - Live Strategy Heartbeat ECG Wave
 
 struct IOSMiniECGWaveView: View {
     var color: Color = IOSTheme.bull
     var isRunning: Bool = true
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRunning)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isRunning)) { timeline in
             Canvas { context, size in
-                let phase = isRunning ? timeline.date.timeIntervalSinceReferenceDate * 32.0 : 0
-                let midY = size.height * 0.52
+                let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.0) / 3.0
                 var path = Path()
-                let w = max(1, Int(size.width))
-                for xInt in 0..<w {
-                    let x = CGFloat(xInt)
-                    let t = (Double(xInt) + phase).truncatingRemainder(dividingBy: 48.0)
-                    var y = midY
-                    if isRunning {
-                        if t > 14 && t < 18 {
-                            y -= CGFloat((t - 14) * 2.0)
-                        } else if t >= 18 && t < 22 {
-                            y += CGFloat((t - 18) * 2.8 - 8.0)
-                        } else if t >= 22 && t < 26 {
-                            y = midY + CGFloat((26 - t) * 1.3)
-                        }
-                    }
-                    if xInt == 0 {
-                        path.move(to: CGPoint(x: x, y: y))
+                let w = size.width
+                let h = size.height
+                let steps = 64
+                for i in 0...steps {
+                    let f = Double(i) / Double(steps)
+                    let local = (f + phase).truncatingRemainder(dividingBy: 1.0)
+                    let spike: Double
+                    if abs(local - 0.3) < 0.03 {
+                        spike = sin((local - 0.27) / 0.06 * .pi) * 0.42
                     } else {
-                        path.addLine(to: CGPoint(x: x, y: y))
+                        spike = sin(f * .pi * 6) * 0.05
                     }
+                    let point = CGPoint(x: f * w, y: h * 0.5 - spike * h)
+                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
                 }
-                context.stroke(
-                    path,
-                    with: .color(color),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
-                )
+                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
             }
         }
+        .frame(height: 32)
+        .accessibilityHidden(true)
     }
 }
 
-// MARK: - SL / Entry / TP Visual Range Bar
+// MARK: - SL / TP Progress Bar (Fixed Risk Colors — Never Inverted)
 
 struct IOSSLTPProgressBar: View {
     let entry: Double
@@ -192,58 +166,61 @@ struct IOSSLTPProgressBar: View {
     let stopLoss: Double?
     let takeProfit: Double?
     let side: String
+    var upColor: Color = IOSTheme.bull
 
     private var normalizedProgress: Double? {
         guard let sl = stopLoss, let tp = takeProfit, sl != tp else { return nil }
         let isShort = side.lowercased() == "short" || side.lowercased() == "sell"
         let low = isShort ? tp : sl
         let high = isShort ? sl : tp
-        let span = high - low
-        guard span > 0 else { return nil }
-        let raw = isShort ? (high - current) / span : (current - low) / span
-        return min(max(raw, 0), 1)
+        guard high != low else { return nil }
+        return min(1.0, max(0.0, (current - low) / (high - low)))
     }
 
     var body: some View {
-        if let ratio = normalizedProgress, let sl = stopLoss, let tp = takeProfit {
-            VStack(spacing: 4) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.08))
+        VStack(spacing: IOSSpacing.xxs) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(IOSTheme.surfaceElevated)
+                        .frame(height: 6)
+                    if let p = normalizedProgress {
                         Capsule()
                             .fill(
                                 LinearGradient(
-                                    colors: [IOSTheme.bear.opacity(0.75), IOSTheme.accent, IOSTheme.bull],
+                                    colors: [IOSTheme.riskDanger, IOSTheme.warning, upColor],
                                     startPoint: .leading,
                                     endPoint: .trailing
                                 )
                             )
-                            .frame(width: max(6, geo.size.width * ratio))
+                            .frame(width: max(8, geo.size.width * p), height: 6)
                         Circle()
                             .fill(IOSTheme.platinum)
-                            .frame(width: 7, height: 7)
-                            .offset(x: max(0, min(geo.size.width - 7, geo.size.width * ratio - 3.5)))
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(IOSTheme.background, lineWidth: 1.5))
+                            .position(x: max(5, min(geo.size.width - 5, geo.size.width * p)), y: geo.size.height / 2)
                     }
                 }
-                .frame(height: 4)
-
-                HStack {
-                    Text("止损 \(IOSTheme.formatPrice(sl))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(IOSTheme.textMuted)
-                        .monospacedDigit()
-                    Spacer()
-                    Text("止盈 \(IOSTheme.formatPrice(tp))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(IOSTheme.textMuted)
-                        .monospacedDigit()
-                }
             }
+            .frame(height: 12)
+
+            HStack {
+                Text("SL \(stopLoss.map { IOSTheme.formatPrice($0) } ?? "—")")
+                    .foregroundStyle(IOSTheme.riskDanger)
+                Spacer()
+                Text("入场 \(IOSTheme.formatPrice(entry))")
+                    .foregroundStyle(IOSTheme.textMuted)
+                Spacer()
+                Text("TP \(takeProfit.map { IOSTheme.formatPrice($0) } ?? "—")")
+                    .foregroundStyle(upColor)
+            }
+            .font(IOSTheme.monoLabel)
+            .monospacedDigit()
         }
     }
 }
 
-// MARK: - Fail-Safe Slide-to-Emergency-Stop Control
+// MARK: - Slide To Emergency Stop (Accessible Fail-safe Control)
 
 struct IOSSlideToEmergencyStopView: View {
     let isLocked: Bool
@@ -258,68 +235,59 @@ struct IOSSlideToEmergencyStopView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let maxOffset = max(1, geo.size.width - thumbSize - 8)
-            let progress = min(max(dragOffset / maxOffset, 0), 1)
-
+            let maxDrag = max(0, geo.size.width - thumbSize - IOSSpacing.xs)
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(IOSTheme.bear.opacity(isLocked ? 0.22 : 0.12 + progress * 0.20))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .stroke(IOSTheme.bear.opacity(0.45), lineWidth: 1)
-                    )
+                Capsule()
+                    .fill(IOSTheme.riskDanger.opacity(isLocked ? 0.18 : 0.1))
+                    .overlay(Capsule().stroke(IOSTheme.riskDanger.opacity(0.45), lineWidth: 1))
+                Text(isLocked ? "急停锁定已生效" : (isBusy ? "正在执行急停…" : "滑动触发全局急停"))
+                    .font(IOSTheme.bodyStrong)
+                    .foregroundStyle(isLocked ? IOSTheme.riskDanger : IOSTheme.textSecondary)
+                    .frame(maxWidth: .infinity)
 
-                HStack {
-                    Spacer()
-                    if isBusy {
-                        ProgressView().tint(IOSTheme.bear)
-                    } else {
-                        Text(isLocked ? "系统已处于急停锁定状态" : "右滑触发全局急停（需 Face ID）")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(IOSTheme.bear.opacity(isLocked ? 0.9 : max(0.35, 1 - progress)))
-                    }
-                    Spacer()
+                ZStack {
+                    Circle()
+                        .fill(isLocked ? IOSTheme.textMuted : IOSTheme.riskDanger)
+                    Image(systemName: isBusy ? "hourglass" : "hand.raised.fill")
+                        .font(IOSTheme.bodyStrong)
+                        .foregroundStyle(IOSTheme.onAccent)
                 }
-                .padding(.leading, isLocked ? 0 : thumbSize * 0.6)
-
-                if !isLocked {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(IOSTheme.bear)
-                        .frame(width: thumbSize, height: thumbSize)
-                        .overlay(
-                            Image(systemName: progress > 0.85 ? "checkmark" : "power")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                        )
-                        .padding(4)
-                        .offset(x: dragOffset)
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    guard !isBusy else { return }
-                                    dragOffset = min(max(0, value.translation.width), maxOffset)
-                                }
-                                .onEnded { _ in
-                                    guard !isBusy else { return }
-                                    if dragOffset >= maxOffset * 0.82 {
-                                        triggered.toggle()
-                                        onTrigger()
-                                    }
-                                    withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
-                                        dragOffset = 0
-                                    }
-                                }
-                        )
-                }
+                .frame(width: thumbSize, height: thumbSize)
+                .offset(x: IOSSpacing.xxs + min(maxDrag, max(0, dragOffset)))
+                .gesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { value in
+                            guard !isLocked, !isBusy else { return }
+                            dragOffset = max(0, value.translation.width)
+                        }
+                        .onEnded { value in
+                            guard !isLocked, !isBusy else {
+                                resetThumb()
+                                return
+                            }
+                            if value.translation.width >= maxDrag * 0.85 {
+                                triggered = true
+                                IOSHaptics.emergencyImpact()
+                                onTrigger()
+                            }
+                            resetThumb()
+                        }
+                )
             }
         }
         .frame(height: trackHeight)
-        .sensoryFeedback(.warning, trigger: triggered)
-        .accessibilityElement(children: .combine)
         .accessibilityLabel("全局急停滑块")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(isLocked ? "已锁定" : "未触发")
         .accessibilityAction {
-            if !isLocked && !isBusy { onTrigger() }
+            guard !isLocked, !isBusy else { return }
+            onTrigger()
+        }
+    }
+
+    private func resetThumb() {
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+            dragOffset = 0
+            triggered = false
         }
     }
 }

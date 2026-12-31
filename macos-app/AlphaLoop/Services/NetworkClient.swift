@@ -1,6 +1,6 @@
 // NetworkClient.swift — 双模式网络客户端
 // MockNetworkClient: 模拟数据 + 随机延迟
-// LiveNetworkClient: 真实 URLSession 请求
+// LiveNetworkClient: 真实 URLSession 请求（FastAPI detail 解析、单飞刷新、401 会话失效通知）
 
 import Foundation
 import Security
@@ -62,6 +62,113 @@ enum APIError: Error, LocalizedError {
         case .networkError(let err): return "Network error: \(err.localizedDescription)"
         }
     }
+
+    /// Clean message for direct UI display (parses FastAPI `detail`, never dumps raw JSON).
+    var userFacingMessage: String {
+        switch self {
+        case .invalidURL:
+            return "无效的请求地址"
+        case .httpError(let code, let msg):
+            let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return "请求失败 (HTTP \(code))" }
+            return trimmed
+        case .decodingError:
+            return "数据解析失败，请稍后重试"
+        case .networkError:
+            return "网络连接失败，请检查网络或服务器地址"
+        }
+    }
+
+    static func message(for error: Error) -> String {
+        if let apiError = error as? APIError {
+            return apiError.userFacingMessage
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            return "网络连接失败，请检查网络或服务器地址"
+        }
+        let desc = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return desc.isEmpty ? "操作失败，请稍后重试" : desc
+    }
+
+    static func httpStatusCode(for error: Error) -> Int? {
+        if case .httpError(let code, _) = error as? APIError { return code }
+        return nil
+    }
+
+    /// Spec §7.1 entry point for FastAPI error detail extraction.
+    static func parseDetailMessage(from data: Data, statusCode: Int) -> String {
+        extractErrorMessage(from: data, statusCode: statusCode)
+    }
+
+    /// Extracts FastAPI `detail` (string or validation error array) or `message` from response body.
+    static func extractErrorMessage(from data: Data, statusCode: Int) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let detail = obj["detail"] as? String, !detail.isEmpty {
+                return detail
+            }
+            if let items = obj["detail"] as? [[String: Any]], !items.isEmpty {
+                let parts: [String] = items.compactMap { item -> String? in
+                    guard let msg = item["msg"] as? String, !msg.isEmpty else { return nil }
+                    if let loc = item["loc"] as? [Any] {
+                        let names = loc.compactMap { $0 as? String }.filter { $0 != "body" && $0 != "query" && $0 != "path" }
+                        if let field = names.last, !field.isEmpty {
+                            return "\(field): \(msg)"
+                        }
+                    }
+                    return msg
+                }
+                if !parts.isEmpty {
+                    return parts.joined(separator: "; ")
+                }
+            }
+            if let message = obj["message"] as? String, !message.isEmpty {
+                return message
+            }
+        }
+        let raw = (String(data: data, encoding: .utf8) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return "HTTP \(statusCode)" }
+        return raw.count > 200 ? String(raw.prefix(200)) + "…" : raw
+    }
+}
+
+extension Notification.Name {
+    static let alphaLoopSessionExpired = Notification.Name("com.alphaloop.sessionExpired")
+}
+
+// MARK: - 单飞 Token 刷新协调器（并发 401 只触发一次刷新，失败只清理并广播一次）
+
+actor TokenRefreshCoordinator {
+    private var inFlight: Task<String, Error>?
+
+    func token(
+        failedToken: String?,
+        currentToken: @escaping @Sendable () -> String?,
+        performRefresh: @escaping @Sendable () async throws -> TokenResponse,
+        onSuccess: @escaping @Sendable (TokenResponse) -> Void,
+        onFailure: @escaping @Sendable () -> Void
+    ) async throws -> String {
+        if let current = currentToken(), !current.isEmpty, let failedToken, current != failedToken {
+            return current
+        }
+        if let existing = inFlight {
+            return try await existing.value
+        }
+        let task = Task<String, Error> {
+            do {
+                let response = try await performRefresh()
+                onSuccess(response)
+                return response.accessToken
+            } catch {
+                onFailure()
+                throw error
+            }
+        }
+        inFlight = task
+        defer { inFlight = nil }
+        return try await task.value
+    }
 }
 
 // MARK: - 网络客户端协议
@@ -118,6 +225,7 @@ final class MockNetworkClient: NetworkClientProtocol, @unchecked Sendable {
 final class LiveNetworkClient: NetworkClientProtocol, @unchecked Sendable {
     let baseURL: URL
     let timeout: TimeInterval = 15
+    private static let refreshCoordinator = TokenRefreshCoordinator()
 
     init(baseURL: URL = URL(string: "http://localhost:8000")!) {
         self.baseURL = baseURL
@@ -142,34 +250,46 @@ final class LiveNetworkClient: NetworkClientProtocol, @unchecked Sendable {
 
     private func buildURL(_ endpoint: String) -> URL {
         if endpoint.contains("?") {
-            let parts = endpoint.split(separator: "?", maxSplits: 1)
+            let parts = endpoint.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
             let path = String(parts[0])
             let query = parts.count > 1 ? String(parts[1]) : ""
             var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-            components.path += path.hasPrefix("/") ? path : "/\(path)"
+            let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
+            components.path = basePath + (path.hasPrefix("/") ? path : "/\(path)")
             // endpoint 的 query 段调用方已百分号编码，用 percentEncodedQuery 直接赋值，
             // 避免 .query setter 再编码一次（%2F → %252F）
             components.percentEncodedQuery = query.isEmpty ? nil : query
             return components.url!
         }
-        return baseURL.appendingPathComponent(endpoint)
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
+        let cleanEndpoint = endpoint.hasPrefix("/") ? String(endpoint.dropFirst()) : endpoint
+        components.path = basePath + "/" + cleanEndpoint
+        return components.url!
+    }
+
+    private func applyAuth(_ request: inout URLRequest) {
+        if let token = KeychainService.accessToken, !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        } else {
+            request.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
     }
 
     func get<T: Decodable>(_ endpoint: String, mock: @escaping @Sendable () -> T) async throws -> T {
-        let url = buildURL(endpoint)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: buildURL(endpoint))
+        request.httpMethod = "GET"
         request.timeoutInterval = timeout
-        request.setValue("Bearer \(KeychainService.accessToken ?? "")", forHTTPHeaderField: "Authorization")
+        applyAuth(&request)
         return try await performRequest(request)
     }
 
     func post<T: Decodable>(_ endpoint: String, body: (any Encodable)?, mock: @escaping @Sendable () -> T) async throws -> T {
-        let url = buildURL(endpoint)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: buildURL(endpoint))
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(KeychainService.accessToken ?? "")", forHTTPHeaderField: "Authorization")
+        applyAuth(&request)
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
         }
@@ -177,12 +297,11 @@ final class LiveNetworkClient: NetworkClientProtocol, @unchecked Sendable {
     }
 
     func postForm<T: Decodable>(_ endpoint: String, formFields: [String: String], mock: @escaping @Sendable () -> T) async throws -> T {
-        let url = buildURL(endpoint)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: buildURL(endpoint))
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        // x-www-form-urlencoded 需转义 + & = 等；.urlQueryAllowed 会漏掉它们导致 body 被截断/误解析
+        applyAuth(&request)
         let bodyString = formFields
             .map { key, value in
                 "\(key.formURLEncoded)=\(value.formURLEncoded)"
@@ -193,12 +312,11 @@ final class LiveNetworkClient: NetworkClientProtocol, @unchecked Sendable {
     }
 
     func put<T: Decodable>(_ endpoint: String, body: (any Encodable)?, mock: @escaping @Sendable () -> T) async throws -> T {
-        let url = buildURL(endpoint)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: buildURL(endpoint))
         request.httpMethod = "PUT"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(KeychainService.accessToken ?? "")", forHTTPHeaderField: "Authorization")
+        applyAuth(&request)
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
         }
@@ -206,12 +324,11 @@ final class LiveNetworkClient: NetworkClientProtocol, @unchecked Sendable {
     }
 
     func patch<T: Decodable>(_ endpoint: String, body: (any Encodable)?, mock: @escaping @Sendable () -> T) async throws -> T {
-        let url = buildURL(endpoint)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: buildURL(endpoint))
         request.httpMethod = "PATCH"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(KeychainService.accessToken ?? "")", forHTTPHeaderField: "Authorization")
+        applyAuth(&request)
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
         }
@@ -219,80 +336,102 @@ final class LiveNetworkClient: NetworkClientProtocol, @unchecked Sendable {
     }
 
     func delete(_ endpoint: String, mock: @escaping @Sendable () -> Void) async throws {
-        let url = buildURL(endpoint)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: buildURL(endpoint))
         request.httpMethod = "DELETE"
         request.timeoutInterval = timeout
-        request.setValue("Bearer \(KeychainService.accessToken ?? "")", forHTTPHeaderField: "Authorization")
+        applyAuth(&request)
+        _ = try await sendAuthorized(request)
+    }
 
-        var (data, response) = try await URLSession.shared.data(for: request)
-        var httpResponse = response as? HTTPURLResponse
+    private func canRefreshToken(for url: URL?) -> Bool {
+        guard let path = url?.path else { return true }
+        return !path.hasSuffix("auth/login") && !path.hasSuffix("auth/register") && !path.hasSuffix("auth/refresh")
+    }
 
-        if httpResponse?.statusCode == 401, KeychainService.refreshToken != nil {
-            try await refreshTokenIfNeeded()
-            request.setValue("Bearer \(KeychainService.accessToken ?? "")", forHTTPHeaderField: "Authorization")
-            (data, response) = try await URLSession.shared.data(for: request)
-            httpResponse = response as? HTTPURLResponse
-        }
-
-        guard let code = httpResponse?.statusCode, code < 400 else {
-            let code = httpResponse?.statusCode ?? 0
-            let message = String(data: data, encoding: .utf8) ?? "Delete failed"
-            throw APIError.httpError(statusCode: code, message: message)
+    private func rawData(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw APIError.networkError(URLError(.badServerResponse))
+            }
+            return (data, http)
+        } catch let error as APIError {
+            throw error
+        } catch {
+            throw APIError.networkError(error)
         }
     }
 
-    private func refreshTokenIfNeeded() async throws {
-        guard let refreshToken = KeychainService.refreshToken else { return }
+    private func refreshTokens(failedToken: String?) async throws {
+        _ = try await Self.refreshCoordinator.token(
+            failedToken: failedToken,
+            currentToken: { KeychainService.accessToken },
+            performRefresh: { [baseURL, timeout] in
+                guard let refreshToken = KeychainService.refreshToken, !refreshToken.isEmpty else {
+                    throw APIError.httpError(statusCode: 401, message: "登录已过期，请重新登录")
+                }
+                let url = baseURL.appendingPathComponent("auth/refresh")
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.timeoutInterval = timeout
+                request.httpBody = try JSONEncoder().encode(["refresh_token": refreshToken])
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: request)
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                        let code = (response as? HTTPURLResponse)?.statusCode ?? 401
+                        throw APIError.httpError(statusCode: code, message: "登录已过期，请重新登录")
+                    }
+                    return try JSONDecoder().decode(TokenResponse.self, from: data)
+                } catch let error as APIError {
+                    throw error
+                } catch is DecodingError {
+                    throw APIError.httpError(statusCode: 401, message: "登录已过期，请重新登录")
+                } catch {
+                    throw APIError.networkError(error)
+                }
+            },
+            onSuccess: { response in
+                KeychainService.accessToken = response.accessToken
+                KeychainService.refreshToken = response.refreshToken
+            },
+            onFailure: {
+                KeychainService.clear()
+                NotificationCenter.default.post(name: .alphaLoopSessionExpired, object: nil)
+            }
+        )
+    }
 
-        let url = baseURL.appendingPathComponent("auth/refresh")
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = timeout
-        request.httpBody = try JSONEncoder().encode(["refresh_token": refreshToken])
+    private func sendAuthorized(_ request: URLRequest) async throws -> Data {
+        var currentRequest = request
+        let (data, http) = try await rawData(for: currentRequest)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            KeychainService.accessToken = nil
-            KeychainService.refreshToken = nil
-            throw APIError.httpError(statusCode: 401, message: "Token refresh failed")
+        if http.statusCode == 401, KeychainService.refreshToken != nil, canRefreshToken(for: currentRequest.url) {
+            let failedToken = currentRequest.value(forHTTPHeaderField: "Authorization")
+                .map { String($0.dropFirst("Bearer ".count)) }
+            try await refreshTokens(failedToken: failedToken)
+            applyAuth(&currentRequest)
+            let (retryData, retryHttp) = try await rawData(for: currentRequest)
+            guard retryHttp.statusCode < 400 else {
+                throw APIError.httpError(
+                    statusCode: retryHttp.statusCode,
+                    message: APIError.extractErrorMessage(from: retryData, statusCode: retryHttp.statusCode)
+                )
+            }
+            return retryData
         }
 
-        let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
-        KeychainService.accessToken = tokenResponse.accessToken
-        KeychainService.refreshToken = tokenResponse.refreshToken
+        guard http.statusCode < 400 else {
+            throw APIError.httpError(
+                statusCode: http.statusCode,
+                message: APIError.extractErrorMessage(from: data, statusCode: http.statusCode)
+            )
+        }
+        return data
     }
 
     private func performRequest<T: Decodable>(_ request: URLRequest) async throws -> T {
-        var currentRequest = request
-
-        let (data, response) = try await URLSession.shared.data(for: currentRequest)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIError.networkError(URLError(.badServerResponse))
-        }
-
-        if httpResponse.statusCode == 401, KeychainService.refreshToken != nil {
-            try await refreshTokenIfNeeded()
-
-            currentRequest.setValue("Bearer \(KeychainService.accessToken ?? "")", forHTTPHeaderField: "Authorization")
-            let (retryData, retryResponse) = try await URLSession.shared.data(for: currentRequest)
-            guard let retryHttpResponse = retryResponse as? HTTPURLResponse, retryHttpResponse.statusCode < 400 else {
-                let code = (retryResponse as? HTTPURLResponse)?.statusCode ?? 0
-                let message = String(data: retryData, encoding: .utf8) ?? "Unknown error"
-                throw APIError.httpError(statusCode: code, message: message)
-            }
-            do {
-                return try JSONDecoder().decode(T.self, from: retryData)
-            } catch {
-                throw APIError.decodingError(error)
-            }
-        }
-
-        guard httpResponse.statusCode < 400 else {
-            let message = String(data: data, encoding: .utf8) ?? "Unknown error"
-            throw APIError.httpError(statusCode: httpResponse.statusCode, message: message)
-        }
+        let data = try await sendAuthorized(request)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -413,8 +552,6 @@ enum KeychainService {
 
 // MARK: - x-www-form-urlencoded 编码
 private extension String {
-    /// 按 application/x-www-form-urlencoded 规则转义：仅保留 unreserved 字符（A-Z a-z 0-9 - . _ ~），
-    /// 其余（含 + & = / 空格）全部百分号编码，避免凭据里的特殊字符破坏 body。
     var formURLEncoded: String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")

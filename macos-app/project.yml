@@ -24,16 +24,18 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: AlphaLoop/Models
-      - path: AlphaLoop/ViewModels
-      - path: AlphaLoop/DesignSystem
+      - path: AlphaLoop/Models/Types.swift
+      - path: AlphaLoop/Models/BacktestTypes.swift
+      - path: AlphaLoop/Models/Enums.swift
       - path: AlphaLoop/Localization
-      - path: AlphaLoop/State
-      - path: AlphaLoop/Services
-        excludes:
-          - UserGuide.swift
-          - DockerEnvironmentService.swift
-          - LocalEnvironmentService.swift
+      - path: AlphaLoop/DesignSystem/DesignTokens.swift
+      - path: AlphaLoop/State/AuthState.swift
+      - path: AlphaLoop/State/SettingsState.swift
+      - path: AlphaLoop/Services/NetworkClient.swift
+      - path: AlphaLoop/Services/APIAuth.swift
+      - path: AlphaLoop/Services/APISettings.swift
+      - path: AlphaLoop/Services/APIRiskBFF.swift
+      - path: AlphaLoop/Services/APIEmergency.swift
       - path: AlphaLoopIOS
     dependencies:
       - target: AlphaLoopLiveActivity
@@ -41,7 +43,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.alphaloop.ios
-        TARGETED_DEVICE_FAMILY: "1,2"
+        TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: NO
     info:
       path: AlphaLoopIOS/Info.plist
@@ -79,7 +81,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.alphaloop.ios.liveactivity
-        TARGETED_DEVICE_FAMILY: "1,2"
+        TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: NO
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -91,6 +93,22 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  AlphaLoopIOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AlphaLoopIOSTests
+    dependencies:
+      - target: AlphaLoopIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.alphaloop.ios.unittests
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AlphaLoopIOS.app/AlphaLoopIOS"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGNING_ALLOWED: NO
 
   AlphaLoopIOSUITests:
     type: bundle.ui-testing
@@ -110,7 +128,9 @@ schemes:
     build:
       targets:
         AlphaLoopIOS: all
+        AlphaLoopIOSTests: [test]
         AlphaLoopIOSUITests: [test]
     test:
       targets:
+        - AlphaLoopIOSTests
         - AlphaLoopIOSUITests

@@ -163,7 +163,7 @@ struct RiskCenterView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(PulseColors.warning)
-                .disabled(overview.activeLocks.contains { $0["lock"] == "manual_block" })
+                .disabled(overview.activeLocks.contains { $0.lock == "manual_block" })
 
                 Button {
                     showUnblockConfirm = true
@@ -172,7 +172,7 @@ struct RiskCenterView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(PulseColors.accentText)
-                .disabled(!overview.activeLocks.contains { $0["lock"] == "manual_block" })
+                .disabled(!overview.activeLocks.contains { $0.lock == "manual_block" })
 
                 Spacer()
             }

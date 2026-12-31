@@ -4,6 +4,18 @@ import Foundation
 
 // MARK: - Response Types
 
+struct AvailableActionResponse: Codable, Hashable {
+    let type: String
+    let enabled: Bool
+    let label: String
+    var confirmRequired: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case type, enabled, label
+        case confirmRequired = "confirm_required"
+    }
+}
+
 struct BlockActionResponse: Codable {
     let status: String
     let activeLocks: [ActiveLockResponse]
@@ -14,9 +26,24 @@ struct BlockActionResponse: Codable {
     }
 }
 
-struct ActiveLockResponse: Codable {
+struct ActiveLockResponse: Codable, Hashable {
     let lock: String
     let reason: String?
+    let tenantId: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case lock, reason
+        case tenantId = "tenant_id"
+    }
+}
+
+extension ActiveLockResponse {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.lock = try container.decodeIfPresent(String.self, forKey: .lock) ?? ""
+        self.reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        self.tenantId = try container.decodeIfPresent(Int.self, forKey: .tenantId)
+    }
 }
 
 struct RiskRulesResponse: Codable {
@@ -87,6 +114,28 @@ struct RiskGuardResponse: Codable, Identifiable {
         case remainingPct = "remaining_pct"
         case reasonCodes = "reason_codes"
     }
+
+    private enum FallbackKeys: String, CodingKey {
+        case id
+    }
+}
+
+extension RiskGuardResponse {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = try? decoder.container(keyedBy: FallbackKeys.self)
+        let idKey = try? fallback?.decodeIfPresent(String.self, forKey: .id)
+        self.key = try container.decodeIfPresent(String.self, forKey: .key)
+            ?? idKey
+            ?? (try container.decodeIfPresent(String.self, forKey: .label))
+            ?? "guard"
+        self.label = try container.decodeIfPresent(String.self, forKey: .label) ?? self.key
+        self.currentValue = try container.decodeIfPresent(Double.self, forKey: .currentValue) ?? 0
+        self.limitValue = try container.decodeIfPresent(Double.self, forKey: .limitValue) ?? 0
+        self.remainingPct = try container.decodeIfPresent(Double.self, forKey: .remainingPct) ?? 1.0
+        self.status = try container.decodeIfPresent(String.self, forKey: .status) ?? "healthy"
+        self.reasonCodes = try container.decodeIfPresent([String].self, forKey: .reasonCodes) ?? []
+    }
 }
 
 struct RiskOverviewBFFResponse: Codable {
@@ -96,7 +145,7 @@ struct RiskOverviewBFFResponse: Codable {
     var accountState: String = "normal"
     var emergencyLocked: Bool = false
     var guards: [RiskGuardResponse] = []
-    var activeLocks: [[String: String]] = []
+    var activeLocks: [ActiveLockResponse] = []
 
     enum CodingKeys: String, CodingKey {
         case state, guards
@@ -105,6 +154,19 @@ struct RiskOverviewBFFResponse: Codable {
         case accountState = "account_state"
         case emergencyLocked = "emergency_locked"
         case activeLocks = "active_locks"
+    }
+}
+
+extension RiskOverviewBFFResponse {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.state = try container.decodeIfPresent(String.self, forKey: .state) ?? "normal"
+        self.reasonCodes = try container.decodeIfPresent([String].self, forKey: .reasonCodes) ?? []
+        self.availableActions = try container.decodeIfPresent([AvailableActionResponse].self, forKey: .availableActions) ?? []
+        self.accountState = try container.decodeIfPresent(String.self, forKey: .accountState) ?? "normal"
+        self.emergencyLocked = try container.decodeIfPresent(Bool.self, forKey: .emergencyLocked) ?? false
+        self.guards = try container.decodeIfPresent([RiskGuardResponse].self, forKey: .guards) ?? []
+        self.activeLocks = try container.decodeIfPresent([ActiveLockResponse].self, forKey: .activeLocks) ?? []
     }
 }
 
