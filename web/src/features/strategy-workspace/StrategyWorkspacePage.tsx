@@ -86,18 +86,26 @@ const STARTER_TEMPLATES: {
 }[] = [
   {
     id: "adaptive_dna_v3_1h",
-    name: "Adaptive DNA v3 · 复利爆发自进化 (2x)",
-    desc: "全市场 550+ 纯加密永续 1h 四引擎（逼空多/极负多/费率拐头右肩空/破位空）· 宏观切档路由 + 在线影子冻结解冻 · 6槽 2x",
-    risk: "复利爆发自进化",
+    name: "Adaptive DNA v4 · 复利极限7引擎自进化 (2x)",
+    desc: "全市场 550+ 纯加密永续 1h 七引擎（龙一≥$200M突破多/逼空多/极负多/延续多 + 费率拐头右肩空/4h快空/破位空）· 宏观切档 + 影子自进化 · 6槽 2x",
+    risk: "复利爆发极限",
     riskTone: "text-bull bg-bull/15",
-    tag: "自进化 4引擎 1h",
+    tag: "自进化 7引擎 1h",
     dsl: {
       schema_version: "2.5",
       timeframe: "1h",
       engine_profile: "adaptive_dna_v3_1h",
       symbols: [],
       adaptive_dna_config: {
-        engines: ["E1_SQZ_L", "E2_EXT_L", "E3_DIST_S", "E4_FLOW_S"],
+        engines: [
+          "E1_SQZ_L",
+          "E2_EXT_L",
+          "E3_DIST_S",
+          "E4_FLOW_S",
+          "E6_LEADER_L",
+          "E7_CLIMAX4H_S",
+          "E8_MOM_CONT_L",
+        ],
         use_macro_regime: true,
         use_bandit_evolution: true,
         use_dd_lock: true,
@@ -218,9 +226,9 @@ const STARTER_TEMPLATES: {
         max_open_trades: 6,
       },
       metadata: {
-        name: "Adaptive DNA v3 · 复利爆发自进化 (1h · 4引擎 · 6槽 · 2x)",
+        name: "Adaptive DNA v4 · 复利极限7引擎自进化 (1h · 6槽 · 2x)",
         description:
-          "融合个人 5,511 笔实盘盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化引擎：宏观大盘四态切档 + 20笔滚动 PF 在线影子冻结/解冻 + 高水位回撤自动降档。",
+          "融合个人 5,511 笔实盘全维度盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化 7 引擎：宏观大盘四态切档 + 20笔滚动 PF 在线影子冻结/解冻 + 高水位回撤自动降档。",
         tags: ["crypto", "adaptive_dna_v3", "self_evolving", "1h", "bidirectional", "dynamic_screener"],
         author: "AlphaLoop Research",
       },

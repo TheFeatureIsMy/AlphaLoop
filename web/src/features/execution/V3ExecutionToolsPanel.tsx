@@ -819,15 +819,18 @@ export function ManagedDeploymentsPanel() {
                         const regime = typeof dnaState?.macro_regime === "string" ? dnaState.macro_regime : null;
                         const ddPct = typeof dnaState?.current_dd_pct === "number" ? Number(dnaState.current_dd_pct) : null;
                         const shadowMap = (dnaState?.engine_shadow ?? {}) as Record<string, boolean>;
-                        const activeCnt = Object.values(shadowMap).filter((v) => !v).length || 4;
+                        const totalEng = Object.keys(shadowMap).length || 7;
+                        const activeCnt = Object.keys(shadowMap).length
+                          ? Object.values(shadowMap).filter((v) => !v).length
+                          : totalEng;
                         return (
                           <>
                             <span className="rounded bg-bull/15 px-1.5 py-0.5 text-bull">
-                              自进化 4 引擎 · {univSize > 0 ? `${univSize} 永续` : "550+ 永续"}
+                              自进化 {totalEng} 引擎 · {univSize > 0 ? `${univSize} 永续` : "550+ 永续"}
                             </span>
                             {regime && (
                               <span className={regime === "TRANSITION" ? "text-warn" : "text-accent-text"}>
-                                · 大盘 {regime} · 在线 {activeCnt}/4
+                                · 大盘 {regime} · 在线 {activeCnt}/{totalEng}
                               </span>
                             )}
                             {ddPct != null && ddPct > 0 && (

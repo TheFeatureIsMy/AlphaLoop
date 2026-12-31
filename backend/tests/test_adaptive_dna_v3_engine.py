@@ -132,6 +132,23 @@ def test_e1_squeeze_long_and_e3_distribution_short_with_anti_harvest_guards():
     )
     assert any(s["engine"] == "E3_DIST_S" and s["side"] == "SHORT" for s in sigs_mat)
 
+    # E6 High-Liquidity Dragon-1 Breakout Long (>= $200M) + E8 Deep Neg-Funding Continuation Long
+    closes_e6 = [1.0] * 60 + [1.0 + 0.004 * i for i in range(25)] + [1.14, 1.16, 1.22, 1.25]
+    qvs_e6 = [2_000_000.0] * 60 + [10_000_000.0] * 25 + [45_000_000.0] * 4
+    df_e6 = _make_1h_df(closes_e6, qvs=qvs_e6, tqv_ratio=0.58)
+    sigs_e6 = evaluate_adaptive_dna_1h_signals(df_e6, funding_bps=-10.0, age_h=400.0, eval_idx=-2)
+    assert any(s["engine"] == "E6_LEADER_L" and s["side"] == "LONG" for s in sigs_e6)
+    assert any(s["engine"] == "E8_MOM_CONT_L" and s["side"] == "LONG" for s in sigs_e6)
+
+    # E7 Fast Parabolic Climax Fade Short (age > 72h & funding > -5bp anti-squeeze guard)
+    closes_e7 = [1.0] * 80 + [1.05, 1.12, 1.32, 1.28, 1.27]
+    df_e7 = _make_1h_df(closes_e7, qvs=[2_500_000.0] * len(closes_e7), tqv_ratio=0.45)
+    sigs_e7_ok = evaluate_adaptive_dna_1h_signals(df_e7, funding_bps=1.0, age_h=300.0, eval_idx=-2)
+    assert any(s["engine"] == "E7_CLIMAX4H_S" and s["side"] == "SHORT" for s in sigs_e7_ok)
+    # Blocked when funding <= -5bp (active short squeeze!)
+    sigs_e7_blk = evaluate_adaptive_dna_1h_signals(df_e7, funding_bps=-12.0, age_h=300.0, eval_idx=-2)
+    assert not any(s["engine"] == "E7_CLIMAX4H_S" for s in sigs_e7_blk)
+
 
 def test_position_step_trailing_ratchet_and_time_exit():
     t0 = 1_700_000_000_000
@@ -208,7 +225,13 @@ async def test_live_dsl_runner_dispatches_adaptive_dna_v3_and_executes(session):
 
     assert res["engine_profile"] == "adaptive_dna_v3_1h"
     assert res["open_positions"] == 1
-    assert any(a["action"] == "entry" and a["symbol"] == "MONSTER/USDT" and a["engine"] == "E1_SQZ_L" and a["executed"] for a in res["actions"])
+    assert any(
+        a["action"] == "entry"
+        and a["symbol"] == "MONSTER/USDT"
+        and a["engine"] in ("E1_SQZ_L", "E8_MOM_CONT_L")
+        and a["executed"]
+        for a in res["actions"]
+    )
     assert dep.sidecar_metadata["adaptive_dna_state"]["macro_regime"] in ("ALT_MANIA", "CALM_ROTATION")
 
     open_row = (

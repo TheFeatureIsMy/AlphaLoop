@@ -37,7 +37,15 @@ from app.services.risk_rules_service import RiskRulesService
 
 logger = logging.getLogger(__name__)
 
-ADAPTIVE_DNA_ENGINES = ("E1_SQZ_L", "E2_EXT_L", "E3_DIST_S", "E4_FLOW_S")
+ADAPTIVE_DNA_ENGINES = (
+    "E1_SQZ_L",
+    "E2_EXT_L",
+    "E3_DIST_S",
+    "E4_FLOW_S",
+    "E6_LEADER_L",
+    "E7_CLIMAX4H_S",
+    "E8_MOM_CONT_L",
+)
 
 EXCLUDED_STABLES = frozenset({
     "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "BUSDUSDT", "USDEUSDT",
@@ -196,13 +204,20 @@ def evaluate_adaptive_dna_1h_signals(
 
     net_delta_4h = float((2.0 * tqv_s - qv_s).iloc[max(0, k - 3) : k + 1].sum())
     cvd_4h = net_delta_4h / max(qv_4h, 1.0)
+    net_delta_24h = float((2.0 * tqv_s - qv_s).iloc[max(0, k - 23) : k + 1].sum())
+    cvd_24h = net_delta_24h / max(qv_24h, 1.0)
 
     c_now = float(c_s.iloc[k])
+    o_now = float(df["open"].astype(float).iloc[k])
+    c_1h = float(c_s.iloc[k - 1])
     c_4h = float(c_s.iloc[k - 4])
     c_24h = float(c_s.iloc[k - 24])
+    ret_1h = ((c_now / c_1h) - 1.0) * 100.0 if c_1h > 0 else 0.0
     ret_4h = ((c_now / c_4h) - 1.0) * 100.0 if c_4h > 0 else 0.0
     ret_24h = ((c_now / c_24h) - 1.0) * 100.0 if c_24h > 0 else 0.0
+    dist_ema20_pct = ((c_now / float(ema20)) - 1.0) * 100.0 if float(ema20) > 0 else 0.0
 
+    hi_24h_prev = float(h_s.iloc[max(0, k - 24) : k].max())
     hi_72h = float(h_s.iloc[k - 71 : k + 1].max())
     lo_72h = float(l_s.iloc[k - 71 : k + 1].min())
     pump_72h_pct = ((hi_72h / lo_72h) - 1.0) * 100.0 if lo_72h > 0 else 0.0
@@ -332,6 +347,82 @@ def evaluate_adaptive_dna_1h_signals(
             "trail_dist_pct": 4.5,
             "max_h": 18,
             "priority": round(vol_surge_4h * 5.0 + abs(cvd_4h) * 100.0, 2),
+            **base_metrics,
+        })
+
+    # E6: High-Liquidity Dragon-1 Breakout Long (>= $200M, skips $50M-$200M bleed zone)
+    if (
+        "E6_LEADER_L" in allowed
+        and qv_24h >= 200e6
+        and (10.0 <= ret_24h <= 65.0)
+        and vol_surge_4h >= 4.0
+        and c_now > hi_24h_prev
+        and c_now > float(ema20)
+        and float(ema20) > float(ema60)
+        and cvd_4h >= 0.025
+        and (fb is None or fb <= 3.0)
+    ):
+        sl_pct = round(float(np.clip(2.2 * atr_pct, 5.5, 8.5)), 2)
+        tp_pct = round(float(np.clip(8.0 * atr_pct, 20.0, 32.0)), 2)
+        out.append({
+            "engine": "E6_LEADER_L",
+            "side": "LONG",
+            "sl_pct": sl_pct,
+            "tp_pct": tp_pct,
+            "trail_act_pct": 10.0,
+            "trail_dist_pct": 5.0,
+            "max_h": 24,
+            "priority": round(qv_24h / 50e6 + vol_surge_4h * 2.0, 2),
+            **base_metrics,
+        })
+
+    # E7: Fast <=6h Parabolic Climax Fade Short (Anti-squeeze & anti-new-listing guarded)
+    if (
+        "E7_CLIMAX4H_S" in allowed
+        and age_h > 72.0
+        and qv_24h >= 30e6
+        and (fb is None or fb > -5.0)
+        and (ret_1h >= 12.0 or ret_4h >= 25.0)
+        and dist_ema20_pct >= 14.0
+        and c_now < o_now
+        and cvd_4h <= 0.0
+    ):
+        sl_pct = round(float(np.clip(2.0 * atr_pct, 5.0, 7.5)), 2)
+        tp_pct = round(float(np.clip(4.5 * atr_pct, 12.0, 18.0)), 2)
+        out.append({
+            "engine": "E7_CLIMAX4H_S",
+            "side": "SHORT",
+            "sl_pct": sl_pct,
+            "tp_pct": tp_pct,
+            "trail_act_pct": 7.0,
+            "trail_dist_pct": 3.5,
+            "max_h": 6,
+            "priority": round(dist_ema20_pct + ret_4h, 2),
+            **base_metrics,
+        })
+
+    # E8: Deep Negative-Funding + Strong 24h CVD Momentum Continuation Long
+    if (
+        "E8_MOM_CONT_L" in allowed
+        and qv_24h >= 50e6
+        and (12.0 <= ret_24h <= 50.0)
+        and ret_4h >= 3.0
+        and fb is not None and fb <= -8.0
+        and cvd_24h >= 0.04
+        and c_now > float(ema20)
+        and float(ema20) > float(ema60)
+    ):
+        sl_pct = round(float(np.clip(2.4 * atr_pct, 6.0, 9.0)), 2)
+        tp_pct = round(float(np.clip(9.0 * atr_pct, 24.0, 34.0)), 2)
+        out.append({
+            "engine": "E8_MOM_CONT_L",
+            "side": "LONG",
+            "sl_pct": sl_pct,
+            "tp_pct": tp_pct,
+            "trail_act_pct": 12.0,
+            "trail_dist_pct": 6.0,
+            "max_h": 24,
+            "priority": round(abs(fb) * 2.0 + cvd_24h * 100.0, 2),
             **base_metrics,
         })
 
@@ -838,8 +929,9 @@ class AdaptiveDnaV3Engine:
         in_cooling_lock = use_dd_lock and (now_ts_ms < cool_until_ts)
 
         if should_scan:
-            # Smart pre-screen across all 550+ perps into 3 targeted buckets (capped at 50 kline calls)
+            # Smart pre-screen across all 550+ perps into 4 targeted buckets (capped at 56 kline calls)
             bucket_sqz: list[tuple[float, str]] = []
+            bucket_leader: list[tuple[float, str]] = []
             bucket_dist: list[tuple[float, str]] = []
             bucket_flow: list[tuple[float, str]] = []
 
@@ -852,24 +944,29 @@ class AdaptiveDnaV3Engine:
                 chg24 = float(tk.get("chg_24h_pct") or 0.0)
                 fb_bps = float(fr_map.get(bsym, 0.0)) * 10_000.0
 
-                # Bucket A: Potential E1 / E2 squeeze longs (24h >= +15% & negative funding)
-                if qv24 >= 30_000_000.0 and chg24 >= 15.0 and fb_bps <= -4.0:
+                # Bucket A: E1 / E2 / E8 negative-funding squeeze & continuation longs
+                if qv24 >= 30_000_000.0 and chg24 >= 10.0 and fb_bps <= -4.0:
                     bucket_sqz.append((abs(fb_bps) * 2.0 + chg24, bsym))
-                # Bucket B: Potential E3 syndicate distribution shorts (big recent mover or neg funding snapback)
+                # Bucket B: E6 >= $200M high-liquidity dragon-1 breakout longs
+                if qv24 >= 180_000_000.0 and chg24 >= 8.0 and fb_bps <= 4.0:
+                    bucket_leader.append((qv24 / 50e6 + chg24, bsym))
+                # Bucket C: E3 distribution right-shoulder + E7 fast climax fade shorts
                 if qv24 >= 30_000_000.0 and (chg24 >= 12.0 or fb_bps <= -5.0):
                     bucket_dist.append((qv24 / 1e6 + abs(fb_bps), bsym))
-                # Bucket C: Potential E4 breakdown flow shorts (red 24h & non-negative funding)
-                if chg24 <= 8.0 and chg24 <= -2.5 and fb_bps > -5.0:
+                # Bucket D: E4 breakdown flow shorts
+                if chg24 <= -2.5 and fb_bps > -5.0:
                     bucket_flow.append((abs(chg24) * 3.0 + min(qv24 / 1e7, 20.0), bsym))
 
             bucket_sqz.sort(reverse=True)
+            bucket_leader.sort(reverse=True)
             bucket_dist.sort(reverse=True)
             bucket_flow.sort(reverse=True)
             scan_list = list(dict.fromkeys(
-                [b for _, b in bucket_sqz[:20]]
-                + [b for _, b in bucket_dist[:18]]
-                + [b for _, b in bucket_flow[:16]]
-            ))[:48]
+                [b for _, b in bucket_sqz[:18]]
+                + [b for _, b in bucket_leader[:14]]
+                + [b for _, b in bucket_dist[:16]]
+                + [b for _, b in bucket_flow[:14]]
+            ))[:56]
             pre_screened_count = len(scan_list)
 
             sem = asyncio.Semaphore(10)

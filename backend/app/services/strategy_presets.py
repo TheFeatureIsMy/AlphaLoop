@@ -1133,7 +1133,15 @@ CRYPTO_ADAPTIVE_DNA_V3_1H_DSL: dict[str, Any] = {
     "engine_profile": "adaptive_dna_v3_1h",
     "symbols": [],
     "adaptive_dna_config": {
-        "engines": ["E1_SQZ_L", "E2_EXT_L", "E3_DIST_S", "E4_FLOW_S"],
+        "engines": [
+            "E1_SQZ_L",
+            "E2_EXT_L",
+            "E3_DIST_S",
+            "E4_FLOW_S",
+            "E6_LEADER_L",
+            "E7_CLIMAX4H_S",
+            "E8_MOM_CONT_L",
+        ],
         "use_macro_regime": True,
         "use_bandit_evolution": True,
         "use_dd_lock": True,
@@ -1254,11 +1262,12 @@ CRYPTO_ADAPTIVE_DNA_V3_1H_DSL: dict[str, Any] = {
         "max_open_trades": 6,
     },
     "metadata": {
-        "name": "Adaptive DNA v3 · 复利爆发自进化 (1h · 4引擎 · 6槽 · 2x)",
+        "name": "Adaptive DNA v4 · 复利极限7引擎自进化 (1h · 6槽 · 2x)",
         "description": (
-            "融合个人 5,511 笔实盘盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化引擎："
-            "E1 逼空点火多 + E2 极负费率轧空多 + E3 费率拐头派发右肩空 + E4 主动砸盘破位空，"
-            "内置宏观大盘四态切档路由、20笔滚动 PF 在线 Bandit 影子冻结/解冻进化、高水位回撤自动降档与 ATR 自适应止盈止损。"
+            "融合个人 5,511 笔实盘全维度盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化 7 引擎："
+            "E1 逼空点火多 + E2 极负费率轧空多 + E6 ≥$200M高流动性龙一突破多 + E8 负费率CVD延续多 + "
+            "E3 费率拐头派发右肩空 + E7 4h抛物线快空 + E4 破位主动空（在线影子托管），"
+            "内置宏观大盘四态切档路由、20笔滚动 PF 在线 Bandit 影子冻结/解冻进化、高水位回撤降档与 ATR 自适应止盈止损。"
         ),
         "tags": [
             "crypto",
