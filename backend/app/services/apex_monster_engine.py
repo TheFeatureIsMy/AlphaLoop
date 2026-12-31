@@ -305,7 +305,7 @@ def evaluate_apex_position_step(
             lad_done[idx] = True
             fill_px = round_price(ep * (1.0 + g_thr))
             ladder_fills.append({"rung_idx": idx, "gain_thr": g_thr, "fraction": frac, "fill_price": fill_px})
-            if g_thr >= 1.5:
+            if idx == 0 or g_thr >= 1.0:
                 be_lock = True
 
     st["peak_h"] = peak_h

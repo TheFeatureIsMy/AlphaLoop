@@ -137,6 +137,19 @@ class PaperAccountResetRequest(BaseModel):
     clear_positions: bool = False
 
 
+class DeploymentUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    dsl: dict[str, Any] | None = None
+    timeframe: str | None = Field(default=None, max_length=16)
+    capital_budget: float | None = Field(default=None, gt=0)
+    risk_per_trade_pct: float | None = Field(default=None, gt=0, le=20.0)
+    max_open_positions: int | None = Field(default=None, ge=1, le=50)
+    stop_loss_pct: float | None = Field(default=None, gt=0, le=50.0)
+    take_profit_pct: float | None = Field(default=None, gt=0, le=500.0)
+    strategy_id: str | None = None
+    strategy_version_id: str | None = None
+
+
 class SidecarFillCallbackRequest(BaseModel):
     tenant_id: int | None = None
     deployment_id: int
@@ -447,6 +460,43 @@ async def control_deployment(
     if "synced" in driver_res:
         out["synced"] = driver_res["synced"]
     return out
+
+
+@router.patch("/api/v2/execution/deployments/{deployment_id}")
+def update_deployment(
+    deployment_id: int,
+    body: DeploymentUpdateRequest,
+    db: Session = Depends(get_db),
+    _trader=Depends(require_trader_role),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tid = parse_tenant_int(tenant_raw)
+    dep = db.get(StrategyDeployment, deployment_id)
+    if dep is None or dep.tenant_id != tid:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    if body.name is not None:
+        dep.name = body.name.strip()
+    if body.dsl is not None:
+        dep.dsl_snapshot = dict(body.dsl)
+    if body.timeframe is not None:
+        dep.timeframe = body.timeframe.strip()
+    if body.capital_budget is not None:
+        dep.capital_budget = float(body.capital_budget)
+    if body.risk_per_trade_pct is not None:
+        dep.risk_per_trade_pct = float(body.risk_per_trade_pct)
+    if body.max_open_positions is not None:
+        dep.max_open_positions = int(body.max_open_positions)
+    if body.stop_loss_pct is not None:
+        dep.stop_loss_pct = float(body.stop_loss_pct)
+    if body.take_profit_pct is not None:
+        dep.take_profit_pct = float(body.take_profit_pct)
+    if body.strategy_id is not None:
+        dep.strategy_id = body.strategy_id
+    if body.strategy_version_id is not None:
+        dep.strategy_version_id = body.strategy_version_id
+    db.commit()
+    db.refresh(dep)
+    return _serialize_deployment(dep)
 
 
 @router.delete("/api/v2/execution/deployments/{deployment_id}")

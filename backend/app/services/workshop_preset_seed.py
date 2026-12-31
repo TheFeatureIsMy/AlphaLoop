@@ -20,12 +20,16 @@ from app.services.strategy_presets import CRYPTO_CORE_SATELLITE_PRESETS
 logger = logging.getLogger(__name__)
 
 WORKSHOP_PRESET_KEYS = (
+    "crypto_market_neutral_mom_24h",
+    "crypto_macro_donchian_cta_4h",
     "crypto_adaptive_dna_v3_1h",
     "crypto_apex_512_monster_4h",
     "crypto_whole_market_alpha_1h",
 )
 
 _TAG_BY_KEY = {
+    "crypto_market_neutral_mom_24h": "market_neutral_mom",
+    "crypto_macro_donchian_cta_4h": "macro_donchian_cta",
     "crypto_adaptive_dna_v3_1h": "adaptive_dna_v3",
     "crypto_apex_512_monster_4h": "apex_512",
     "crypto_whole_market_alpha_1h": "champion_f",
@@ -49,6 +53,10 @@ def _tags_of(dsl: dict | None) -> list[str]:
 def _deployment_matches(preset_key: str, dep: StrategyDeployment) -> bool:
     dsl = dep.dsl_snapshot if isinstance(dep.dsl_snapshot, dict) else {}
     tags = _tags_of(dsl)
+    if preset_key == "crypto_market_neutral_mom_24h":
+        return dsl.get("engine_profile") == "market_neutral_mom_24h" or "market_neutral_mom" in tags
+    if preset_key == "crypto_macro_donchian_cta_4h":
+        return dsl.get("engine_profile") == "macro_donchian_cta_4h" or "macro_donchian_cta" in tags
     if preset_key == "crypto_adaptive_dna_v3_1h":  # gitleaks:allow
         return dsl.get("engine_profile") == "adaptive_dna_v3_1h" or "adaptive_dna_v3" in tags
     if preset_key == "crypto_apex_512_monster_4h":  # gitleaks:allow

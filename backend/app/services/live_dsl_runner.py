@@ -191,6 +191,24 @@ class LiveDSLStrategyRunner:
                 runner=self,
                 dry_evaluate=dry_evaluate,
             )
+        if engine_profile == "market_neutral_mom_24h":
+            from app.services.market_neutral_mom_engine import MarketNeutralMomEngine
+
+            return await MarketNeutralMomEngine().evaluate(
+                db,
+                deployment,
+                runner=self,
+                dry_evaluate=dry_evaluate,
+            )
+        if engine_profile == "macro_donchian_cta_4h":
+            from app.services.macro_donchian_cta_engine import MacroDonchianCtaEngine
+
+            return await MacroDonchianCtaEngine().evaluate(
+                db,
+                deployment,
+                runner=self,
+                dry_evaluate=dry_evaluate,
+            )
         static_symbols = [
             str(s).strip().upper()
             for s in (deployment.symbols or dsl.get("symbols") or [])

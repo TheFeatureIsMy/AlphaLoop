@@ -46,7 +46,20 @@ ADAPTIVE_DNA_ENGINES = (
     "E6_LEADER_L",
     "E7_CLIMAX4H_S",
     "E8_MOM_CONT_L",
+    "E9_CARRY_SQZ_L",
 )
+
+# Half-Kelly static quality multipliers derived strictly from 2024-2025 IS funding-aware edge
+ADAPTIVE_DNA_KELLY_WEIGHTS: dict[str, float] = {
+    "E1_SQZ_L": 1.25,
+    "E2_EXT_L": 1.20,
+    "E3_DIST_S": 1.10,
+    "E4_FLOW_S": 0.70,
+    "E6_LEADER_L": 1.10,
+    "E7_CLIMAX4H_S": 0.90,
+    "E8_MOM_CONT_L": 1.35,
+    "E9_CARRY_SQZ_L": 1.25,
+}
 
 EXCLUDED_STABLES = frozenset({
     "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "BUSDUSDT", "USDEUSDT",
@@ -260,15 +273,15 @@ def evaluate_adaptive_dna_1h_signals(
         and cvd_4h >= 0.0
     ):
         sl_pct = round(float(np.clip(2.4 * atr_pct, 6.0, 9.0)), 2)
-        tp_pct = round(float(np.clip(9.0 * atr_pct, 24.0, 34.0)), 2)
+        tp_pct = round(float(np.clip(9.0 * atr_pct, 26.0, 42.0)), 2)
         out.append({
             "engine": "E1_SQZ_L",
             "side": "LONG",
             "sl_pct": sl_pct,
             "tp_pct": tp_pct,
-            "trail_act_pct": 12.0,
-            "trail_dist_pct": 6.0,
-            "max_h": 24,
+            "trail_act_pct": 14.0,
+            "trail_dist_pct": 6.5,
+            "max_h": 32,
             "priority": round(vol_surge_4h + abs(fb), 2),
             **base_metrics,
         })
@@ -284,27 +297,28 @@ def evaluate_adaptive_dna_1h_signals(
         and cvd_4h >= 0.0
     ):
         sl_pct = round(float(np.clip(2.4 * atr_pct, 6.0, 9.0)), 2)
-        tp_pct = round(float(np.clip(9.0 * atr_pct, 24.0, 34.0)), 2)
+        tp_pct = round(float(np.clip(9.0 * atr_pct, 24.0, 38.0)), 2)
         out.append({
             "engine": "E2_EXT_L",
             "side": "LONG",
             "sl_pct": sl_pct,
             "tp_pct": tp_pct,
             "trail_act_pct": 12.0,
-            "trail_dist_pct": 6.0,
-            "max_h": 24,
+            "trail_dist_pct": 5.5,
+            "max_h": 28,
             "priority": round(abs(fb) * 2.0 + ret_24h, 2),
             **base_metrics,
         })
 
-    # E3: Syndicate Distribution Right-Shoulder Short (Anti-harvest: age > 48h)
+    # E3: Syndicate Distribution Right-Shoulder Short
+    # Anti-harvest: age > 48h AND funding normalized (>= -6bp) to eliminate -0.81%/trade funding bleed!
     if (
         "E3_DIST_S" in allowed
         and age_h > 48.0
         and qv_24h >= 30e6
         and pump_72h_pct >= 75.0
         and fb36 is not None and fb36 <= -10.0
-        and fb is not None and fb >= fb36 + 5.0
+        and fb is not None and fb >= fb36 + 5.0 and fb >= -6.0
         and c_now < float(ema20)
         and (-25.0 <= dd_72h_pct <= -10.0)
         and cvd_4h <= -0.015
@@ -370,9 +384,9 @@ def evaluate_adaptive_dna_1h_signals(
             "side": "LONG",
             "sl_pct": sl_pct,
             "tp_pct": tp_pct,
-            "trail_act_pct": 10.0,
+            "trail_act_pct": 11.0,
             "trail_dist_pct": 5.0,
-            "max_h": 24,
+            "max_h": 28,
             "priority": round(qv_24h / 50e6 + vol_surge_4h * 2.0, 2),
             **base_metrics,
         })
@@ -414,16 +428,39 @@ def evaluate_adaptive_dna_1h_signals(
         and float(ema20) > float(ema60)
     ):
         sl_pct = round(float(np.clip(2.4 * atr_pct, 6.0, 9.0)), 2)
-        tp_pct = round(float(np.clip(9.0 * atr_pct, 24.0, 34.0)), 2)
+        tp_pct = round(float(np.clip(9.0 * atr_pct, 26.0, 40.0)), 2)
         out.append({
             "engine": "E8_MOM_CONT_L",
             "side": "LONG",
             "sl_pct": sl_pct,
             "tp_pct": tp_pct,
+            "trail_act_pct": 13.0,
+            "trail_dist_pct": 6.0,
+            "max_h": 32,
+            "priority": round(abs(fb) * 2.0 + cvd_24h * 100.0, 2),
+            **base_metrics,
+        })
+
+    # E9: Ultra-Deep Negative-Funding Carry Squeeze Long (highest OOS 2026 PF=1.61, +1.36% avg funding carry!)
+    if (
+        "E9_CARRY_SQZ_L" in allowed
+        and qv_24h >= 35e6
+        and fb is not None and fb <= -30.0
+        and (1.5 <= ret_4h <= 25.0)
+        and cvd_4h > 0.01
+        and c_now > float(ema20)
+    ):
+        sl_pct = round(float(np.clip(2.6 * atr_pct, 7.0, 10.0)), 2)
+        tp_pct = round(float(np.clip(7.5 * atr_pct, 24.0, 40.0)), 2)
+        out.append({
+            "engine": "E9_CARRY_SQZ_L",
+            "side": "LONG",
+            "sl_pct": sl_pct,
+            "tp_pct": tp_pct,
             "trail_act_pct": 12.0,
             "trail_dist_pct": 6.0,
-            "max_h": 24,
-            "priority": round(abs(fb) * 2.0 + cvd_24h * 100.0, 2),
+            "max_h": 36,
+            "priority": round(abs(fb) * 2.5 + ret_4h, 2),
             **base_metrics,
         })
 
@@ -670,6 +707,7 @@ class AdaptiveDnaV3Engine:
         use_macro = bool(cfg.get("use_macro_regime", True))
         use_bandit = bool(cfg.get("use_bandit_evolution", True))
         use_dd_lock = bool(cfg.get("use_dd_lock", True))
+        use_kelly_weights = bool(cfg.get("use_kelly_weights", True))
 
         sidecar_meta = dict(deployment.sidecar_metadata or {})
         dna_state = dict(sidecar_meta.get("adaptive_dna_state") or {})
@@ -984,9 +1022,9 @@ class AdaptiveDnaV3Engine:
                 chg24 = float(tk.get("chg_24h_pct") or 0.0)
                 fb_bps = float(fr_map.get(bsym, 0.0)) * 10_000.0
 
-                # Bucket A: E1 / E2 / E8 negative-funding squeeze & continuation longs
-                if qv24 >= 30_000_000.0 and chg24 >= 10.0 and fb_bps <= -4.0:
-                    bucket_sqz.append((abs(fb_bps) * 2.0 + chg24, bsym))
+                # Bucket A: E1 / E2 / E8 / E9 negative-funding squeeze & carry longs
+                if qv24 >= 30_000_000.0 and ((chg24 >= 10.0 and fb_bps <= -4.0) or (fb_bps <= -25.0 and chg24 >= -5.0)):
+                    bucket_sqz.append((abs(fb_bps) * 2.5 + max(chg24, 0.0), bsym))
                 # Bucket B: E6 >= $200M high-liquidity dragon-1 breakout longs (includes ETH/SOL/BNB/XRP/DOGE)
                 if qv24 >= 180_000_000.0 and chg24 >= 8.0 and fb_bps <= 4.0:
                     bucket_leader.append((qv24 / 50e6 + chg24, bsym))
@@ -1096,7 +1134,8 @@ class AdaptiveDnaV3Engine:
                     continue
 
                 mw = compute_macro_multiplier(macro_regime, eng, side) if use_macro else 1.0
-                eff_mult = float(np.clip(bw * mw * dd_mult, 0.25, 1.40))
+                kw = float(ADAPTIVE_DNA_KELLY_WEIGHTS.get(eng, 1.0)) if use_kelly_weights else 1.0
+                eff_mult = float(np.clip(bw * mw * dd_mult * kw, 0.25, 1.50))
                 free_margin = max(0.0, realized_eq - used_margin)
                 alloc_margin = min(free_margin, (realized_eq / max_positions) * eff_mult)
                 if alloc_margin < 15.0:

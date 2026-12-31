@@ -81,7 +81,8 @@ def test_apex_preset_registered():
     assert CRYPTO_APEX_512_MONSTER_4H_DSL["engine_profile"] == "apex_512_monster_4h"
     assert CRYPTO_APEX_512_MONSTER_4H_DSL["risk"]["trailing_stop"] is False
     assert CRYPTO_APEX_512_MONSTER_4H_DSL["risk"]["stoploss"] == -0.105
-    assert CRYPTO_APEX_512_MONSTER_4H_DSL["risk"]["leverage"] == 1.5
+    assert CRYPTO_APEX_512_MONSTER_4H_DSL["risk"]["leverage"] == 2.0
+    assert CRYPTO_APEX_512_MONSTER_4H_DSL["apex_config"]["pre_qv_max_m"] == 15.0
 
 
 def test_evaluate_apex_4h_entry_passes_clean_cold_breakout():

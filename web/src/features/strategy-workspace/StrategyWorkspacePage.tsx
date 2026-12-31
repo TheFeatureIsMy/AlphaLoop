@@ -65,6 +65,8 @@ interface StrategyBrief {
 
 type StarterTemplateId =
   | "adaptive_dna_v3_1h"
+  | "market_neutral_mom_24h"
+  | "macro_donchian_cta_4h"
   | "apex_512_monster_4h"
   | "champion_f_1h"
   | "crypto_core_trend_4h"
@@ -224,18 +226,145 @@ const STARTER_TEMPLATES: {
         max_open_trades: 6,
       },
       metadata: {
-        name: "Adaptive DNA v4 · 复利极限7引擎自进化 (1h · 6槽 · 2x)",
+        name: "Adaptive DNA v5 · 复利极限8引擎自进化 (1h · 6槽 · 2x)",
         description:
-          "融合个人 5,511 笔实盘全维度盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化 7 引擎：宏观大盘四态切档 + 20笔滚动 PF 在线影子冻结/解冻 + 高水位回撤自动降档。",
+          "Adaptive DNA v5 升级版 8 引擎全市场 514 纯加密永续自进化策略：新增 E9 极负费率轧空吃息多 + 修复 E3 右肩空费率闸门 + 半凯利引擎加权 + 宏观四态切档 + 20笔滚动 PF 在线影子冻结/解冻。",
         tags: ["crypto", "adaptive_dna_v3", "self_evolving", "1h", "bidirectional", "dynamic_screener"],
         author: "AlphaLoop Research",
       },
     },
   },
   {
+    id: "market_neutral_mom_24h",
+    name: "市场中性 · 7日多空对冲动量 (1.5x)",
+    desc: "全市场 >=$15M 永续每日调仓 · 做多最强12币 + 做空最弱12币 · 反波动率加权 + Top18换手缓冲 · 美元中性",
+    risk: "低回撤对冲",
+    riskTone: "text-success bg-success/15",
+    tag: "多空对冲 24h",
+    dsl: {
+      schema_version: "2.5",
+      timeframe: "4h",
+      engine_profile: "market_neutral_mom_24h",
+      symbols: [],
+      mn_config: {
+        top_k: 12,
+        keep_buffer: 18,
+        min_qv_24h: 15_000_000,
+        lookback_bars: 42,
+        catastrophe_sl_pct: 25,
+        max_candidates: 160,
+      },
+      entry: {
+        logic: "AND",
+        rules: [
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: ">", rhs_indicator: "ema", rhs_params: { period: 21 } },
+        ],
+      },
+      exit: {
+        logic: "OR",
+        rules: [
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: "<", rhs_indicator: "ema", rhs_params: { period: 21 } },
+        ],
+      },
+      short_entry: {
+        logic: "AND",
+        rules: [
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: "<", rhs_indicator: "ema", rhs_params: { period: 21 } },
+        ],
+      },
+      short_exit: {
+        logic: "OR",
+        rules: [
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: ">", rhs_indicator: "ema", rhs_params: { period: 21 } },
+        ],
+      },
+      filters: [],
+      position_sizing: { type: "fixed_pct", position_pct: 0.0625 },
+      risk: { stoploss: -0.25, trailing_stop: false, max_open_trades: 24, leverage: 1.5 },
+      universe: {
+        mode: "dynamic_screener",
+        market_id: "crypto",
+        exchange: "binance",
+        filters: { quote_asset: "USDT", min_24h_volume: 15_000_000, max_spread_bps: 40, perp_only: true, exclude_stables: true, exclude_leveraged_tokens: true },
+        rank_by: "momentum",
+        rank_direction: "desc",
+        top_k: 24,
+        rebalance_interval: "1d",
+        max_open_trades: 24,
+      },
+      metadata: {
+        name: "市场中性 · 7日多空对冲动量 (24h · Top12多空 · 1.5x)",
+        description: "机构级美元中性横截面动量对冲策略：每日扫描 >=$15M 纯加密永续，做多最强12币 + 做空最弱12币，反波动率加权 + Top18换手缓冲。",
+        tags: ["crypto", "market_neutral_mom", "dollar_neutral", "4h", "bidirectional", "dynamic_screener"],
+        author: "AlphaLoop Research",
+      },
+    },
+  },
+  {
+    id: "macro_donchian_cta_4h",
+    name: "大币趋势 · 72h 唐奇安双向CTA (2x)",
+    desc: "仅做 >=$50M 高流动性大币 · 72h 通道突破 + EMA21/55定势 + CVD资金流 + ATR吊灯追踪 · 8槽 2x",
+    risk: "稳健趋势",
+    riskTone: "text-info bg-info/15",
+    tag: "大币CTA 4h",
+    dsl: {
+      schema_version: "2.5",
+      timeframe: "4h",
+      engine_profile: "macro_donchian_cta_4h",
+      symbols: [],
+      cta_config: { min_qv_24h: 50_000_000, donchian_bars: 18, min_cvd_24h: 0.02, cooldown_h: 24, max_candidates: 90 },
+      entry: {
+        logic: "AND",
+        rules: [
+          { type: "indicator_threshold", indicator: "ema", params: { period: 21 }, operator: ">", rhs_indicator: "ema", rhs_params: { period: 55 } },
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: ">", rhs_indicator: "ema", rhs_params: { period: 21 } },
+        ],
+      },
+      exit: {
+        logic: "OR",
+        rules: [
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: "<", rhs_indicator: "ema", rhs_params: { period: 55 } },
+        ],
+      },
+      short_entry: {
+        logic: "AND",
+        rules: [
+          { type: "indicator_threshold", indicator: "ema", params: { period: 21 }, operator: "<", rhs_indicator: "ema", rhs_params: { period: 55 } },
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: "<", rhs_indicator: "ema", rhs_params: { period: 21 } },
+        ],
+      },
+      short_exit: {
+        logic: "OR",
+        rules: [
+          { type: "indicator_threshold", indicator: "close", params: {}, operator: ">", rhs_indicator: "ema", rhs_params: { period: 55 } },
+        ],
+      },
+      filters: [{ type: "funding_filter", indicator: "funding_rate", operator: "between", min_value: -0.0004, max_value: 0.0003, missing_data_policy: "degrade_to_paper_only" }],
+      position_sizing: { type: "fixed_pct", position_pct: 0.125 },
+      risk: { stoploss: -0.09, trailing_stop: false, max_open_trades: 8, leverage: 2.0 },
+      universe: {
+        mode: "dynamic_screener",
+        market_id: "crypto",
+        exchange: "binance",
+        filters: { quote_asset: "USDT", min_24h_volume: 50_000_000, max_spread_bps: 25, perp_only: true, exclude_stables: true, exclude_leveraged_tokens: true },
+        rank_by: "rs_leaders",
+        rank_direction: "desc",
+        top_k: 90,
+        rebalance_interval: "4h",
+        max_open_trades: 8,
+      },
+      metadata: {
+        name: "大币趋势 · 72h 唐奇安双向CTA (4h · 8槽 · 2x)",
+        description: "机构级高流动性大波段双向趋势跟踪：>=$50M 永续 72h 通道突破 + EMA21/55定势 + 24h CVD确认 + ATR吊灯移动止损。",
+        tags: ["crypto", "macro_donchian_cta", "trend_following", "4h", "bidirectional", "dynamic_screener"],
+        author: "AlphaLoop Research",
+      },
+    },
+  },
+  {
     id: "apex_512_monster_4h",
-    name: "APEX · 全市场512冷币抓妖 (1.5x)",
-    desc: "全市场 505+ 永续 4h 冷币突醒 (CVD>=0 · Perp-Only/大户剪刀差优先) · 10槽 1.5x · 挂单阶梯3x~50x止盈",
+    name: "APEX v2B · 全市场512冷币抓妖 (2x)",
+    desc: "全市场 510+ 永续 4h 冷币突醒 (pre_qv<=$15M · surge>=8x) · 8槽 2x · 提速阶梯2x~26x止盈",
     risk: "高赔率猎妖",
     riskTone: "text-accent bg-accent/15",
     tag: "512全永续 4h",
@@ -245,10 +374,10 @@ const STARTER_TEMPLATES: {
       engine_profile: "apex_512_monster_4h",
       symbols: [],
       apex_config: {
-        pre_qv_max_m: 8.0,
-        min_qv_4h: 2_000_000.0,
-        min_surge: 10.0,
-        min_vol_mult: 5.0,
+        pre_qv_max_m: 15.0,
+        min_qv_4h: 2_500_000.0,
+        min_surge: 8.0,
+        min_vol_mult: 4.0,
         min_cpos: 0.65,
         min_r4h: 0.05,
         max_fr: 0.0005,

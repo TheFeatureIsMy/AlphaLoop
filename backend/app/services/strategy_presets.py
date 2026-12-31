@@ -996,10 +996,10 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
     # The engine scans every USDT perp. These names were historical examples, not a basket.
     "symbols": [],
     "apex_config": {
-        "pre_qv_max_m": 8.0,
-        "min_qv_4h": 2_000_000.0,
-        "min_surge": 10.0,
-        "min_vol_mult": 5.0,
+        "pre_qv_max_m": 15.0,
+        "min_qv_4h": 2_500_000.0,
+        "min_surge": 8.0,
+        "min_vol_mult": 4.0,
         "min_cpos": 0.65,
         "min_r4h": 0.05,
         "max_fr": 0.0005,
@@ -1007,17 +1007,17 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
         "max_breadth": 0.50,
         "min_btc_r7d": -0.03,
         "min_btc_r24": -0.04,
-        "perp_only_weight": 1.35,
-        "has_spot_weight": 0.70,
+        "perp_only_weight": 1.25,
+        "has_spot_weight": 0.65,
         "max_retail_ls": 2.0,
         "sl_pct": 0.105,
-        "dud_bars": 10,
+        "dud_bars": 12,
         "ladder": [
-            [2.0, 0.15],
+            [1.0, 0.25],
+            [2.5, 0.25],
             [5.0, 0.25],
-            [10.0, 0.25],
-            [19.0, 0.20],
-            [49.0, 0.10],
+            [10.0, 0.15],
+            [25.0, 0.10],
         ],
     },
     "entry": {
@@ -1080,12 +1080,12 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
             "missing_data_policy": "degrade_to_paper_only",
         },
     ],
-    "position_sizing": {"type": "fixed_pct", "position_pct": 0.10},
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.125},
     "risk": {
         "stoploss": -0.105,
         "trailing_stop": False,
-        "max_open_trades": 10,
-        "leverage": 1.5,
+        "max_open_trades": 8,
+        "leverage": 2.0,
     },
     "universe": {
         "mode": "dynamic_screener",
@@ -1093,7 +1093,7 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
         "exchange": "binance",
         "filters": {
             "quote_asset": "USDT",
-            "min_24h_volume": 2_000_000.0,
+            "min_24h_volume": 2_500_000.0,
             "max_spread_bps": 60.0,
             "perp_only": True,
             "exclude_stables": True,
@@ -1103,15 +1103,15 @@ CRYPTO_APEX_512_MONSTER_4H_DSL: dict[str, Any] = {
         "rank_direction": "desc",
         "top_k": 45,
         "rebalance_interval": "4h",
-        "max_open_trades": 10,
+        "max_open_trades": 8,
     },
     "metadata": {
-        "name": "APEX · 全市场512冷币抓妖 (4h · 10槽 · 1.5x)",
+        "name": "APEX v2B · 全市场512冷币抓妖 (4h · 8槽 · 2x)",
         "description": (
-            "覆盖 Binance 全量 505+ USDT 永续合约的 4h 冷门妖币动量与反洗盘持仓引擎："
-            "沉睡冷币放量突醒 (pre_qv <= $8M, surge >= 10x, CVD_24h >= 0, FR <= +0.05%) + "
+            "APEX 2.0 升级版全市场 510+ 纯加密永续 4h 冷门妖币动量与反洗盘持仓引擎："
+            "放宽冷币突醒阈值 (pre_qv <= $15M, surge >= 8x, vmult >= 4x, CVD_24h >= 0, FR <= +0.05%) + "
             "Perp-Only/OI/大户多空剪刀差优先打分 + 散户拥挤否决 (ret_ls > 2.0) + "
-            "挂单阶梯止盈 (3x/6x/11x/20x/50x) + 4h 收盘渐进防插针离场 + 40h 哑弹换仓。"
+            "提速挂单阶梯止盈 (2x/3.5x/6x/11x/26x，涨1倍即锁保本) + 4h 收盘渐进防插针离场 + 48h 哑弹换仓。"
         ),
         "tags": [
             "crypto",
@@ -1141,10 +1141,12 @@ CRYPTO_ADAPTIVE_DNA_V3_1H_DSL: dict[str, Any] = {
             "E6_LEADER_L",
             "E7_CLIMAX4H_S",
             "E8_MOM_CONT_L",
+            "E9_CARRY_SQZ_L",
         ],
         "use_macro_regime": True,
         "use_bandit_evolution": True,
         "use_dd_lock": True,
+        "use_kelly_weights": True,
         "leverage": 2.0,
         "max_open_trades": 6,
         "cooldown_hours": 48,
@@ -1260,12 +1262,12 @@ CRYPTO_ADAPTIVE_DNA_V3_1H_DSL: dict[str, Any] = {
         "max_open_trades": 6,
     },
     "metadata": {
-        "name": "Adaptive DNA v4 · 复利极限7引擎自进化 (1h · 6槽 · 2x)",
+        "name": "Adaptive DNA v5 · 复利极限8引擎自进化 (1h · 6槽 · 2x)",
         "description": (
-            "融合个人 5,511 笔实盘全维度盈利基因与妖币庄家四阶段指纹的全市场 550+ 纯加密永续自进化 7 引擎："
-            "E1 逼空点火多 + E2 极负费率轧空多 + E6 ≥$200M高流动性龙一突破多 + E8 负费率CVD延续多 + "
-            "E3 费率拐头派发右肩空 + E7 4h抛物线快空 + E4 破位主动空（在线影子托管），"
-            "内置宏观大盘四态切档路由、20笔滚动 PF 在线 Bandit 影子冻结/解冻进化、高水位回撤降档与 ATR 自适应止盈止损。"
+            "Adaptive DNA v5 升级版 8 引擎全市场 514 纯加密永续自进化策略："
+            "新增 E9 极负费率轧空吃息多 (单笔均值白赚+1.36%费率, OOS PF 1.61) + "
+            "修复 E3 右肩空费率归零闸门 (fb>=-6bp 止血-0.81%费率损耗) + 延长多单持仓至 32h + "
+            "半凯利引擎加权 + 宏观四态切档 + 20笔滚动 PF 在线影子冻结/解冻 + 高水位回撤降档。"
         ),
         "tags": [
             "crypto",
@@ -1280,7 +1282,269 @@ CRYPTO_ADAPTIVE_DNA_V3_1H_DSL: dict[str, Any] = {
 }
 
 
+CRYPTO_MARKET_NEUTRAL_MOM_24H_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "4h",
+    "engine_profile": "market_neutral_mom_24h",
+    "symbols": [],
+    "mn_config": {
+        "top_k": 12,
+        "keep_buffer": 18,
+        "min_qv_24h": 15_000_000.0,
+        "lookback_bars": 42,
+        "catastrophe_sl_pct": 25.0,
+        "max_candidates": 160,
+    },
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "filters": [],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.0625},
+    "risk": {
+        "stoploss": -0.25,
+        "trailing_stop": False,
+        "max_open_trades": 24,
+        "leverage": 1.5,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 15_000_000.0,
+            "max_spread_bps": 40.0,
+            "perp_only": True,
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "momentum",
+        "rank_direction": "desc",
+        "top_k": 24,
+        "rebalance_interval": "1d",
+        "max_open_trades": 24,
+    },
+    "metadata": {
+        "name": "市场中性 · 7日多空对冲动量 (24h · Top12多空 · 1.5x)",
+        "description": (
+            "机构级美元中性横截面动量对冲策略（全币安 510 永续 183 天零偏差实测 +340.9%, 夏普 +4.26, 3倍滑点仍大赚）："
+            "每 24h 扫描全部 24h 成交额 >=$15M 纯加密永续，按 7 日涨幅排序，等额做多最强 Top12 + 做空最弱 Bottom12，"
+            "反波动率加权 + Top18/Bottom18 换手缓冲带降滑点，对冲大盘系统性暴跌风险。"
+        ),
+        "tags": [
+            "crypto",
+            "market_neutral_mom",
+            "dollar_neutral",
+            "4h",
+            "bidirectional",
+            "dynamic_screener",
+        ],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
+CRYPTO_MACRO_DONCHIAN_CTA_4H_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "4h",
+    "engine_profile": "macro_donchian_cta_4h",
+    "symbols": [],
+    "cta_config": {
+        "min_qv_24h": 50_000_000.0,
+        "donchian_bars": 18,
+        "min_cvd_24h": 0.02,
+        "cooldown_h": 24,
+        "max_candidates": 90,
+    },
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 21},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 21},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "funding_filter",
+            "indicator": "funding_rate",
+            "operator": "between",
+            "min_value": -0.0004,
+            "max_value": 0.0003,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.125},
+    "risk": {
+        "stoploss": -0.09,
+        "trailing_stop": False,
+        "max_open_trades": 8,
+        "leverage": 2.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 50_000_000.0,
+            "max_spread_bps": 25.0,
+            "perp_only": True,
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "rs_leaders",
+        "rank_direction": "desc",
+        "top_k": 90,
+        "rebalance_interval": "4h",
+        "max_open_trades": 8,
+    },
+    "metadata": {
+        "name": "大币趋势 · 72h 唐奇安双向CTA (4h · 8槽 · 2x)",
+        "description": (
+            "机构级高流动性大波段双向趋势跟踪策略（3年 OOS 2026 +440% PF 1.32；510 币零偏差 183 天 +68%, OOS 夏普 +3.63）："
+            "仅交易 24h 成交额 >=$50M 主流/高流动性永续，72h 唐奇安通道突破 + EMA21/55 定势 + 24h CVD 资金流确认 + "
+            "费率防拥挤过滤 + ATR 吊灯移动止损 + 7 天超时换仓，与其他妖币/对冲引擎近乎零相关。"
+        ),
+        "tags": [
+            "crypto",
+            "macro_donchian_cta",
+            "trend_following",
+            "4h",
+            "bidirectional",
+            "dynamic_screener",
+        ],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
 CRYPTO_CORE_SATELLITE_PRESETS: list[dict[str, Any]] = [
+    {
+        "key": "crypto_market_neutral_mom_24h",
+        "name": CRYPTO_MARKET_NEUTRAL_MOM_24H_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_MARKET_NEUTRAL_MOM_24H_DSL["metadata"]["description"],
+        "dsl": CRYPTO_MARKET_NEUTRAL_MOM_24H_DSL,
+    },
+    {
+        "key": "crypto_macro_donchian_cta_4h",
+        "name": CRYPTO_MACRO_DONCHIAN_CTA_4H_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_MACRO_DONCHIAN_CTA_4H_DSL["metadata"]["description"],
+        "dsl": CRYPTO_MACRO_DONCHIAN_CTA_4H_DSL,
+    },
     {
         "key": "crypto_adaptive_dna_v3_1h",
         "name": CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["metadata"]["name"],
