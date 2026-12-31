@@ -173,10 +173,22 @@ export function StrategyCatalogView({
             passed: Number(ws?.readiness?.passed_count ?? 0),
             total: Number(ws?.readiness?.total ?? 11),
           };
-      const linkedDeps = depByStrategyId.get(s.id) ?? [];
+      const dsl = latestVer?.rule_dsl;
+      const dslProfile = typeof dsl?.engine_profile === "string" ? dsl.engine_profile : null;
+      const allDeps = deploymentsData?.deployments ?? [];
+      const linkedDeps = (() => {
+        const direct = depByStrategyId.get(s.id) ?? [];
+        if (direct.length > 0) return direct;
+        return allDeps.filter(
+          (d) =>
+            !d.strategy_id &&
+            (d.name === s.name ||
+              (dslProfile != null && d.engine_profile === dslProfile)),
+        );
+      })();
       const activeDep = linkedDeps.find((d) => d.status === "active") ?? null;
       const pausedDep = linkedDeps.find((d) => d.status === "paused") ?? null;
-      const dsl = latestVer?.rule_dsl;
+      const liveDep = activeDep ?? pausedDep;
       const isApex = dsl?.engine_profile === "apex_512_monster_4h";
       const isAdaptiveDna = dsl?.engine_profile === "adaptive_dna_v3_1h";
       const isDynamic =
@@ -185,7 +197,7 @@ export function StrategyCatalogView({
         dsl?.universe?.mode === "dynamic_screener" ||
         dsl?.universe?.mode === "scanner_replay";
       const universeLabel = isAdaptiveDna
-        ? "全币安 550+ 纯加密永续 · 自进化 4 引擎"
+        ? "全币安 550+ 纯加密永续 · 自进化 7 引擎"
         : isApex
           ? "全币安 500+ USDT 永续 · 动态扫描"
           : isDynamic
@@ -193,6 +205,14 @@ export function StrategyCatalogView({
               ? `全市场动态扫描 Top ${dsl.universe.top_k}`
               : "全市场动态扫描"
           : null;
+      const liveDepPnl = liveDep != null ? Number(liveDep.total_pnl ?? liveDep.realized_pnl ?? 0) : null;
+      const liveDepReturnPct =
+        liveDep != null && liveDepPnl != null && Number(liveDep.capital_budget) > 0
+          ? (liveDepPnl / Number(liveDep.capital_budget)) * 100
+          : null;
+      const effectiveWinRate =
+        normalizeWinRate(latestBt?.win_rate, isUniverse) ??
+        (liveDep?.win_rate != null ? Number(liveDep.win_rate) : null);
       return {
         strategy: s,
         wsLoading,
@@ -205,18 +225,20 @@ export function StrategyCatalogView({
         universeLabel,
         activeDep,
         pausedDep,
+        liveDepPnl,
+        liveDepReturnPct,
         description: latestVer?.rule_dsl?.metadata?.description ?? "",
         versionNo: latestVer?.version_no ?? 1,
         backtestCount: ws?.recent_backtests?.length ?? 0,
         totalReturn: latestBt?.total_return != null ? Number(latestBt.total_return) : null,
         sharpe: latestBt?.sharpe_ratio != null ? Number(latestBt.sharpe_ratio) : null,
         maxDrawdown: latestBt?.max_drawdown != null ? Number(latestBt.max_drawdown) : null,
-        winRate: normalizeWinRate(latestBt?.win_rate, isUniverse),
+        winRate: effectiveWinRate,
         readinessPassed: readiness.passed,
         readinessTotal: readiness.total,
       };
     });
-  }, [strategies, wsQueries, isStarred, depByStrategyId]);
+  }, [strategies, wsQueries, isStarred, depByStrategyId, deploymentsData]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -560,6 +582,11 @@ export function StrategyCatalogView({
                         <span className={r.totalReturn >= 0 ? "text-bull" : "text-bear"}>
                           {r.totalReturn >= 0 ? "+" : ""}
                           {r.totalReturn.toFixed(2)}%
+                        </span>
+                      ) : r.liveDepPnl != null ? (
+                        <span className={r.liveDepPnl >= 0 ? "text-bull" : "text-bear"} title="模拟盘累计实时盈亏">
+                          {r.liveDepPnl >= 0 ? "+$" : "-$"}
+                          {Math.abs(r.liveDepPnl).toFixed(2)}
                         </span>
                       ) : (
                         <span className="font-normal text-text-3">未回测</span>

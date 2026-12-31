@@ -190,10 +190,10 @@ def ensure_deployed_workshop_strategies(db: Session) -> list[dict[str, Any]]:
 
 
 def sync_workshop_presets_on_startup() -> None:
-    """Best-effort boot hook. A failure here must not stop the API or worker."""
-    from app.database import SessionLocal
+    """Best-effort boot hook. Uses WorkerSessionLocal (BYPASSRLS) so PostgreSQL RLS does not hide tenant deployments."""
+    from app.database import WorkerSessionLocal
 
-    db = SessionLocal()
+    db = WorkerSessionLocal()
     try:
         rows = ensure_deployed_workshop_strategies(db)
         db.commit()

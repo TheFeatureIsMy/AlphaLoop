@@ -28,6 +28,11 @@ export interface StrategyDeploymentItem {
   last_error?: string | null;
   total_orders: number;
   realized_pnl: number;
+  unrealized_pnl?: number;
+  total_pnl?: number;
+  open_positions_count?: number;
+  closed_trades_count?: number;
+  win_rate?: number | null;
   created_at?: string | null;
 }
 

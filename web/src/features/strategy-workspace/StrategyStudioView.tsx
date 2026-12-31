@@ -300,7 +300,7 @@ export function StrategyStudioView({
     String(univCfg.mode ?? "") === "dynamic_screener" ||
     String(univCfg.mode ?? "") === "scanner_replay";
   const dynamicUniverseLabel = isAdaptiveDnaEngine
-    ? "全币安 550+ 纯加密永续 · 自进化 4 引擎"
+    ? "全币安 550+ 纯加密永续 · 自进化 7 引擎"
     : isApexEngine
       ? "全币安 500+ USDT 永续 · 动态扫描"
       : univCfg.top_k

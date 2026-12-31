@@ -150,7 +150,75 @@ class SidecarFillCallbackRequest(BaseModel):
     notes: str = ""
 
 
-def _serialize_deployment(d: StrategyDeployment) -> dict[str, Any]:
+def _compute_paper_ledger_stats(
+    db: Session,
+    tenant_id: int | None,
+    deployments: list[StrategyDeployment],
+) -> dict[int, dict[str, Any]]:
+    """Aggregate single-source-of-truth realized/unrealized PnL and win rate from PaperSignalPosition."""
+    paper_ids = [d.id for d in deployments if (d.execution_mode or "paper") == "paper"]
+    if not paper_ids:
+        return {}
+    from app.domain.paper_signal import PaperSignalPosition
+
+    q = db.query(
+        PaperSignalPosition.source_type,
+        PaperSignalPosition.status,
+        PaperSignalPosition.pnl_usdt,
+    ).filter(PaperSignalPosition.source_type.like("deployment:%"))
+    if tenant_id is not None:
+        q = q.filter(PaperSignalPosition.tenant_id == tenant_id)
+    else:
+        q = q.filter(PaperSignalPosition.tenant_id.is_(None))
+
+    id_set = set(paper_ids)
+    agg: dict[int, dict[str, Any]] = {
+        did: {"realized": 0.0, "unrealized": 0.0, "open_cnt": 0, "closed_cnt": 0, "wins": 0}
+        for did in paper_ids
+    }
+    for src, st, pnl in q.all():
+        parts = str(src or "").split(":", 2)
+        if len(parts) < 2:
+            continue
+        try:
+            did = int(parts[1])
+        except ValueError:
+            continue
+        if did not in id_set:
+            continue
+        p = float(pnl or 0.0)
+        bucket = agg[did]
+        if st == "closed":
+            bucket["realized"] += p
+            bucket["closed_cnt"] += 1
+            if p > 0:
+                bucket["wins"] += 1
+        elif st == "open":
+            bucket["unrealized"] += p
+            bucket["open_cnt"] += 1
+
+    out: dict[int, dict[str, Any]] = {}
+    for did, b in agg.items():
+        if b["closed_cnt"] == 0 and b["open_cnt"] == 0:
+            continue
+        realized = round(b["realized"], 2)
+        unrealized = round(b["unrealized"], 2)
+        wr = round(b["wins"] / b["closed_cnt"] * 100.0, 1) if b["closed_cnt"] > 0 else None
+        out[did] = {
+            "realized_pnl": realized,
+            "unrealized_pnl": unrealized,
+            "total_pnl": round(realized + unrealized, 2),
+            "open_positions_count": b["open_cnt"],
+            "closed_trades_count": b["closed_cnt"],
+            "win_rate": wr,
+        }
+    return out
+
+
+def _serialize_deployment(
+    d: StrategyDeployment,
+    paper_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     dsl = d.dsl_snapshot if isinstance(d.dsl_snapshot, dict) else {}
     univ = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
     universe_mode = str(univ.get("mode") or "explicit")
@@ -161,6 +229,13 @@ def _serialize_deployment(d: StrategyDeployment) -> dict[str, Any]:
         if isinstance(raw_top_k, (int, float)) and not isinstance(raw_top_k, bool) and math.isfinite(raw_top_k)
         else None
     )
+    eff_realized = (
+        float(paper_stats["realized_pnl"])
+        if paper_stats is not None and int(paper_stats.get("closed_trades_count") or 0) > 0
+        else float(d.realized_pnl or 0.0)
+    )
+    eff_unrealized = float(paper_stats["unrealized_pnl"]) if paper_stats is not None else 0.0
+    eff_total_pnl = round(eff_realized + eff_unrealized, 2)
     return {
         "id": d.id,
         "name": d.name,
@@ -185,7 +260,12 @@ def _serialize_deployment(d: StrategyDeployment) -> dict[str, Any]:
         "last_signal": d.last_signal,
         "last_error": d.last_error,
         "total_orders": d.total_orders,
-        "realized_pnl": d.realized_pnl,
+        "realized_pnl": round(eff_realized, 2),
+        "unrealized_pnl": round(eff_unrealized, 2),
+        "total_pnl": eff_total_pnl,
+        "open_positions_count": int(paper_stats["open_positions_count"]) if paper_stats is not None else 0,
+        "closed_trades_count": int(paper_stats["closed_trades_count"]) if paper_stats is not None else 0,
+        "win_rate": paper_stats["win_rate"] if paper_stats is not None else None,
         "created_at": d.created_at.isoformat() if d.created_at else None,
     }
 
@@ -227,7 +307,11 @@ def list_deployments(
     q = db.query(StrategyDeployment)
     q = q.filter(StrategyDeployment.tenant_id == tid) if tid is not None else q.filter(StrategyDeployment.tenant_id.is_(None))
     rows = q.order_by(StrategyDeployment.created_at.desc()).limit(100).all()
-    return {"deployments": [_serialize_deployment(r) for r in rows], "total": len(rows)}
+    stats_map = _compute_paper_ledger_stats(db, tid, rows)
+    return {
+        "deployments": [_serialize_deployment(r, stats_map.get(r.id)) for r in rows],
+        "total": len(rows),
+    }
 
 
 @router.post("/api/v2/execution/deployments", status_code=201)

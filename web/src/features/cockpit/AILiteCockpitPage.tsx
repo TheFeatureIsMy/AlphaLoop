@@ -1735,14 +1735,19 @@ export default function AILiteCockpitPage() {
                           </div>
 
                           <div className="shrink-0 text-right font-mono">
-                            <div
-                              className={cn(
-                                "text-[12.5px] font-extrabold tnum",
-                                d.realized_pnl >= 0 ? "text-bull" : "text-bear"
-                              )}
-                            >
-                              {formatSignedUsd(d.realized_pnl)}
-                            </div>
+                            {(() => {
+                              const depPnl = d.total_pnl ?? d.realized_pnl;
+                              return (
+                                <div
+                                  className={cn(
+                                    "text-[12.5px] font-extrabold tnum",
+                                    depPnl >= 0 ? "text-bull" : "text-bear"
+                                  )}
+                                >
+                                  {formatSignedUsd(depPnl)}
+                                </div>
+                              );
+                            })()}
                             <div className="text-[9.5px] text-text-3">{d.total_orders} 笔</div>
                           </div>
                         </div>
