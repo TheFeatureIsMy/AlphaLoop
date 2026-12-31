@@ -17,6 +17,7 @@ from app.services.system_settings import SystemSettingsService
 
 DEFAULT_PAPER_STARTING_EQUITY = 100_000.0
 PAPER_EQUITY_SETTING_PREFIX = "paper_account.starting_equity"
+PAPER_REGIME_SETTING_PREFIX = "paper_account.regime"
 PAPER_SETTING_CATEGORY = "trading"
 _ACCOUNT_MTM_LAST_TS: dict[int | None, float] = {}
 _ACCOUNT_MTM_COOLDOWN_S: float = 5.0
@@ -28,6 +29,14 @@ def _starting_equity_key(tenant_id: int | None) -> str:
         f"{PAPER_EQUITY_SETTING_PREFIX}.tenant.{tenant_id}"
         if tenant_id is not None
         else PAPER_EQUITY_SETTING_PREFIX
+    )
+
+
+def _regime_key(tenant_id: int | None) -> str:
+    return (
+        f"{PAPER_REGIME_SETTING_PREFIX}.tenant.{tenant_id}"
+        if tenant_id is not None
+        else PAPER_REGIME_SETTING_PREFIX
     )
 
 
@@ -64,6 +73,34 @@ class PaperBrokerService:
         )
         db.flush()
         return clean
+
+    @staticmethod
+    def get_equity_regime(db: Session, *, tenant_id: int | None) -> dict[str, Any] | None:
+        """Return the current paper capital regime for equity/drawdown series.
+
+        Capital changes start a new drawdown peak regime. Accounts that changed
+        starting equity before regime markers existed fall back to the starting
+        equity setting's updated_at so old capital peaks (e.g. $100k -> $1k) do not
+        masquerade as drawdown losses.
+        """
+        row = SystemSettingsService().get(db, _regime_key(tenant_id))
+        if row is not None and isinstance(row.value, dict) and row.value.get("start_date"):
+            return row.value
+        se_row = SystemSettingsService().get(db, _starting_equity_key(tenant_id))
+        if se_row is not None and isinstance(se_row.value, dict) and se_row.updated_at is not None:
+            upd = se_row.updated_at
+            if upd.tzinfo is None:
+                upd = upd.replace(tzinfo=timezone.utc)
+            try:
+                base_eq = float(se_row.value.get("starting_equity", DEFAULT_PAPER_STARTING_EQUITY))
+            except (TypeError, ValueError):
+                base_eq = DEFAULT_PAPER_STARTING_EQUITY
+            return {
+                "started_at": upd.isoformat(),
+                "start_date": upd.strftime("%Y-%m-%d"),
+                "base_equity": round(base_eq, 2),
+            }
+        return None
 
     @staticmethod
     def _tenant_filter(query: Any, tenant_id: int | None) -> Any:
@@ -215,6 +252,20 @@ class PaperBrokerService:
             cleared_count = q.delete(synchronize_session="fetch")
             db.flush()
         summary = await self.get_account_summary(db, tenant_id=tenant_id)
+        now_dt = datetime.now(timezone.utc)
+        SystemSettingsService().upsert(
+            db,
+            _regime_key(tenant_id),
+            {
+                "started_at": now_dt.isoformat(),
+                "start_date": now_dt.strftime("%Y-%m-%d"),
+                "base_equity": summary["equity"],
+                "starting_equity": summary["starting_equity"],
+            },
+            PAPER_SETTING_CATEGORY,
+            updated_by=updated_by,
+        )
+        db.flush()
         summary["cleared_count"] = int(cleared_count)
         return summary
 

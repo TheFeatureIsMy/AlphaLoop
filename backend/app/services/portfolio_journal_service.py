@@ -35,6 +35,51 @@ def _to_usd(amount: float, currency: str | None) -> float:
     return float(amount) * FX_TO_USD.get(cur, 1.0)
 
 
+def _ts_seconds(dt: datetime | None) -> float:
+    if dt is None:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _in_paper_regime(row: PortfolioEquitySnapshot, regime: dict[str, Any] | None, today_str: str) -> bool:
+    if not regime or not regime.get("start_date"):
+        return True
+    start_date = str(regime["start_date"])
+    if row.snapshot_date > start_date:
+        return True
+    if row.snapshot_date < start_date:
+        return False
+    if row.snapshot_date == today_str:
+        return True
+    started_ts = 0.0
+    raw = regime.get("started_at")
+    if raw:
+        try:
+            started_ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            started_ts = 0.0
+    row_ts = _ts_seconds(row.updated_at or row.created_at)
+    return row_ts + 1.0 >= started_ts
+
+
+def _drawdown_pct_series(values: list[float], base_peak: float = 0.0) -> tuple[list[float], float, float]:
+    """Return (per-point, current, max) drawdown as non-negative percentage magnitudes."""
+    peak = float(base_peak) if base_peak > 0 else 0.0
+    dds: list[float] = []
+    max_dd = 0.0
+    for v in values:
+        if v > peak:
+            peak = v
+        dd = round(((peak - v) / peak * 100.0) if peak > 0 and v < peak else 0.0, 3)
+        dds.append(dd)
+        if dd > max_dd:
+            max_dd = dd
+    cur_dd = dds[-1] if dds else 0.0
+    return dds, cur_dd, round(max(max_dd, cur_dd), 3)
+
+
 class PortfolioJournalService:
     """Aggregates unified multi-market equity curves, trade journal logs, and open-position correlations."""
 
@@ -74,11 +119,24 @@ class PortfolioJournalService:
         q = q.filter(PortfolioEquitySnapshot.tenant_id.is_(None)) if tenant_id is None else q.filter(PortfolioEquitySnapshot.tenant_id == tenant_id)
         history = q.order_by(PortfolioEquitySnapshot.snapshot_date.asc()).all()
         prev_rows = [r for r in history if r.snapshot_date < today_str]
-        prev_eq = float(prev_rows[-1].total_equity_usd) if prev_rows else total_usd
+        paper_regime = PaperBrokerService.get_equity_regime(db, tenant_id=tenant_id)
+        paper_tracked = broker_usd <= 0
+        base_eq = float(paper_regime.get("base_equity") or 0.0) if (paper_tracked and paper_regime) else 0.0
+        filtered_prev = [
+            r for r in prev_rows
+            if not paper_tracked or _in_paper_regime(r, paper_regime, today_str)
+        ]
+        series_col = "paper_equity_usd" if paper_tracked else "total_equity_usd"
+        prev_vals = [
+            float(getattr(r, series_col) or 0.0)
+            for r in filtered_prev
+            if float(getattr(r, series_col) or 0.0) > 0
+        ]
+        prev_eq = prev_vals[-1] if prev_vals else (base_eq if base_eq > 0 else total_usd)
         daily_pnl = round(total_usd - prev_eq, 2)
         daily_ret_pct = round((daily_pnl / prev_eq * 100.0) if prev_eq > 0 else 0.0, 3)
 
-        peak = max([total_usd] + [float(r.total_equity_usd or 0.0) for r in prev_rows]) if prev_rows else total_usd
+        peak = max([total_usd] + prev_vals + ([base_eq] if base_eq > 0 else []))
         dd_pct = round(((total_usd - peak) / peak * 100.0) if peak > 0 else 0.0, 3)
 
         existing = next((r for r in history if r.snapshot_date == today_str), None)
@@ -199,20 +257,115 @@ class PortfolioJournalService:
 
         sq = db.query(PortfolioEquitySnapshot)
         sq = sq.filter(PortfolioEquitySnapshot.tenant_id.is_(None)) if tenant_id is None else sq.filter(PortfolioEquitySnapshot.tenant_id == tenant_id)
-        snaps = sq.order_by(PortfolioEquitySnapshot.snapshot_date.asc()).limit(180).all()
+        snaps_desc = sq.order_by(PortfolioEquitySnapshot.snapshot_date.desc()).limit(500).all()
+        snaps = list(reversed(snaps_desc))
 
-        equity_curve = [
-            {
-                "date": s.snapshot_date,
-                "total_equity_usd": s.total_equity_usd,
-                "broker_equity_usd": s.broker_equity_usd,
-                "paper_equity_usd": s.paper_equity_usd,
-                "daily_pnl_usd": s.daily_pnl_usd,
-                "daily_return_pct": s.daily_return_pct,
-                "drawdown_pct": s.drawdown_pct,
-            }
-            for s in snaps
-        ]
+        mode = account_mode if account_mode in ("all", "paper", "broker_demo", "live") else "all"
+        paper_regime = PaperBrokerService.get_equity_regime(db, tenant_id=tenant_id)
+        start_date = str(paper_regime.get("start_date") or "") if paper_regime else ""
+        base_eq = float(paper_regime.get("base_equity") or 0.0) if paper_regime else 0.0
+
+        summary_total = round(float(today_snap.total_equity_usd or 0.0), 2)
+        summary_daily_pnl = round(float(today_snap.daily_pnl_usd or 0.0), 2)
+
+        if mode == "paper":
+            regime_snaps = [
+                s for s in snaps
+                if _in_paper_regime(s, paper_regime, today_snap.snapshot_date) and float(s.paper_equity_usd or 0.0) > 0
+            ]
+            equity_curve = [
+                {
+                    "date": s.snapshot_date,
+                    "total_equity_usd": round(float(s.paper_equity_usd or 0.0), 2),
+                    "broker_equity_usd": s.broker_equity_usd,
+                    "paper_equity_usd": s.paper_equity_usd,
+                    "daily_pnl_usd": 0.0,
+                    "daily_return_pct": 0.0,
+                    "drawdown_pct": 0.0,
+                }
+                for s in regime_snaps
+            ]
+            if base_eq > 0 and start_date and (not equity_curve or equity_curve[0]["date"] > start_date):
+                equity_curve.insert(
+                    0,
+                    {
+                        "date": start_date,
+                        "total_equity_usd": round(base_eq, 2),
+                        "broker_equity_usd": round(float(today_snap.broker_equity_usd or 0.0), 2),
+                        "paper_equity_usd": round(base_eq, 2),
+                        "daily_pnl_usd": 0.0,
+                        "daily_return_pct": 0.0,
+                        "drawdown_pct": 0.0,
+                    },
+                )
+            equity_curve = equity_curve[-180:]
+            values = [float(r["total_equity_usd"]) for r in equity_curve]
+            dd_list, summary_dd, summary_max_dd = _drawdown_pct_series(
+                values if values else [round(float(today_snap.paper_equity_usd or 0.0), 2)],
+                base_peak=base_eq,
+            )
+            for i, row in enumerate(equity_curve):
+                row["drawdown_pct"] = dd_list[i]
+                prev_val = values[i - 1] if i > 0 else base_eq
+                if prev_val > 0:
+                    pnl = round(values[i] - prev_val, 2)
+                    row["daily_pnl_usd"] = pnl
+                    row["daily_return_pct"] = round(pnl / prev_val * 100.0, 3)
+            summary_total = round(float(today_snap.paper_equity_usd or 0.0), 2)
+            if len(values) >= 2:
+                summary_daily_pnl = round(values[-1] - values[-2], 2)
+            elif base_eq > 0 and values:
+                summary_daily_pnl = round(values[-1] - base_eq, 2)
+            else:
+                summary_daily_pnl = 0.0
+        elif mode in ("live", "broker_demo"):
+            live_snaps = [s for s in snaps if float(s.broker_equity_usd or 0.0) > 0][-180:]
+            equity_curve = [
+                {
+                    "date": s.snapshot_date,
+                    "total_equity_usd": round(float(s.broker_equity_usd or 0.0), 2),
+                    "broker_equity_usd": s.broker_equity_usd,
+                    "paper_equity_usd": s.paper_equity_usd,
+                    "daily_pnl_usd": 0.0,
+                    "daily_return_pct": 0.0,
+                    "drawdown_pct": 0.0,
+                }
+                for s in live_snaps
+            ]
+            values = [float(r["total_equity_usd"]) for r in equity_curve]
+            dd_list, summary_dd, summary_max_dd = _drawdown_pct_series(values)
+            for i, row in enumerate(equity_curve):
+                row["drawdown_pct"] = dd_list[i]
+                if i > 0:
+                    pnl = round(values[i] - values[i - 1], 2)
+                    row["daily_pnl_usd"] = pnl
+                    row["daily_return_pct"] = round(pnl / values[i - 1] * 100.0, 3) if values[i - 1] > 0 else 0.0
+            summary_total = round(float(today_snap.broker_equity_usd or 0.0), 2)
+            summary_daily_pnl = round(values[-1] - values[-2], 2) if len(values) >= 2 else 0.0
+        else:
+            paper_backed = float(today_snap.broker_equity_usd or 0.0) <= 0
+            all_snaps = (
+                [s for s in snaps if _in_paper_regime(s, paper_regime, today_snap.snapshot_date)]
+                if paper_backed else list(snaps)
+            )
+            equity_curve = [
+                {
+                    "date": s.snapshot_date,
+                    "total_equity_usd": s.total_equity_usd,
+                    "broker_equity_usd": s.broker_equity_usd,
+                    "paper_equity_usd": s.paper_equity_usd,
+                    "daily_pnl_usd": s.daily_pnl_usd,
+                    "daily_return_pct": s.daily_return_pct,
+                    "drawdown_pct": 0.0,
+                }
+                for s in all_snaps[-180:]
+            ]
+            values = [float(r["total_equity_usd"] or 0.0) for r in equity_curve]
+            dd_list, summary_dd, summary_max_dd = _drawdown_pct_series(
+                values, base_peak=(base_eq if paper_backed else 0.0)
+            )
+            for i, row in enumerate(equity_curve):
+                row["drawdown_pct"] = dd_list[i]
 
         # Journal entries indexed by trade_ref (strict tenant isolation)
         jq = db.query(TradeJournalEntry)
@@ -336,13 +489,16 @@ class PortfolioJournalService:
         win_trades = sum(1 for t in trades if float(t["pnl_usd"]) > 0)
         total_pnl = round(sum(float(t["pnl_usd"]) for t in trades), 2)
 
+        summary_dd = round(max(0.0, summary_dd), 3)
+        summary_max_dd = round(max(summary_max_dd, summary_dd, 0.0), 3)
         return {
             "summary": {
-                "total_equity_usd": today_snap.total_equity_usd,
+                "total_equity_usd": summary_total,
                 "broker_equity_usd": today_snap.broker_equity_usd,
                 "paper_equity_usd": today_snap.paper_equity_usd,
-                "daily_pnl_usd": today_snap.daily_pnl_usd,
-                "drawdown_pct": today_snap.drawdown_pct,
+                "daily_pnl_usd": summary_daily_pnl,
+                "drawdown_pct": summary_dd,
+                "max_drawdown_pct": summary_max_dd,
                 "breakdown": today_snap.breakdown_json,
                 "closed_trades": total_trades,
                 "win_rate_pct": round((win_trades / total_trades * 100.0) if total_trades else 0.0, 1),

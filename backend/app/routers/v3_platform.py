@@ -459,7 +459,7 @@ async def trigger_equity_snapshot(
         "broker_equity_usd": snap.broker_equity_usd,
         "paper_equity_usd": snap.paper_equity_usd,
         "daily_pnl_usd": snap.daily_pnl_usd,
-        "drawdown_pct": snap.drawdown_pct,
+        "drawdown_pct": round(max(0.0, -float(snap.drawdown_pct or 0.0)), 3),
         "breakdown": snap.breakdown_json,
     }
 
