@@ -80,6 +80,8 @@ export function EquityChartV5({
   positive = true,
   height = 300,
   valueSuffix = "%",
+  ddCompact = false,
+  hideOverlayLastValue = false,
   onHover,
 }: {
   mode?: "equity" | "dd" | "multi";
@@ -90,6 +92,8 @@ export function EquityChartV5({
   positive?: boolean;
   height?: number;
   valueSuffix?: string;
+  ddCompact?: boolean;
+  hideOverlayLastValue?: boolean;
   onHover?: (hover: EquityChartHover | null) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -154,7 +158,12 @@ export function EquityChartV5({
       },
       rightPriceScale: {
         borderVisible: false,
-        scaleMargins: { top: 0.12, bottom: 0.08 },
+        scaleMargins:
+          mode === "dd"
+            ? ddCompact
+              ? { top: 0.36, bottom: 0.06 }
+              : { top: 0.12, bottom: 0.08 }
+            : { top: 0.2, bottom: 0.08 },
       },
       timeScale: {
         borderColor: border,
@@ -197,6 +206,7 @@ export function EquityChartV5({
           bottomColor: ddBottom,
           invertFilledArea: true,
           priceLineVisible: false,
+          lastValueVisible: !ddCompact,
           priceFormat: { type: "custom", formatter: (v: number) => `${v.toFixed(1)}%` },
         });
         ddSeries.setData(normDd.map((p) => ({ time: p.time, value: p.value })));
@@ -228,6 +238,7 @@ export function EquityChartV5({
           lineWidth: 1.5 as 2,
           lineStyle: LineStyle.Dashed,
           priceLineVisible: false,
+          lastValueVisible: !hideOverlayLastValue,
           priceFormat: { type: "custom", formatter: fmt },
         });
         ov.setData(normOverlay.map((p) => ({ time: p.time, value: p.value })));
@@ -267,7 +278,7 @@ export function EquityChartV5({
       ro.disconnect();
       chart.remove();
     };
-  }, [mode, primaryData, overlayData, drawdownData, multiSeries, positive, height, valueSuffix, palette, isCnPolarity]);
+  }, [mode, primaryData, overlayData, drawdownData, multiSeries, positive, height, valueSuffix, ddCompact, hideOverlayLastValue, palette, isCnPolarity]);
 
   return <div ref={containerRef} className="w-full" style={{ height }} />;
 }

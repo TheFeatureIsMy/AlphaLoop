@@ -38,9 +38,9 @@ type Settings = {
 
 const THEMES: Record<'dark' | 'light', Palette> = {
   dark: {
-    surface: '#111111',
-    border: 'rgba(255, 255, 255, 0.08)',
-    shadow: '0 24px 48px -24px rgba(0, 0, 0, 0.6)',
+    surface: 'var(--card)',
+    border: 'var(--border)',
+    shadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 1px 2px rgba(0, 0, 0, 0.45)',
     light: '#ffffff',
     fill: 1,
     edge: 1
@@ -310,6 +310,8 @@ const SpotlightCard = ({
           '--spotlight-card-surface': palette.surface,
           '--spotlight-card-border': palette.border,
           '--spotlight-card-shadow': palette.shadow,
+          backdropFilter: 'blur(var(--card-blur, 0px))',
+          WebkitBackdropFilter: 'blur(var(--card-blur, 0px))',
           ...style
         } as React.CSSProperties
       }

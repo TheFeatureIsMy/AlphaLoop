@@ -169,6 +169,7 @@ export function TradeReplayDrawer({
         title: `买入 ${formatPrice(entryPrice, symbol, { withPrefix: false })}`,
         color: accentHex,
         dashed: true,
+        hidePaneTitle: true,
       });
     }
     if (Number.isFinite(exitPrice) && exitPrice > 0) {
@@ -177,6 +178,7 @@ export function TradeReplayDrawer({
         title: `卖出 ${formatPrice(exitPrice, symbol, { withPrefix: false })}`,
         color: exitColor,
         dashed: false,
+        hidePaneTitle: true,
       });
     }
     if (Number.isFinite(stopPrice) && stopPrice > 0) {
@@ -185,6 +187,7 @@ export function TradeReplayDrawer({
         title: `止损线 -${stopLossPct}% (${formatPrice(stopPrice, symbol, { withPrefix: false })})`,
         color: warnHex,
         dashed: true,
+        hidePaneTitle: true,
       });
     }
 

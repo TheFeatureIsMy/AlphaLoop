@@ -29,6 +29,7 @@ export interface DeskPriceLine {
   title: string;
   color: string;
   dashed?: boolean;
+  hidePaneTitle?: boolean;
 }
 
 export interface DeskMarker {
@@ -140,9 +141,11 @@ export function DeskChart({
       ? next.addSeries(HistogramSeries, {
           priceFormat: { type: "volume" },
           priceScaleId: "volume",
+          lastValueVisible: false,
+          priceLineVisible: false,
         })
       : null;
-    if (bars) next.priceScale("volume").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    if (bars) next.priceScale("volume").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 }, visible: false });
     chart.current = next;
     series.current = price;
     markersPlugin.current = createSeriesMarkers(price, []);
@@ -205,7 +208,7 @@ export function DeskChart({
           lineWidth: 1,
           lineStyle: pl.dashed === false ? LineStyle.Solid : LineStyle.Dashed,
           axisLabelVisible: true,
-          title: pl.title,
+          title: pl.hidePaneTitle ? "" : pl.title,
         })
       );
   }, [priceLines, candles]);

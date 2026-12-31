@@ -152,30 +152,73 @@ function ShellFrame({
     pathname.startsWith("/settings");
 
   const shellBody = (
-    <div className="relative flex h-full w-full overflow-hidden text-text">
-      {isCyber && (
-        <>
-          <div className="cyber-bg-mesh" aria-hidden="true" />
-          <div className="cyber-grid-overlay" aria-hidden="true" />
-          <div className="cyber-noise-overlay" aria-hidden="true" />
-        </>
-      )}
+    <div className="relative flex h-full w-full overflow-hidden bg-bg text-text">
+      {/* Crisp HD Studio Canvas (VOLT) vs Luminous Gaussian Backdrop (Cyber) */}
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
+        <div
+          className="absolute inset-0"
+          style={{
+            background: isCyber
+              ? [
+                  "radial-gradient(ellipse 68% 46% at 18% 12%, rgba(0, 255, 157, 0.20) 0%, transparent 60%)",
+                  "radial-gradient(ellipse 56% 44% at 84% 24%, rgba(56, 189, 248, 0.15) 0%, transparent 62%)",
+                  "radial-gradient(ellipse 62% 48% at 52% 88%, rgba(168, 85, 247, 0.14) 0%, transparent 64%)",
+                ].join(", ")
+              : "radial-gradient(ellipse 74% 38% at 50% -14%, rgba(255, 255, 255, 0.045) 0%, transparent 66%)",
+          }}
+        />
+        <div className="studio-canvas-grid absolute inset-0" />
+      </div>
+
       <div className="relative z-10 flex h-full w-full overflow-hidden">
-        {!isLite && (
-          <AppSidebar
-            mobileOpen={mobileNavOpen}
-            onCloseMobile={() => setMobileNavOpen(false)}
-            onOpenPalette={() => setPaletteOpen(true)}
-            onOpenIgnition={() => setIgnitionOpen(true)}
-          />
-        )}
+        {/* Animated Sidebar Slide-In/Out on Lite <-> Pro Switch */}
+        <AnimatePresence initial={false}>
+          {!isLite && (
+            <motion.div
+              key="pro-sidebar-shell"
+              initial={reduce ? { opacity: 1 } : { width: 0, opacity: 0 }}
+              animate={reduce ? { opacity: 1 } : { width: "auto", opacity: 1 }}
+              exit={reduce ? { opacity: 0 } : { width: 0, opacity: 0 }}
+              transition={{ duration: reduce ? 0.05 : 0.34, ease: [0.22, 1, 0.36, 1] }}
+              className="flex h-full shrink-0 overflow-hidden"
+            >
+              <AppSidebar
+                mobileOpen={mobileNavOpen}
+                onCloseMobile={() => setMobileNavOpen(false)}
+                onOpenPalette={() => setPaletteOpen(true)}
+                onOpenIgnition={() => setIgnitionOpen(true)}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {isLite ? (
-            <LiteTopNav onOpenPalette={() => setPaletteOpen(true)} />
-          ) : (
-            <VoltTickerTape />
-          )}
+          {/* Animated Top Bar Morph between LiteTopNav & Pro VoltTickerTape */}
+          <AnimatePresence mode="wait" initial={false}>
+            {isLite ? (
+              <motion.div
+                key="lite-top-nav-wrap"
+                initial={reduce ? { opacity: 1 } : { opacity: 0, y: -14 }}
+                animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0 }}
+                exit={reduce ? { opacity: 0 } : { opacity: 0, y: -12 }}
+                transition={{ duration: reduce ? 0.05 : 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="shrink-0"
+              >
+                <LiteTopNav onOpenPalette={() => setPaletteOpen(true)} />
+              </motion.div>
+            ) : (
+              <motion.div
+                key="pro-ticker-wrap"
+                initial={reduce ? { opacity: 1 } : { opacity: 0, y: -10 }}
+                animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0 }}
+                exit={reduce ? { opacity: 0 } : { opacity: 0, y: -10 }}
+                transition={{ duration: reduce ? 0.05 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+                className="shrink-0"
+              >
+                <VoltTickerTape />
+              </motion.div>
+            )}
+          </AnimatePresence>
           <ReleaseUpdateBanner />
           {!isLite && !hasDedicatedTopBar && (
             <GlobalStatusBar
@@ -191,10 +234,22 @@ function ShellFrame({
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.div
                     key={`${isLite ? "lite" : "pro"}:${pathname}`}
-                    initial={reduce ? { opacity: 1 } : { opacity: 0, y: 7 }}
-                    animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0 }}
-                    exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                    transition={{ duration: reduce ? 0.05 : 0.19, ease: [0.16, 1, 0.3, 1] }}
+                    initial={
+                      reduce
+                        ? { opacity: 1 }
+                        : { opacity: 0, y: 10, scale: 0.992 }
+                    }
+                    animate={
+                      reduce
+                        ? { opacity: 1 }
+                        : { opacity: 1, y: 0, scale: 1 }
+                    }
+                    exit={
+                      reduce
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: -6, scale: 0.995 }
+                    }
+                    transition={{ duration: reduce ? 0.05 : 0.22, ease: [0.22, 1, 0.36, 1] }}
                     className="flex min-h-0 w-full flex-1 flex-col"
                   >
                     <Routes location={location}>

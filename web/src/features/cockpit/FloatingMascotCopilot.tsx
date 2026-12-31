@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Check,
   Cpu,
+  GripHorizontal,
   KeyRound,
   Send,
   Shield,
@@ -61,6 +62,44 @@ const STARTER_CHIPS = [
   { label: "查组合收益与风控护栏", prompt: "帮我总结当前组合收益、在跑策略和风控防线状态" },
   { label: "查 BTC 识庄雷达", prompt: "帮我看看 BTC 识庄雷达有没有洗盘或拉盘出货风险" },
 ];
+
+const FAB_SIZE = 62;
+const FAB_EDGE_PAD = 16;
+const FAB_TOP_PAD = 62;
+const FAB_DRAG_THRESHOLD = 6;
+const FAB_POS_STORAGE_KEY = "alphaloop_copilot_fab_pos_v1";
+
+function getViewportSize(): { w: number; h: number } {
+  if (typeof window === "undefined") return { w: 1280, h: 800 };
+  return { w: window.innerWidth, h: window.innerHeight };
+}
+
+function clampFabPosition(x: number, y: number, vw: number, vh: number): { x: number; y: number } {
+  const maxX = Math.max(FAB_EDGE_PAD, vw - FAB_SIZE - FAB_EDGE_PAD);
+  const maxY = Math.max(FAB_TOP_PAD, vh - FAB_SIZE - FAB_EDGE_PAD);
+  return {
+    x: Math.round(Math.min(maxX, Math.max(FAB_EDGE_PAD, x))),
+    y: Math.round(Math.min(maxY, Math.max(FAB_TOP_PAD, y))),
+  };
+}
+
+function loadInitialFabPosition(): { x: number; y: number } {
+  const { w, h } = getViewportSize();
+  const bottomClear = typeof window !== "undefined" && window.location.pathname.startsWith("/factory") ? 80 : 20;
+  const fallback = clampFabPosition(w - FAB_SIZE - 20, h - FAB_SIZE - bottomClear, w, h);
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(FAB_POS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (typeof parsed.x === "number" && typeof parsed.y === "number" && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+      return clampFabPosition(parsed.x, parsed.y, w, h);
+    }
+  } catch {
+    // ignore malformed persisted position
+  }
+  return fallback;
+}
 
 /** 2D Q-Version Floating Mascot Orb (Grok Bot / Meta Muse style with eye tracking & blink) */
 function MascotOrbSvg({
@@ -268,8 +307,130 @@ export function FloatingMascotCopilot() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [blinking, setBlinking] = useState(false);
   const [eyeOffset, setEyeOffset] = useState({ x: 0, y: 0 });
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => getViewportSize());
+  const [fabPos, setFabPos] = useState<{ x: number; y: number }>(() => loadInitialFabPosition());
+  const [isDragging, setIsDragging] = useState(false);
+  const [dlgDragOffset, setDlgDragOffset] = useState<{ dx: number; dy: number } | null>(null);
   const fabRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  // Keep mascot & dialog safely inside viewport on window resize
+  useEffect(() => {
+    const onResize = () => {
+      const next = getViewportSize();
+      setViewport(next);
+      setFabPos((prev) => clampFabPosition(prev.x, prev.y, next.w, next.h));
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Keep mascot clear of the Studio bottom lifecycle bar unless dragged elsewhere manually
+  useEffect(() => {
+    if (!location.pathname.startsWith("/factory")) return;
+    const { w, h } = getViewportSize();
+    setFabPos((prev) => {
+      const overlapsLifecycleBar = prev.y + FAB_SIZE > h - 72;
+      return overlapsLifecycleBar ? clampFabPosition(prev.x, h - FAB_SIZE - 80, w, h) : prev;
+    });
+  }, [location.pathname]);
+
+  const persistFabPos = useCallback((pos: { x: number; y: number }) => {
+    try {
+      window.localStorage.setItem(FAB_POS_STORAGE_KEY, JSON.stringify(pos));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const startDrag = useCallback(
+    (e: React.PointerEvent<HTMLElement>, allowButtonTarget = true) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (!allowButtonTarget && (e.target as HTMLElement | null)?.closest("button, a, input, textarea")) {
+        return;
+      }
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragStateRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: fabPos.x,
+        originY: fabPos.y,
+        moved: false,
+      };
+    },
+    [fabPos.x, fabPos.y]
+  );
+
+  const moveDrag = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) > FAB_DRAG_THRESHOLD) {
+      drag.moved = true;
+      setIsDragging(true);
+    }
+    if (drag.moved) {
+      const { w, h } = getViewportSize();
+      setFabPos(clampFabPosition(drag.originX + dx, drag.originY + dy, w, h));
+    }
+  }, []);
+
+  const endDrag = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const drag = dragStateRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      dragStateRef.current = null;
+      setDlgDragOffset(null);
+      if (drag.moved) {
+        const { w, h } = getViewportSize();
+        const finalPos = clampFabPosition(
+          drag.originX + (e.clientX - drag.startX),
+          drag.originY + (e.clientY - drag.startY),
+          w,
+          h
+        );
+        setFabPos(finalPos);
+        persistFabPos(finalPos);
+        setIsDragging(false);
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 60);
+      }
+    },
+    [persistFabPos]
+  );
+
+  const cancelDrag = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStateRef.current = null;
+    setIsDragging(false);
+    setDlgDragOffset(null);
+    if (drag.moved) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 60);
+    }
+  }, []);
 
   const effectiveAccountMode =
     accountMode === "live" ? "live" : accountMode === "broker_demo" ? "broker_demo" : "paper";
@@ -453,25 +614,75 @@ export function FloatingMascotCopilot() {
   const dialogRadius = isCyber ? "rounded-[8px]" : "rounded-[14px]";
   const innerRadius = isCyber ? "rounded-[4px]" : "rounded-[10px]";
 
+  // Compute smart viewport-clamped popover coordinates anchored to the live draggable Q-Bot position
+  const dlgW = Math.min(430, Math.max(296, viewport.w - 24));
+  const dlgH = Math.min(620, Math.max(360, viewport.h - 104));
+  const dlgGap = 12;
+  const isRightHalf = fabPos.x + FAB_SIZE / 2 >= viewport.w / 2;
+
+  let dlgTop: number;
+  let dlgLeft: number;
+  let dlgEnterY = 12;
+  if (fabPos.y - dlgGap - dlgH >= 12) {
+    // Open cleanly above the Q-Bot
+    dlgTop = fabPos.y - dlgGap - dlgH;
+    dlgLeft = isRightHalf ? fabPos.x + FAB_SIZE - dlgW : fabPos.x;
+    dlgEnterY = 12;
+  } else if (fabPos.y + FAB_SIZE + dlgGap + dlgH <= viewport.h - 12) {
+    // Open cleanly below the Q-Bot
+    dlgTop = fabPos.y + FAB_SIZE + dlgGap;
+    dlgLeft = isRightHalf ? fabPos.x + FAB_SIZE - dlgW : fabPos.x;
+    dlgEnterY = -12;
+  } else {
+    // Mascot sits near vertical center — open beside it so it never covers the Q-Bot
+    dlgTop = fabPos.y + FAB_SIZE / 2 - dlgH / 2;
+    dlgLeft = isRightHalf ? fabPos.x - dlgGap - dlgW : fabPos.x + FAB_SIZE + dlgGap;
+    dlgEnterY = 0;
+  }
+  if (dlgDragOffset) {
+    dlgLeft = fabPos.x + dlgDragOffset.dx;
+    dlgTop = fabPos.y + dlgDragOffset.dy;
+  }
+  dlgLeft = Math.round(Math.min(Math.max(12, dlgLeft), Math.max(12, viewport.w - dlgW - 12)));
+  dlgTop = Math.round(Math.min(Math.max(12, dlgTop), Math.max(12, viewport.h - dlgH - 12)));
+
   return (
-    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col items-end gap-3">
-      {/* ── FLOATING VOLT/CYBER CLAUDE/KORUS-STYLE AI DIALOG ── */}
+    <>
+      {/* ── FLOATING VOLT/CYBER CLAUDE/KORUS-STYLE AI DIALOG (SMART QUADRANT ANCHORED) ── */}
       <AnimatePresence>
         {copilotOpen && (
           <motion.section
             role="dialog"
             aria-label="AlphaLoop AI 管家"
-            initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 14, scale: 0.96 }}
+            initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: dlgEnterY, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.96 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: dlgEnterY, scale: 0.96 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            style={{
+              left: dlgLeft,
+              top: dlgTop,
+              width: dlgW,
+              height: dlgH,
+            }}
             className={cn(
-              "pointer-events-auto flex h-[620px] max-h-[calc(100vh-104px)] w-[430px] max-w-[calc(100vw-24px)] flex-col overflow-hidden border border-border-hover bg-popover shadow-modal backdrop-blur-xl",
+              "fixed z-50 flex flex-col overflow-hidden border border-white/[0.14] bg-[rgba(14,16,22,0.72)] shadow-modal backdrop-blur-[32px] backdrop-saturate-[185%]",
               dialogRadius
             )}
           >
-            {/* Dialog Header */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-surface/75 px-3.5 py-2.5">
+            {/* Dialog Header (Draggable handle) */}
+            <div
+              onPointerDown={(e) => {
+                startDrag(e, false);
+                if (dragStateRef.current) {
+                  setDlgDragOffset({ dx: dlgLeft - fabPos.x, dy: dlgTop - fabPos.y });
+                }
+              }}
+              onPointerMove={moveDrag}
+              onPointerUp={endDrag}
+              onPointerCancel={cancelDrag}
+              title="按住标题栏可拖动 AI 管家位置"
+              className="flex shrink-0 cursor-grab touch-none select-none items-center justify-between gap-2 border-b border-white/[0.09] bg-white/[0.03] px-3.5 py-2.5 active:cursor-grabbing"
+            >
               <div className="flex min-w-0 items-center gap-2.5">
                 <MascotOrbSvg
                   size={30}
@@ -487,6 +698,7 @@ export function FloatingMascotCopilot() {
                     <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-accent-text">
                       {COPILOT_ENGINE_META[copilotEngine].short}
                     </span>
+                    <GripHorizontal className="hidden size-3.5 shrink-0 text-text-3/70 sm:inline" />
                   </div>
                   <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-text-3">
                     <span className="size-1.5 rounded-full bg-bull" />
@@ -767,31 +979,55 @@ export function FloatingMascotCopilot() {
         )}
       </AnimatePresence>
 
-      {/* ── FLOATING 2D Q-VERSION MASCOT ORB FAB ── */}
-      <div className="pointer-events-auto relative flex items-center gap-2.5">
+      {/* ── DRAGGABLE FLOATING 2D Q-VERSION MASCOT ORB FAB ── */}
+      <div
+        style={{ left: fabPos.x, top: fabPos.y }}
+        className="fixed z-50 flex items-center"
+      >
         {!copilotOpen && pendingActions.length > 0 && (
           <button
             type="button"
             onClick={() => setCopilotOpen(true)}
-            className="rounded-full border border-warn/50 bg-card/95 px-3 py-1.5 font-mono text-[11px] font-semibold text-warn shadow-card backdrop-blur-md transition hover:border-warn"
+            className={cn(
+              "absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded-full border border-warn/50 bg-popover/95 px-3 py-1.5 font-mono text-[11px] font-semibold text-warn shadow-card backdrop-blur-md transition hover:border-warn",
+              isRightHalf ? "right-[calc(100%+10px)]" : "left-[calc(100%+10px)]"
+            )}
           >
             {pendingActions.length} 项变更待你审批
           </button>
         )}
 
-        <Magnet padding={36} magnetStrength={3.5} tilt={10} scale={1.05} disabled={Boolean(reduceMotion)}>
+        <Magnet
+          padding={36}
+          magnetStrength={3.5}
+          tilt={10}
+          scale={1.05}
+          disabled={Boolean(reduceMotion) || isDragging}
+        >
           <motion.button
             ref={fabRef}
             type="button"
-            whileTap={reduceMotion ? undefined : { scale: 0.95 }}
-            onClick={() => setCopilotOpen(!copilotOpen)}
-            aria-label={copilotOpen ? "收起 AlphaLoop AI 管家" : "打开 AlphaLoop AI 管家"}
-            title={copilotOpen ? "收起 AI 管家" : "唤醒 AlphaLoop AI 管家"}
+            whileTap={reduceMotion || isDragging ? undefined : { scale: 0.95 }}
+            onPointerDown={(e) => startDrag(e, true)}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={cancelDrag}
+            onClick={() => {
+              if (suppressNextClickRef.current) {
+                suppressNextClickRef.current = false;
+                return;
+              }
+              setCopilotOpen(!copilotOpen);
+            }}
+            aria-label={copilotOpen ? "收起 AlphaLoop AI 管家（拖动可移动位置）" : "打开 AlphaLoop AI 管家（拖动可移动位置）"}
+            title={copilotOpen ? "点击收起 / 拖动移动管家" : "点击唤醒 AI 管家 / 拖动移动位置"}
             className={cn(
-              "relative flex size-[62px] cursor-pointer items-center justify-center rounded-full border bg-card/90 backdrop-blur-xl transition-colors",
-              copilotOpen
-                ? "border-accent shadow-[0_0_24px_rgba(216,255,61,0.35)]"
-                : "border-border/90 shadow-[0_12px_32px_rgba(0,0,0,0.45)] hover:border-accent/70"
+              "relative flex size-[62px] touch-none select-none items-center justify-center rounded-full border bg-popover backdrop-blur-[28px] backdrop-saturate-[185%] transition-[border-color,box-shadow,transform]",
+              isDragging
+                ? "cursor-grabbing scale-105 border-accent shadow-[0_0_28px_rgba(216,255,61,0.42)]"
+                : copilotOpen
+                  ? "cursor-grab border-accent shadow-[0_0_22px_rgba(216,255,61,0.34)]"
+                  : "cursor-grab border-white/[0.15] shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_14px_34px_rgba(0,0,0,0.62)] hover:border-accent/70"
             )}
           >
             <MascotOrbSvg
@@ -810,6 +1046,6 @@ export function FloatingMascotCopilot() {
       </div>
 
       <AntigravityAuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
-    </div>
+    </>
   );
 }

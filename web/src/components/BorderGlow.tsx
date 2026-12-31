@@ -68,19 +68,6 @@ function animateValue({ start = 0, end = 100, duration = 1000, delay = 0, ease =
   };
 }
 
-const GRADIENT_POSITIONS = ['80% 55%', '69% 34%', '8% 6%', '41% 38%', '86% 85%', '82% 18%', '51% 4%'];
-const COLOR_MAP = [0, 1, 2, 0, 1, 2, 1];
-
-function buildMeshGradients(colors: string[]): string[] {
-  const gradients: string[] = [];
-  for (let i = 0; i < 7; i++) {
-    const c = colors[Math.min(COLOR_MAP[i], colors.length - 1)];
-    gradients.push(`radial-gradient(at ${GRADIENT_POSITIONS[i]}, ${c} 0px, transparent 50%)`);
-  }
-  gradients.push(`linear-gradient(${colors[0]} 0 100%)`);
-  return gradients;
-}
-
 function isLightColor(color: string): boolean {
   const value = color.trim().replace('#', '');
   if (!/^[\da-f]{3}([\da-f]{3})?$/i.test(value)) return false;
@@ -100,10 +87,8 @@ const BorderGlow: React.FC<BorderGlowProps> = ({
   borderRadius = 28,
   glowRadius = 40,
   glowIntensity = 1.0,
-  coneSpread = 25,
   animated = false,
   colors = ['#c084fc', '#f472b6', '#38bdf8'],
-  fillOpacity = 0.5,
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isHovered, setIsHovered] = useState(false);
@@ -191,12 +176,8 @@ const BorderGlow: React.FC<BorderGlowProps> = ({
     lightSurface && colors.length === 3 && colors[0] === '#c084fc'
       ? ['#c26d0b', '#9a4a06', '#d97706']
       : colors;
-  const meshGradients = buildMeshGradients(effectiveColors);
-  const borderBg = meshGradients.map(g => `${g} border-box`);
-  const fillBg = meshGradients.map(g => `${g} padding-box`);
   const angleDeg = `${cursorAngle.toFixed(3)}deg`;
   const effectiveGlowIntensity = lightSurface ? Math.min(glowIntensity, 0.16) : glowIntensity;
-  const effectiveFillOpacity = lightSurface ? Math.min(fillOpacity, 0.14) : fillOpacity;
 
   return (
     <div
@@ -207,59 +188,26 @@ const BorderGlow: React.FC<BorderGlowProps> = ({
       className={`relative grid isolate border ${className}`}
       style={{
         background: resolvedBg,
-        borderColor: lightSurface ? 'var(--border)' : 'rgb(255 255 255 / 15%)',
+        borderColor: lightSurface ? 'var(--border)' : 'rgba(255, 255, 255, 0.10)',
         borderRadius: `${borderRadius}px`,
+        backdropFilter: lightSurface ? undefined : 'blur(18px) saturate(135%)',
+        WebkitBackdropFilter: lightSurface ? undefined : 'blur(18px) saturate(135%)',
         transform: 'translate3d(0, 0, 0.01px)',
         boxShadow: lightSurface
           ? 'var(--shadow-card)'
-          : 'rgba(0,0,0,0.1) 0 1px 2px, rgba(0,0,0,0.1) 0 2px 4px, rgba(0,0,0,0.1) 0 4px 8px, rgba(0,0,0,0.1) 0 8px 16px, rgba(0,0,0,0.1) 0 16px 32px, rgba(0,0,0,0.1) 0 32px 64px',
+          : 'inset 0 1px 0 0 rgba(255, 255, 255, 0.085), 0 18px 46px -16px rgba(0, 0, 0, 0.68), 0 2px 10px rgba(0, 0, 0, 0.36)',
       }}
     >
-      {/* mesh gradient border */}
+      {/* crisp 1px edge highlight ring (never bleeds into card interior) */}
       <div
-        className="absolute inset-0 rounded-[inherit] -z-[1]"
+        className="pointer-events-none absolute -inset-px rounded-[inherit] p-px z-[1]"
         style={{
-          border: '1px solid transparent',
-          background: [
-            `linear-gradient(${resolvedBg} 0 100%) padding-box`,
-            'linear-gradient(rgb(255 255 255 / 0%) 0% 100%) border-box',
-            ...borderBg,
-          ].join(', '),
-          opacity: borderOpacity,
-          maskImage: `conic-gradient(from ${angleDeg} at center, black ${coneSpread}%, transparent ${coneSpread + 15}%, transparent ${100 - coneSpread - 15}%, black ${100 - coneSpread}%)`,
-          WebkitMaskImage: `conic-gradient(from ${angleDeg} at center, black ${coneSpread}%, transparent ${coneSpread + 15}%, transparent ${100 - coneSpread - 15}%, black ${100 - coneSpread}%)`,
-          transition: isVisible ? 'opacity 0.25s ease-out' : 'opacity 0.75s ease-in-out',
-        }}
-      />
-
-      {/* mesh gradient fill near edges */}
-      <div
-        className="absolute inset-0 rounded-[inherit] -z-[1]"
-        style={{
-          border: '1px solid transparent',
-          background: fillBg.join(', '),
-          maskImage: [
-            'linear-gradient(to bottom, black, black)',
-            'radial-gradient(ellipse at 50% 50%, black 40%, transparent 65%)',
-            'radial-gradient(ellipse at 66% 66%, black 5%, transparent 40%)',
-            'radial-gradient(ellipse at 33% 33%, black 5%, transparent 40%)',
-            'radial-gradient(ellipse at 66% 33%, black 5%, transparent 40%)',
-            'radial-gradient(ellipse at 33% 66%, black 5%, transparent 40%)',
-            `conic-gradient(from ${angleDeg} at center, transparent 5%, black 15%, black 85%, transparent 95%)`,
-          ].join(', '),
-          WebkitMaskImage: [
-            'linear-gradient(to bottom, black, black)',
-            'radial-gradient(ellipse at 50% 50%, black 40%, transparent 65%)',
-            'radial-gradient(ellipse at 66% 66%, black 5%, transparent 40%)',
-            'radial-gradient(ellipse at 33% 33%, black 5%, transparent 40%)',
-            'radial-gradient(ellipse at 66% 33%, black 5%, transparent 40%)',
-            'radial-gradient(ellipse at 33% 66%, black 5%, transparent 40%)',
-            `conic-gradient(from ${angleDeg} at center, transparent 5%, black 15%, black 85%, transparent 95%)`,
-          ].join(', '),
-          maskComposite: 'subtract, add, add, add, add, add',
-          WebkitMaskComposite: 'source-out, source-over, source-over, source-over, source-over, source-over',
-          opacity: borderOpacity * effectiveFillOpacity,
-          mixBlendMode: lightSurface ? 'normal' : 'soft-light',
+          background: `conic-gradient(from ${angleDeg} at 50% 50%, ${effectiveColors[0]} 0deg, ${effectiveColors[1] ?? effectiveColors[0]} 42deg, transparent 90deg, transparent 270deg, ${effectiveColors[2] ?? effectiveColors[0]} 325deg, ${effectiveColors[0]} 360deg)`,
+          opacity: borderOpacity * 0.85,
+          mask: 'linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)',
+          WebkitMask: 'linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)',
+          maskComposite: 'exclude',
+          WebkitMaskComposite: 'xor',
           transition: isVisible ? 'opacity 0.25s ease-out' : 'opacity 0.75s ease-in-out',
         } as React.CSSProperties}
       />

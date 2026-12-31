@@ -134,7 +134,8 @@ const SloshGauge: React.FC<SloshGaugeProps> = ({
   const tick = (now: number) => {
     const s = sim.current;
     const { viscosity: vis, splash: give } = live.current;
-    const dt = s.last ? Math.min((now - s.last) / 1000, DT_MAX) : H;
+    const rawDt = s.last ? (now - s.last) / 1000 : H;
+    const dt = rawDt > 0 ? Math.min(rawDt, DT_MAX) : H;
     s.last = now;
     if (vis <= 0) {
       s.x = s.L;
@@ -203,6 +204,8 @@ const SloshGauge: React.FC<SloshGaugeProps> = ({
     return () => {
       mq.removeEventListener('change', sync);
       cancelAnimationFrame(s.raf);
+      s.raf = 0;
+      s.last = 0;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

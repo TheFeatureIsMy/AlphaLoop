@@ -379,11 +379,13 @@ export function InteractiveLogicTree({
   onResetDraft,
   onSaveAsVersion,
   onOpenCanvas,
+  compact = false,
 }: {
   draftDsl: Record<string, unknown> | null;
   baseDsl: Record<string, unknown> | null;
   symbols: string[];
   savingVersion: boolean;
+  compact?: boolean;
   canUndo?: boolean;
   canRedo?: boolean;
   onUndo?: () => void;
@@ -502,7 +504,7 @@ export function InteractiveLogicTree({
       )}
 
       {/* 2-Column Ultrawide Composer Logic Blocks */}
-      <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2">
+      <div className={cn("grid grid-cols-1 gap-3", !compact && "2xl:grid-cols-2")}>
         {/* 01: Universe & Timeframe */}
         <div className="rounded-xl border border-border bg-surface/40 p-4 transition-colors hover:border-border-hover">
           <div className="flex flex-wrap items-center justify-between gap-2">

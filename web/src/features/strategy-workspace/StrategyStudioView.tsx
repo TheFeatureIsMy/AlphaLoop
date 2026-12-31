@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   Cpu,
   Download,
   History,
+  Layers,
   Minus,
   Pause,
   Play,
@@ -20,6 +21,7 @@ import {
   Square,
   TrendingDown,
   TrendingUp,
+  X,
   XCircle,
 } from "lucide-react";
 import { EquityChartV5, type EquityChartHover } from "@/components/charts/EquityChartV5";
@@ -29,6 +31,7 @@ import {
   SpringPillTabs,
 } from "@/components/clarity/MotionPrimitives";
 import { api } from "@/lib/api";
+import { useAppMode } from "@/lib/appMode";
 import { backtestRequestBody } from "@/lib/backtest-request";
 import { formatExitReasonCn, formatStatusCn } from "@/lib/format";
 import { useBacktestDetail, useControlStrategyRun, useCreateVersion, useValidateDSL } from "@/lib/hooks";
@@ -41,7 +44,7 @@ import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import WarmTooltip from "@/components/WarmTooltip";
-import { InteractiveLogicTree, computeDslDiffs } from "./InteractiveLogicTree";
+import { InteractiveLogicTree, TIMEFRAME_OPTIONS, computeDslDiffs } from "./InteractiveLogicTree";
 import { PublishFlow } from "./PublishFlow";
 import { RunCompareStrip } from "./RunCompareStrip";
 import {
@@ -90,6 +93,90 @@ export interface StrategyStudioViewProps {
   onOpenRunsLedger?: (runId?: number | null) => void;
 }
 
+function ParamSliderRow({
+  label,
+  valueLabel,
+  min,
+  max,
+  step,
+  value,
+  onChange,
+  hint,
+}: {
+  label: string;
+  valueLabel: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  onChange: (next: number) => void;
+  hint?: string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-[12px]">
+        <span className="font-medium text-text-2">{label}</span>
+        <span className="tnum font-mono text-[12.5px] font-bold text-text">{valueLabel}</span>
+      </div>
+      <input
+        type="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-1.5 w-full cursor-pointer rounded-full"
+        style={{ accentColor: "var(--accent)" }}
+      />
+      {hint && <div className="font-mono text-[10.5px] text-text-3">{hint}</div>}
+    </div>
+  );
+}
+
+type LampTone = "good" | "warn" | "bad" | "idle";
+
+function DiagnosticLamp({
+  label,
+  value,
+  caption,
+  tone,
+}: {
+  label: string;
+  value: string;
+  caption: string;
+  tone: LampTone;
+}) {
+  const dotClass =
+    tone === "good"
+      ? "bg-bull"
+      : tone === "warn"
+        ? "bg-warn"
+        : tone === "bad"
+          ? "bg-bear"
+          : "bg-text-3/50";
+  const valueClass =
+    tone === "good"
+      ? "text-bull"
+      : tone === "bad"
+        ? "text-bear"
+        : "text-text";
+  return (
+    <div className="min-w-0 rounded-xl border border-border bg-surface px-2.5 py-2">
+      <div className="flex items-center justify-between gap-1 text-[10.5px] text-text-3">
+        <span className="truncate">{label}</span>
+        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9.5px]">
+          <span className={cn("size-1.5 rounded-full", dotClass, tone !== "idle" && "animate-pulse")} />
+          <span className="hidden md:inline">{caption}</span>
+        </span>
+      </div>
+      <div className={cn("tnum mt-1 font-mono text-[16px] font-bold leading-tight tracking-tight", valueClass)}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
 export function StrategyStudioView({
   strategyId,
   strategyName,
@@ -110,6 +197,7 @@ export function StrategyStudioView({
   const qc = useQueryClient();
   const { notify } = useToast();
   const { market, meta } = useMarketScope();
+  const { isLite } = useAppMode();
   const controlRun = useControlStrategyRun();
 
   const baseDsl = (latest?.rule_dsl as Record<string, unknown> | undefined) ?? null;
@@ -262,6 +350,9 @@ export function StrategyStudioView({
   const [replayTradeIdx, setReplayTradeIdx] = useState<number | null>(null);
   const [pollErrors, setPollErrors] = useState(0);
   const [confirmStopDryrunId, setConfirmStopDryrunId] = useState<string | null>(null);
+  const [leftView, setLeftView] = useState<"blocks" | "params">("blocks");
+  const [rightBottomTab, setRightBottomTab] = useState<"heatmap" | "compare" | "trades" | "tearsheet">("heatmap");
+  const [deployDrawerOpen, setDeployDrawerOpen] = useState(false);
 
   useEffect(() => {
     setTicketTab(initialTicketTab);
@@ -695,6 +786,843 @@ export function StrategyStudioView({
   const projectedMaxLoss = mddVal != null ? -Math.abs(capital * (Number(mddVal) / 100)) : null;
   const projectedAlpha = alphaPct != null ? capital * (alphaPct / 100) : null;
   const hasValidationIssue = Boolean(validate.data && (!validate.data.valid || validate.data.warning_count > 0));
+
+  const patchDraftDsl = (updater: (clone: Record<string, unknown>) => void) => {
+    if (!dsl) return;
+    const clone = structuredClone(dsl);
+    updater(clone);
+    applyDraftDsl(clone);
+  };
+
+  const posPct = Math.max(
+    2,
+    Math.min(100, Math.round(Number(((dsl?.position_sizing ?? {}) as Record<string, unknown>).position_pct ?? 0.1) * 100)),
+  );
+  const leverage = Math.max(1, Math.min(10, Number(riskCfg.leverage ?? 1)));
+  const entryRules = Array.isArray((dsl?.entry as Record<string, unknown> | undefined)?.rules)
+    ? ((dsl?.entry as Record<string, unknown>).rules as Record<string, unknown>[])
+    : [];
+  const exitRules = Array.isArray((dsl?.exit as Record<string, unknown> | undefined)?.rules)
+    ? ((dsl?.exit as Record<string, unknown>).rules as Record<string, unknown>[])
+    : [];
+
+  const annualizedPct = useMemo(() => {
+    if (normCurve.length < 2) return null;
+    const t0 = Date.parse(normCurve[0].date);
+    const t1 = Date.parse(normCurve[normCurve.length - 1].date);
+    const days = Number.isFinite(t0) && Number.isFinite(t1) ? (t1 - t0) / 86_400_000 : 0;
+    const startNav = normCurve[0].nav;
+    const endNav = normCurve[normCurve.length - 1].nav;
+    if (days < 7 || startNav <= 0 || endNav <= 0) return null;
+    return (Math.pow(endNav / startNav, 365 / days) - 1) * 100;
+  }, [normCurve]);
+
+  if (isLite) {
+    const lampValForRet = annualizedPct ?? displayReturnPct;
+    const sharpeNum = sharpeVal != null && Number.isFinite(Number(sharpeVal)) ? Number(sharpeVal) : null;
+    const mddNum = mddVal != null && Number.isFinite(Number(mddVal)) ? Math.abs(Number(mddVal)) : null;
+    const isWrRatio = !isUniverseRun && Number(wrVal) > 0 && Number(wrVal) <= 1;
+    const wrPctNum = wrVal != null && Number.isFinite(Number(wrVal)) ? Number(wrVal) * (isWrRatio ? 100 : 1) : null;
+    const pfNum = pfVal != null && Number.isFinite(Number(pfVal)) ? Number(pfVal) : null;
+
+    return (
+      <div className="relative flex h-full min-h-0 w-full flex-col overflow-y-auto bg-bg xl:overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:p-3.5 xl:flex-row xl:overflow-hidden">
+          {/* LEFT 42%: Composer Logic Blocks / Parameter Sheet */}
+          <section className="quant-card flex min-h-[380px] flex-col overflow-hidden rounded-2xl xl:min-h-0 xl:w-[42%] xl:shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <Layers className="size-4 text-accent-text" />
+                <span className="text-[13px] font-bold text-text">策略逻辑与参数</span>
+                {paramsModified && (
+                  <span className="rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[10.5px] font-semibold text-accent-text">
+                    未存改动 {dslDiffs.length}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <SpringPillTabs
+                  size="sm"
+                  items={[
+                    { id: "blocks", label: "积木视图" },
+                    { id: "params", label: "参数表" },
+                  ]}
+                  value={leftView}
+                  onChange={(v) => setLeftView(v as "blocks" | "params")}
+                />
+                <button
+                  type="button"
+                  onClick={onOpenCanvas}
+                  title="在 16 节点画布中编辑"
+                  className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-card px-2.5 text-[11.5px] font-semibold text-text-2 hover:border-border-hover hover:text-text"
+                >
+                  <Cpu className="size-3.5 text-accent-text" />
+                  <span className="hidden 2xl:inline">画布</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
+              {leftView === "blocks" ? (
+                <InteractiveLogicTree
+                  draftDsl={dsl}
+                  baseDsl={baseDsl}
+                  symbols={symbols}
+                  savingVersion={createVersion.isPending}
+                  canUndo={undoStack.length > 0}
+                  canRedo={redoStack.length > 0}
+                  onUndo={handleUndoDsl}
+                  onRedo={handleRedoDsl}
+                  onChangeDsl={applyDraftDsl}
+                  onResetDraft={() => {
+                    setUndoStack([]);
+                    setRedoStack([]);
+                    setDraftDsl(baseDsl ? structuredClone(baseDsl) : null);
+                  }}
+                  onSaveAsVersion={() => void handleSaveDraftVersion()}
+                  onOpenCanvas={onOpenCanvas}
+                  compact
+                />
+              ) : (
+                <div className="space-y-3.5">
+                  {/* Group 1: Entry & Timeframe */}
+                  <div className="space-y-3 rounded-xl border border-border bg-surface/45 p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-bold text-text">01 入场条件与周期</span>
+                      <span className="font-mono text-[10.5px] text-text-3">{entryRules.length} 条入场规则</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {TIMEFRAME_OPTIONS.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => patchDraftDsl((c) => { c.timeframe = t; })}
+                          className={cn(
+                            "rounded-md px-2.5 py-1 font-mono text-[11.5px] font-semibold transition-colors",
+                            String(dsl?.timeframe ?? "1d") === t
+                              ? "bg-accent text-on-accent"
+                              : "border border-border bg-card text-text-2 hover:text-text",
+                          )}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                    {entryRules.length > 0 && (
+                      <ul className="space-y-1.5 text-[11.5px] text-text-2">
+                        {entryRules.slice(0, 6).map((r, i) => (
+                          <li key={i} className="flex items-start gap-2 rounded-md bg-card px-2.5 py-1.5">
+                            <span className="font-mono text-[10px] text-accent-text">{String(dsl?.entry && typeof dsl.entry === "object" ? (dsl.entry as Record<string, unknown>).logic ?? "AND" : "AND")}</span>
+                            <span>{summarizeRule(r)}</span>
+                          </li>
+                        ))}
+                        {entryRules.length > 6 && (
+                          <li className="text-[11px] text-text-3">+{entryRules.length - 6} 条规则（切到积木视图查看全部）</li>
+                        )}
+                      </ul>
+                    )}
+                    {exitRules.length > 0 && (
+                      <div className="border-t border-border pt-2 text-[11px] text-text-3">
+                        出场：{exitRules.slice(0, 3).map((r) => summarizeRule(r)).join(" · ")}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Group 2: Position & Capital */}
+                  <div className="space-y-3.5 rounded-xl border border-border bg-surface/45 p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-bold text-text">02 仓位与资金分配</span>
+                      <span className="font-mono text-[11px] text-text-3">单槽 ≈ {currSym}{stakeAmount.toLocaleString()}</span>
+                    </div>
+                    <ParamSliderRow
+                      label="假设投入本金"
+                      valueLabel={`${currSym}${capital.toLocaleString()}`}
+                      min={isEquity ? 10000 : 1000}
+                      max={isEquity ? 5000000 : 1000000}
+                      step={isEquity ? 10000 : 1000}
+                      value={capital}
+                      onChange={setCapital}
+                      hint={`回测与模拟盘共用本金 · 结算币种 ${meta.settlement}`}
+                    />
+                    <ParamSliderRow
+                      label="单仓资金占比"
+                      valueLabel={`${posPct}%`}
+                      min={2}
+                      max={50}
+                      step={1}
+                      value={posPct}
+                      onChange={(v) =>
+                        patchDraftDsl((c) => {
+                          c.position_sizing = {
+                            ...((c.position_sizing as Record<string, unknown>) ?? { type: "fixed_pct" }),
+                            position_pct: Number((v / 100).toFixed(2)),
+                          };
+                        })
+                      }
+                    />
+                    <ParamSliderRow
+                      label="并发持仓槽位"
+                      valueLabel={`${slots} 只`}
+                      min={1}
+                      max={25}
+                      step={1}
+                      value={slots}
+                      onChange={setSlots}
+                    />
+                    {!isEquity && (
+                      <ParamSliderRow
+                        label="杠杆倍数"
+                        valueLabel={`${leverage}x`}
+                        min={1}
+                        max={10}
+                        step={0.5}
+                        value={leverage}
+                        onChange={(v) =>
+                          patchDraftDsl((c) => {
+                            c.risk = { ...((c.risk as Record<string, unknown>) ?? {}), leverage: v };
+                          })
+                        }
+                      />
+                    )}
+                  </div>
+
+                  {/* Group 3: Take Profit / Stop Loss & Risk */}
+                  <div className="space-y-3.5 rounded-xl border border-border bg-surface/45 p-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-bold text-text">03 止盈止损与风控校验</span>
+                      <span className="font-mono text-[10.5px] text-text-3">基线止损 -{baseStopPct}%</span>
+                    </div>
+                    <ParamSliderRow
+                      label="单标的硬止损"
+                      valueLabel={`-${stopPct}%`}
+                      min={2}
+                      max={25}
+                      step={0.5}
+                      value={stopPct}
+                      onChange={setStopPct}
+                    />
+
+                    <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <span className={cn("inline-flex items-center gap-1.5 font-semibold", validate.data?.valid ? "text-bull" : validate.data ? "text-bear" : "text-text-3")}>
+                          {validate.isPending ? (
+                            <RefreshCcw className="size-3.5 animate-spin" />
+                          ) : validate.data?.valid ? (
+                            <CheckCircle2 className="size-3.5" />
+                          ) : validate.data ? (
+                            <XCircle className="size-3.5" />
+                          ) : (
+                            <Shield className="size-3.5" />
+                          )}
+                          {validate.isPending
+                            ? "规则校验中…"
+                            : validate.data?.valid
+                              ? `规则校验通过 (${validate.data.warning_count} 提示)`
+                              : validate.data
+                                ? `校验未通过 (${validate.data.error_count} 错误)`
+                                : "尚未校验"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => dsl && validate.mutate(buildEffectiveDsl() ?? dsl)}
+                          className="font-semibold text-accent-text hover:underline"
+                        >
+                          重新校验
+                        </button>
+                      </div>
+                      {validate.data && !validate.data.valid && (
+                        <ul className="mt-2 space-y-1 border-t border-border pt-2 text-[11px] text-bear">
+                          {validate.data.errors.slice(0, 4).map((e, i) => (
+                            <li key={i}>• {e.message}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* RIGHT 58%: 5 Diagnostic Lamps + Dual Equity/Drawdown Chart + Research Tabs */}
+          <section className="quant-card flex min-h-[620px] min-w-0 flex-1 flex-col overflow-hidden rounded-2xl xl:min-h-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-[13.5px] font-bold text-text">策略表现与风险验证</span>
+                  {selectedRunId != null && (
+                    <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-text-3">回测 #{selectedRunId}</span>
+                  )}
+                </div>
+                <div className="truncate text-[11px] text-text-3">{universeSummary}</div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {prevRunId != null && normCurve.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPrevOverlay((v) => !v)}
+                    className={cn(
+                      "h-7 rounded-full border px-2.5 text-[11px] font-semibold transition-colors",
+                      showPrevOverlay
+                        ? "border-accent/40 bg-accent-soft text-accent-text"
+                        : "border-border bg-card text-text-2 hover:text-text",
+                    )}
+                  >
+                    对比 #{prevRunId}
+                  </button>
+                )}
+                <SpringPillTabs
+                  size="sm"
+                  items={[
+                    { id: "3M", label: "3M" },
+                    { id: "6M", label: "6M" },
+                    { id: "1Y", label: "1Y" },
+                    { id: "ALL", label: "ALL" },
+                  ]}
+                  value={tf}
+                  onChange={(next) => {
+                    setTf(next as TimeframeId);
+                    setChartHover(null);
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              {/* 5 Tearsheet Diagnostic Lamps */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                <DiagnosticLamp
+                  label={annualizedPct != null ? "年化 CAGR" : "区间收益"}
+                  value={
+                    lampValForRet != null
+                      ? `${lampValForRet >= 0 ? "+" : ""}${lampValForRet.toFixed(annualizedPct != null ? 1 : 2)}%`
+                      : "—"
+                  }
+                  caption={
+                    lampValForRet == null ? "待回测" : lampValForRet >= 10 ? "正期望" : lampValForRet >= 0 ? "微正" : "亏损"
+                  }
+                  tone={
+                    lampValForRet == null ? "idle" : lampValForRet >= 10 ? "good" : lampValForRet >= 0 ? "warn" : "bad"
+                  }
+                />
+                <DiagnosticLamp
+                  label="夏普比率"
+                  value={sharpeNum != null ? sharpeNum.toFixed(2) : "—"}
+                  caption={sharpeNum == null ? "待回测" : sharpeNum >= 1.5 ? "优秀" : sharpeNum >= 1 ? "稳健" : sharpeNum >= 0 ? "偏弱" : "负夏普"}
+                  tone={sharpeNum == null ? "idle" : sharpeNum >= 1 ? "good" : sharpeNum >= 0 ? "warn" : "bad"}
+                />
+                <DiagnosticLamp
+                  label="最大回撤"
+                  value={mddNum != null ? `-${mddNum.toFixed(1)}%` : "—"}
+                  caption={mddNum == null ? "待回测" : mddNum <= 10 ? "低回撤" : mddNum <= 20 ? "可控" : "偏高"}
+                  tone={mddNum == null ? "idle" : mddNum <= 10 ? "good" : mddNum <= 20 ? "warn" : "bad"}
+                />
+                <DiagnosticLamp
+                  label="交易胜率"
+                  value={wrVal != null ? asWinRate(wrVal, isWrRatio) : "—"}
+                  caption={wrPctNum == null ? "待回测" : wrPctNum >= 50 ? "较高" : wrPctNum >= 40 ? "正常" : "偏低"}
+                  tone={wrPctNum == null ? "idle" : wrPctNum >= 50 ? "good" : wrPctNum >= 40 ? "warn" : "bad"}
+                />
+                <DiagnosticLamp
+                  label="盈亏比 PF"
+                  value={pfVal != null ? asProfitFactor(pfVal) : "—"}
+                  caption={pfNum == null ? "待回测" : pfNum >= 1.5 ? "正期望" : pfNum >= 1 ? "及格" : "负期望"}
+                  tone={pfNum == null ? "idle" : pfNum >= 1.5 ? "good" : pfNum >= 1 ? "warn" : "bad"}
+                />
+              </div>
+
+              {/* Main Equity + Underwater Drawdown */}
+              <div className="mt-3 space-y-2">
+                {btLoading && selectedRunId != null ? (
+                  <div className="flex h-[268px] items-center justify-center rounded-xl border border-border bg-surface/50 text-[12.5px] text-text-2">
+                    正在加载回测 #{selectedRunId} 净值与回撤…
+                  </div>
+                ) : normCurve.length < 2 ? (
+                  <div className="flex h-[268px] flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border bg-surface/45 px-6 text-center">
+                    <History className="size-6 text-accent-text" />
+                    <div className="text-[14px] font-bold text-text">改左边参数，右边立即验证效果</div>
+                    <p className="max-w-md text-[12px] leading-relaxed text-text-3">
+                      当前覆盖 {universeSummary}。点击底部「启动回测」即可生成净值曲线、水下回撤、月度热力矩阵与逐笔买卖点复盘。
+                    </p>
+                    <button
+                      type="button"
+                      disabled={starting || !latestVersionId || !dsl || validate.data?.valid === false}
+                      onClick={() => void handleStartBacktest()}
+                      className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent-soft px-4 py-1.5 text-[12px] font-semibold text-accent-text hover:bg-accent hover:text-on-accent disabled:opacity-45"
+                    >
+                      <Play className="size-3.5" />
+                      立即运行首次回测
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
+                      <div className="pointer-events-none absolute top-2 left-3 z-10 flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
+                        <span className={cn("inline-flex items-center gap-1 rounded bg-card/90 px-2 py-0.5 font-semibold", isPositive ? "text-bull" : "text-bear")}>
+                          {chartHover?.values.primary != null
+                            ? `${chartHover.values.primary >= 0 ? "+" : ""}${chartHover.values.primary.toFixed(2)}%`
+                            : displayReturnPct != null
+                              ? `${displayReturnPct >= 0 ? "+" : ""}${displayReturnPct.toFixed(2)}%`
+                              : "—"}
+                        </span>
+                        {chartHover && <span className="rounded bg-card/90 px-1.5 py-0.5 text-text-3">{chartHover.date}</span>}
+                        {showPrevOverlay && prevRunId != null && <span className="rounded bg-card/90 px-1.5 py-0.5 text-accent-text">虚线 #{prevRunId}</span>}
+                      </div>
+                      <EquityChartV5
+                        mode="equity"
+                        primaryData={primarySeriesData}
+                        overlayData={showPrevOverlay ? overlaySeriesData : []}
+                        positive={isPositive}
+                        height={206}
+                        onHover={setChartHover}
+                      />
+                    </div>
+                    <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
+                      <div className="pointer-events-none absolute top-1.5 right-[86px] left-3 z-10 flex items-center justify-between gap-2 whitespace-nowrap font-mono text-[10px]">
+                        <span className="flex items-center gap-1 text-text-3">
+                          <TrendingDown className="size-3 text-bear" />
+                          UNDERWATER DRAWDOWN
+                        </span>
+                        <span className="text-bear tnum">
+                          当前 {(ddVals[activeIdx] ?? 0).toFixed(2)}% · 最深 {mddNum != null ? `-${mddNum.toFixed(1)}%` : "—"}
+                        </span>
+                      </div>
+                      <EquityChartV5 mode="dd" drawdownData={drawdownSeriesData} height={74} ddCompact />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Lower Research Tabs */}
+              <div className="mt-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SpringPillTabs
+                    size="sm"
+                    items={[
+                      { id: "heatmap", label: "月度热力" },
+                      { id: "compare", label: `版本对比 (${versions.length})` },
+                      { id: "trades", label: `成交明细 (${trades.length})` },
+                      { id: "tearsheet", label: "深度体检" },
+                    ]}
+                    value={rightBottomTab}
+                    onChange={(v) => setRightBottomTab(v as typeof rightBottomTab)}
+                  />
+                  {rightBottomTab === "trades" && trades.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={exportTradesCsv}
+                      className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-accent-text hover:border-accent/50"
+                    >
+                      <Download className="size-3" />
+                      CSV
+                    </button>
+                  )}
+                </div>
+
+                {rightBottomTab === "heatmap" && <StudioMonthlyHeatmap curve={fullCurve} />}
+
+                {rightBottomTab === "compare" && (
+                  <RunCompareStrip
+                    backtests={backtests}
+                    selectedRunId={selectedRunId}
+                    compareRunId={prevRunId}
+                    onSelectCompareRun={(id) => {
+                      setCompareRunId(id);
+                      if (id != null) setShowPrevOverlay(true);
+                    }}
+                    versions={versions}
+                  />
+                )}
+
+                {rightBottomTab === "trades" &&
+                  (trades.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="text-[11px] text-text-3">点击任意成交行弹出 K 线买卖点复盘（共 {trades.length} 笔）</div>
+                      <div className="max-h-[280px] overflow-auto rounded-xl border border-border bg-card">
+                        <table className="w-full border-collapse text-left">
+                          <thead className="sticky top-0 bg-surface">
+                            <tr className="border-b border-border text-[11px] font-medium text-text-3">
+                              <th className="py-2 pl-3 pr-2 font-medium">标的</th>
+                              <th className="px-2 py-2 font-medium">退出原因</th>
+                              <th className="px-2 py-2 text-right font-medium">净收益</th>
+                              <th className="py-2 pr-3 pl-2 text-right font-medium">复盘</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border/50">
+                            {(showAllTrades ? trades : trades.slice(0, 30)).map((t, i) => {
+                              const p = Number(t.profit_pct ?? t.profit ?? 0);
+                              return (
+                                <tr
+                                  key={i}
+                                  onClick={() => setReplayTradeIdx(i)}
+                                  className="cursor-pointer transition-colors hover:bg-accent-soft/40"
+                                >
+                                  <td className="py-2 pl-3 pr-2 font-mono text-[12px] font-semibold text-text">
+                                    {String(t.symbol ?? t.pair ?? "—")}
+                                  </td>
+                                  <td className="px-2 py-2 text-[11.5px] text-text-2">
+                                    {formatExitReasonCn(String(t.exit_reason ?? ""))}
+                                  </td>
+                                  <td className={cn("tnum px-2 py-2 text-right font-mono text-[12px] font-bold", p >= 0 ? "text-bull" : "text-bear")}>
+                                    {p >= 0 ? "+" : ""}{p.toFixed(2)}%
+                                  </td>
+                                  <td className="py-2 pr-3 pl-2 text-right">
+                                    <CandlestickChart className="ml-auto size-3.5 text-accent-text" />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      {trades.length > 30 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllTrades((v) => !v)}
+                          className="text-[11.5px] font-semibold text-accent-text hover:underline"
+                        >
+                          {showAllTrades ? "收起列表" : `展开全部 ${trades.length} 笔`}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <EmptyState compact icon={<History />} title="暂无成交明细" description="运行回测后，点击成交行即可联动 K 线买卖点复盘。" />
+                  ))}
+
+                {rightBottomTab === "tearsheet" && (
+                  <div className="space-y-4">
+                    <DeepTearsheetPanel resultObj={resObj} curve={fullCurve} selectedRunId={selectedRunId} />
+                    <V3RobustnessAndDeployPanel
+                      strategyId={strategyId}
+                      strategyVersionId={latestVersionId}
+                      strategyName={strategyName ?? "未命名策略"}
+                      dsl={dsl}
+                      symbols={symbols}
+                      timeframe={String(dsl?.timeframe ?? "1d")}
+                      initialCapital={capital}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* Fixed Bottom Lifecycle Bar: Run Backtest -> Paper Deploy -> Live Readiness */}
+        <footer className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-card px-4 py-2.5 shadow-card">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="radiogroup"
+              aria-label="运行模式"
+              className="flex items-center rounded-[10px] border border-border bg-surface p-[3px]"
+            >
+              {(
+                [
+                  { id: "tune", label: "回测" },
+                  { id: "deploy", label: "模拟运行" },
+                ] as const
+              ).map((item) => {
+                const active = item.id === "deploy" ? deployDrawerOpen : !deployDrawerOpen;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      if (item.id === "deploy") {
+                        setTicketTab("deploy");
+                        setDeployDrawerOpen(true);
+                      } else {
+                        setDeployDrawerOpen(false);
+                        setTicketTab("tune");
+                      }
+                    }}
+                    className={cn(
+                      "rounded-[7px] px-3 py-1 text-[12px] font-semibold transition-colors",
+                      active ? "bg-nav-sel text-accent-text shadow-card" : "text-text-2 hover:text-text",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {paramsModified && (
+              <button
+                type="button"
+                disabled={createVersion.isPending}
+                onClick={() => void handleSaveDraftVersion()}
+                className="inline-flex items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2.5 py-1.5 text-[11.5px] font-semibold text-accent-text hover:opacity-90"
+              >
+                保存 v 新版本 ({dslDiffs.length})
+              </button>
+            )}
+
+            <div className="min-w-[160px] flex-1 text-[11.5px]">
+              {activeJob && !["succeeded", "completed", "failed", "cancelled", "timeout"].includes(activeJob.status) ? (
+                <span className="inline-flex items-center gap-1.5 text-accent-text">
+                  <RefreshCcw className="size-3 animate-spin" />
+                  引擎计算中 · 已耗时 {elapsedSec}s
+                  {message && <span className="ml-1.5 text-text-3">{message}</span>}
+                  {pollErrors >= 2 && <span className="text-warn">(网络重试 {pollErrors} 次)</span>}
+                </span>
+              ) : message ? (
+                <span className={messageTone === "bear" ? "text-bear" : "text-bull"}>{message}</span>
+              ) : validate.data?.valid === false ? (
+                <span className="text-bear">规则存在校验错误，请先在左侧「参数表」修正</span>
+              ) : (
+                <span className="text-text-3">
+                  本金 {currSym}{capital.toLocaleString()} · {slots} 槽 · 止损 -{stopPct}%
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={starting || !latestVersionId || !dsl || validate.data?.valid === false}
+              title={validate.data?.valid === false ? "规则校验未通过，请先修正错误后再启动回测" : undefined}
+              onClick={() => void handleStartBacktest()}
+              className="quant-btn-primary inline-flex h-9 items-center gap-1.5 rounded-[10px] px-4 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <History className="size-3.5" />
+              {starting ? "提交中…" : "启动回测"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTicketTab("deploy");
+                setDeployDrawerOpen(true);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-accent/45 bg-accent-soft px-3.5 text-[12.5px] font-semibold text-accent-text transition-colors hover:bg-accent hover:text-on-accent"
+            >
+              <ArrowRight className="size-3.5" />
+              投入模拟盘
+            </button>
+            <button
+              type="button"
+              onClick={onOpenReadinessDrawer}
+              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-border bg-surface px-3.5 text-[12.5px] font-semibold text-text-2 transition-colors hover:border-border-hover hover:text-text"
+            >
+              <Shield className="size-3.5 text-bull" />
+              申请实盘托管
+            </button>
+          </div>
+        </footer>
+
+        {/* Deploy & Paper Trading Slide-over Drawer */}
+        <AnimatePresence>
+          {deployDrawerOpen && (
+            <>
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={() => setDeployDrawerOpen(false)}
+                className="fixed inset-0 z-40 bg-black/60"
+              />
+              <motion.aside
+                initial={{ x: "100%" }}
+                animate={{ x: 0 }}
+                exit={{ x: "100%" }}
+                transition={{ type: "spring", stiffness: 380, damping: 36 }}
+                className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[480px] flex-col border-l border-border bg-card shadow-elevated"
+              >
+                <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                  <div>
+                    <div className="text-[14px] font-bold text-text">模拟托管与上线配置</div>
+                    <div className="text-[11.5px] text-text-3">部署直连模拟撮合 · 配置资金池 · 查看 72h 准入门禁</div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="关闭模拟托管面板"
+                    onClick={() => setDeployDrawerOpen(false)}
+                    className="grid size-8 place-items-center rounded-lg border border-border bg-surface text-text-2 hover:text-text"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                  <V3RobustnessAndDeployPanel
+                    compact
+                    strategyId={strategyId}
+                    strategyVersionId={latestVersionId}
+                    strategyName={strategyName ?? "未命名策略"}
+                    dsl={dsl}
+                    symbols={symbols}
+                    timeframe={String(dsl?.timeframe ?? "1h")}
+                    initialCapital={capital}
+                  />
+
+                  <div className="rounded-xl border border-border bg-surface/60 p-3">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="font-semibold text-text">实盘准入门禁</span>
+                      <span className="tnum font-mono font-bold text-accent-text">
+                        {readinessPassed}/{readinessTotal}
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-card">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-500"
+                        style={{
+                          width: `${readinessPct}%`,
+                          background: readinessPct >= 80 ? "var(--bull)" : "var(--accent)",
+                        }}
+                      />
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between">
+                      <span className="text-[11px] text-text-3">72h 观察期与系统门禁</span>
+                      <button
+                        type="button"
+                        onClick={onOpenReadinessDrawer}
+                        className="text-[11.5px] font-semibold text-accent-text hover:underline"
+                      >
+                        查看全部 {readinessTotal} 项 →
+                      </button>
+                    </div>
+                  </div>
+
+                  <StrategyBindingsPanel
+                    strategyId={strategyId}
+                    latestVersionId={latestVersionId}
+                    bindings={bindings}
+                  />
+
+                  <PublishFlow
+                    version={
+                      latest
+                        ? {
+                            id: latestVersionId,
+                            version_no: Number(latest.version_no ?? 0),
+                            status: String(latest.status ?? "draft"),
+                          }
+                        : null
+                    }
+                    dslSymbols={symbols}
+                    initialWallet={capital}
+                    maxOpenTrades={slots}
+                    currencySymbol={currSym}
+                    onGoto={() => {
+                      setLeftView("params");
+                      setShowAdvancedRisk(true);
+                      setShowValDetails(true);
+                    }}
+                  />
+
+                  {dryruns.length > 0 && (
+                    <div className="space-y-1.5 border-t border-border pt-3">
+                      <div className="text-[11.5px] font-semibold text-text-2">近期模拟进程 ({dryruns.length})</div>
+                      {dryruns.slice(0, 6).map((dr) => {
+                        const idStr = String(dr.id ?? "");
+                        const st = String(dr.status ?? "").toLowerCase();
+                        const isRunning = st === "running" || st === "pending";
+                        const isPaused = st === "paused" || st === "stopped";
+                        const confirmingStop = confirmStopDryrunId === idStr;
+                        return (
+                          <div
+                            key={idStr}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 font-mono text-[11.5px]"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-semibold text-text">#{idStr.slice(0, 8)}</span>
+                              <span className="ml-2 font-sans font-medium" style={{ color: statusTone(st) }}>
+                                {formatStatusCn(st)}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {isRunning && !confirmingStop && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={controlRun.isPending}
+                                    aria-label={`暂停模拟进程 #${idStr.slice(0, 8)}`}
+                                    onClick={() =>
+                                      controlRun.mutate(
+                                        { runId: idStr, action: "pause" },
+                                        { onError: (e) => notify("暂停失败", e instanceof Error ? e.message : "请重试", "bear") },
+                                      )
+                                    }
+                                    className="grid size-7 place-items-center rounded-full border border-border bg-card text-text-2 hover:text-text"
+                                  >
+                                    <Pause className="size-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={controlRun.isPending}
+                                    aria-label={`停止模拟进程 #${idStr.slice(0, 8)}`}
+                                    onClick={() => setConfirmStopDryrunId(idStr)}
+                                    className="grid size-7 place-items-center rounded-full border border-border bg-card text-bear hover:bg-bear-soft"
+                                  >
+                                    <Square className="size-3" />
+                                  </button>
+                                </>
+                              )}
+                              {isRunning && confirmingStop && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmStopDryrunId(null)}
+                                    className="rounded-full px-2 py-1 font-sans text-[11px] text-text-3 hover:text-text"
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={controlRun.isPending}
+                                    onClick={() => {
+                                      controlRun.mutate({ runId: idStr, action: "stop" });
+                                      setConfirmStopDryrunId(null);
+                                    }}
+                                    className="rounded-full bg-bear px-2.5 py-1 font-sans text-[11px] font-semibold text-on-bear"
+                                  >
+                                    确认停止
+                                  </button>
+                                </>
+                              )}
+                              {isPaused && (
+                                <button
+                                  type="button"
+                                  disabled={controlRun.isPending}
+                                  aria-label={`恢复模拟进程 #${idStr.slice(0, 8)}`}
+                                  onClick={() =>
+                                    controlRun.mutate(
+                                      { runId: idStr, action: "resume" },
+                                      { onError: (e) => notify("恢复失败", e instanceof Error ? e.message : "请重试", "bear") },
+                                    )
+                                  }
+                                  className="grid size-7 place-items-center rounded-full border border-border bg-card text-bull hover:bg-bull-soft"
+                                >
+                                  <Play className="size-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </motion.aside>
+            </>
+          )}
+        </AnimatePresence>
+
+        <TradeReplayDrawer
+          trades={trades as BacktestTradeRecord[]}
+          activeIndex={replayTradeIdx}
+          timeframe={String(dsl?.timeframe ?? "1d")}
+          stopLossPct={stopPct}
+          onSelectIndex={setReplayTradeIdx}
+          onClose={() => setReplayTradeIdx(null)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="quant-canvas flex h-full min-h-0 w-full flex-col gap-3.5 p-3.5 font-sans lg:p-4 xl:flex-row">

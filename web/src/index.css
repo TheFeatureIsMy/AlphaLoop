@@ -8,34 +8,36 @@
       + 荧光翡翠绿 #00FF9D + 协议紫 #A855F7 + Instrument Sans / IBM Plex Mono
    ============================================================ */
 
-/* ── THEME 1 (DEFAULT): VOLT TERMINAL 电光终端 ── */
+/* ── THEME 1 (DEFAULT): VOLT TERMINAL 高清锐利终端 (100% Crisp HD Surfaces, Zero Muddy Mid-Blur) ── */
 :root,
 [data-theme="dark"],
 [data-palette="volt"] {
   color-scheme: dark;
-  --bg: #0a0a0c;
-  --bg-glow-1: rgba(216, 255, 61, 0.055);
-  --bg-glow-2: rgba(139, 124, 255, 0.045);
-  --grid-dot: rgba(216, 255, 61, 0.045);
+  --bg: #09090b;
+  --bg-glow-1: rgba(255, 255, 255, 0.04);
+  --bg-glow-2: rgba(216, 255, 61, 0.025);
+  --grid-dot: rgba(255, 255, 255, 0.065);
 
-  --card: #121216;
-  --card-glass: #121216;
-  --side-glass: #0e0e12;
-  --topbar-glass: rgba(10, 10, 12, 0.94);
+  /* Crisp Solid HD Multi-Tier Surfaces (No 0.94 murky half-transparency) */
+  --card: #111216;
+  --card-glass: #111216;
+  --side-glass: #0d0e12;
+  /* Floating Sticky Header & Popovers use TRUE translucent Gaussian Blur */
+  --topbar-glass: rgba(10, 11, 15, 0.64);
   --card-blur: 0px;
-  --surface: #17171c;
-  --surface-2: #1f1f26;
-  --surface-elevated: #1b1b21;
+  --surface: #0b0c0f;
+  --surface-2: #181a21;
+  --surface-elevated: #171920;
   --popover: #16161c;
-  --surface-hover: #1e1e25;
-  --surface-active: #22260f;
+  --surface-hover: #1b1d25;
+  --surface-active: #1f2312;
 
-  --text: #f5f6f8;
-  --text-2: #9ba0ae;
-  --text-3: #767c8a;
+  --text: #f4f4f5;
+  --text-2: #a1a1aa;
+  --text-3: #71717a;
 
-  --border: #26262c;
-  --border-hover: #3a3a44;
+  --border: #23252e;
+  --border-hover: #363a47;
 
   /* Brand Signature: Electric Volt Lime */
   --accent: #d8ff3d;
@@ -77,38 +79,39 @@
   --font-body-active: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono-active: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
 
-  --shadow-card: 0 4px 12px rgba(0, 0, 0, 0.36);
-  --shadow-elevated: 0 10px 26px rgba(0, 0, 0, 0.54);
-  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.78);
-  --glow-accent: 0 6px 24px rgba(216, 255, 61, 0.32);
+  --shadow-card: inset 0 1px 0 0 rgba(255, 255, 255, 0.055), 0 1px 2px rgba(0, 0, 0, 0.52), 0 10px 28px -14px rgba(0, 0, 0, 0.68);
+  --shadow-elevated: inset 0 1px 0 0 rgba(255, 255, 255, 0.08), 0 4px 12px rgba(0, 0, 0, 0.55), 0 20px 44px -16px rgba(0, 0, 0, 0.78);
+  --shadow-modal: inset 0 1px 0 0 rgba(255, 255, 255, 0.11), 0 28px 68px rgba(0, 0, 0, 0.82);
+  --glow-accent: 0 6px 24px rgba(216, 255, 61, 0.28);
 }
 
-/* ── THEME 2: CYBER TERMINAL GLASS 赛博终端玻璃 (cyber-terminal-ui skill) ── */
+/* ── THEME 2: CYBER TERMINAL GLASS 真·高斯模糊玻璃终端 ── */
 [data-palette="cyber"] {
   color-scheme: dark;
-  --bg: #09090b;
-  --bg-glow-1: rgba(0, 255, 157, 0.08);
-  --bg-glow-2: rgba(255, 184, 0, 0.05);
-  --grid-dot: rgba(255, 255, 255, 0.06);
+  --bg: #070a0d;
+  --bg-glow-1: rgba(0, 255, 157, 0.12);
+  --bg-glow-2: rgba(56, 189, 248, 0.08);
+  --grid-dot: rgba(0, 255, 157, 0.09);
 
-  --card: rgba(24, 24, 27, 0.56);
-  --card-glass: rgba(24, 24, 27, 0.56);
-  --side-glass: rgba(12, 12, 14, 0.68);
-  --topbar-glass: rgba(12, 12, 14, 0.68);
-  --card-blur: 14px;
-  --surface: rgba(255, 255, 255, 0.035);
-  --surface-2: rgba(255, 255, 255, 0.065);
-  --surface-elevated: #111111;
+  /* True Translucent Gaussian Frosted Glass (42% alpha + 26px blur) */
+  --card: rgba(16, 19, 26, 0.42);
+  --card-glass: rgba(16, 19, 26, 0.42);
+  --side-glass: rgba(10, 12, 16, 0.52);
+  --topbar-glass: rgba(10, 12, 16, 0.52);
+  --card-blur: 26px;
+  --surface: rgba(255, 255, 255, 0.04);
+  --surface-2: rgba(255, 255, 255, 0.075);
+  --surface-elevated: rgba(22, 26, 34, 0.56);
   --popover: #111318;
-  --surface-hover: rgba(255, 255, 255, 0.065);
-  --surface-active: rgba(0, 255, 157, 0.08);
+  --surface-hover: rgba(255, 255, 255, 0.075);
+  --surface-active: rgba(0, 255, 157, 0.11);
 
   --text: #fafafa;
   --text-2: #a1a1aa;
   --text-3: #71717a;
 
-  --border: rgba(255, 255, 255, 0.075);
-  --border-hover: rgba(0, 255, 157, 0.24);
+  --border: rgba(255, 255, 255, 0.11);
+  --border-hover: rgba(0, 255, 157, 0.3);
 
   /* Signal Primary: Phosphor Emerald */
   --accent: #00ff9d;
@@ -292,6 +295,24 @@ a {
 .font-tabular {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
+}
+
+/* ── COHESIVE ARCHITECTURAL STUDIO CANVAS (SHARED BY VOLT & CYBER) ── */
+.studio-canvas-grid {
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.085) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 80% 68% at 50% 24%, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.28) 62%, transparent 94%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 68% at 50% 24%, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.28) 62%, transparent 94%);
+}
+[data-palette="cyber"] .studio-canvas-grid {
+  background-image: radial-gradient(circle, rgba(0, 255, 157, 0.12) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.studio-canvas-noise {
+  opacity: 0.022;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 220px 220px;
 }
 
 /* ── CYBER TERMINAL 4-LAYER DEEP ATMOSPHERIC CANVAS ── */
@@ -533,23 +554,26 @@ a {
   background-color: transparent;
 }
 
-/* Primary Panel Card: VOLT matte charcoal vs Cyber Obsidian Frosted Glass (6px-8px radius) */
+/* Primary Panel Card: VOLT = 100% Crisp Solid HD (0 blur) | Cyber = True 26px Gaussian Glass */
 .quant-card {
   background: var(--card-glass);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   transition: border-color 160ms ease, box-shadow 180ms ease, background-color 180ms ease;
 }
+.quant-card:hover {
+  border-color: var(--border-hover);
+}
 [data-palette="cyber"] .quant-card,
 [data-palette="cyber"] main .bg-card.border,
 [data-palette="cyber"] main .rounded-2xl.border,
 [data-palette="cyber"] main .rounded-xl.border.bg-card {
-  background: rgba(24, 24, 27, 0.56);
+  background: rgba(16, 19, 26, 0.42);
   border-radius: 8px !important;
-  backdrop-filter: blur(14px) saturate(130%);
-  -webkit-backdrop-filter: blur(14px) saturate(130%);
-  border-color: rgba(255, 255, 255, 0.065);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 12px 36px -14px rgba(0, 0, 0, 0.65);
 }
 [data-palette="cyber"] .quant-card:hover,
 [data-palette="cyber"] main .bg-card.border:hover {
@@ -675,14 +699,14 @@ a {
 }
 .quant-topbar {
   background: var(--topbar-glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
   border-bottom: 1px solid var(--border);
 }
 [data-palette="cyber"] .quant-topbar {
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  border-bottom-color: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border-bottom-color: rgba(255, 255, 255, 0.1);
 }
 
 /* Active Nav & Tab Hairline Border (Uniform full border — zero single-side tab bar) */

@@ -46,7 +46,15 @@ export function summarizeRule(rule: Record<string, unknown>): string {
   }
   if (type === "indicator_threshold") {
     const op = RULE_OP_LABEL[String(rule.operator ?? "")] ?? String(rule.operator ?? "");
-    return `${ind}${period} ${op} ${String(rule.value ?? "")}`;
+    const rhsParams = (rule.rhs_params ?? {}) as Record<string, unknown>;
+    const rhsPeriod = rhsParams.period != null ? `(${rhsParams.period})` : "";
+    const rhs =
+      rule.value != null && rule.value !== ""
+        ? String(rule.value)
+        : rule.rhs_indicator
+          ? `${String(rule.rhs_indicator).toUpperCase()}${rhsPeriod}`
+          : "—";
+    return `${ind}${period} ${op} ${rhs}`;
   }
   if (type === "news_heat_filter") {
     return `热点热度 ${String(rule.operator ?? ">=")} ${String(rule.value ?? 55)}`;
