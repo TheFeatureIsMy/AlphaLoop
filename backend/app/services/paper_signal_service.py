@@ -856,6 +856,63 @@ class PaperSignalService:
             )
         pos.closed_at = datetime.now(timezone.utc)
 
+        # Real-time iPhone Bark + WS push for automatic SL / TP / Trailing Stop / Liquidation
+        if reason in ("take_profit", "stop_loss", "trailing_stop", "liquidation"):
+            try:
+                from app.services.notification_dispatcher import notify_trade_event_sync
+
+                sign = "+" if pos.pnl_usdt >= 0 else ""
+                side_cn = "空" if pos.side == "short" else "多"
+                if reason == "liquidation":
+                    title = f"🚨 逐仓强平 · {pos.symbol}"
+                    deep_link = "alphaloop://shield"
+                    sound = "alarm"
+                    level = "critical"
+                    ws_ch = "risk_alert"
+                elif reason == "take_profit":
+                    title = f"🎯 触发止盈 · {pos.symbol}"
+                    deep_link = "alphaloop://strategies"
+                    sound = "minuet"
+                    level = "timeSensitive"
+                    ws_ch = "signal_new"
+                elif reason == "trailing_stop":
+                    title = f"📈 移动止盈触发 · {pos.symbol}"
+                    deep_link = "alphaloop://strategies"
+                    sound = "minuet"
+                    level = "timeSensitive"
+                    ws_ch = "signal_new"
+                else:
+                    title = f"🛑 触发止损 · {pos.symbol}"
+                    deep_link = "alphaloop://shield"
+                    sound = "alarm"
+                    level = "timeSensitive"
+                    ws_ch = "risk_alert"
+
+                body = (
+                    f"{side_cn}仓｜入场 {pos.entry_price:.6g} → 平仓 {exit_price:.6g}｜"
+                    f"净盈亏 {sign}${pos.pnl_usdt:.2f} ({sign}{pos.pnl_pct:.2f}%)"
+                )
+                notify_trade_event_sync(
+                    self._db,
+                    pos.tenant_id,
+                    title=title,
+                    body=body,
+                    deep_link=deep_link,
+                    group="AlphaLoop-Trade",
+                    sound=sound,
+                    level=level,
+                    ws_channel=ws_ch,
+                    ws_payload={
+                        "symbol": pos.symbol,
+                        "direction": pos.side,
+                        "exit_reason": reason,
+                        "pnl_usdt": pos.pnl_usdt,
+                        "pnl_pct": pos.pnl_pct,
+                    },
+                )
+            except Exception as exc:
+                logger.debug("Auto-close push skipped for %s: %s", pos.symbol, exc)
+
         # Feed outcome back into ManipulationCaseRecord when originating from radar
         if pos.source_type == "manipulation_radar" and pos.case_id:
             try:

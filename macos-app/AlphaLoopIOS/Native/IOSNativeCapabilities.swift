@@ -183,10 +183,10 @@ final class IOSRealtimeSocket {
                 self.task = ws
                 ws.resume()
 
-                // Subscribe to live quant channels
+                // Subscribe to live quant channels (aligned with backend ws_manager channels)
                 let subPayload: [String: Any] = [
                     "action": "subscribe",
-                    "channels": ["kpi_update", "signal_new", "dryrun_status", "price_alert", "risk_alert"],
+                    "channels": ["kpi_update", "signal_new", "dryrun_status", "price_alert", "risk_alert", "notifications", "risk"],
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: subPayload),
                    let str = String(data: data, encoding: .utf8) {

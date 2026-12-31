@@ -606,7 +606,7 @@ class LiveDSLStrategyRunner:
         margin_mode: str = "cash",
     ) -> dict[str, Any]:
         if self._is_paper_mode(deployment):
-            return await self._paper.place_paper_order(
+            res = await self._paper.place_paper_order(
                 db,
                 tenant_id=deployment.tenant_id,
                 symbol=symbol,
@@ -620,20 +620,79 @@ class LiveDSLStrategyRunner:
                 leverage=leverage,
                 margin_mode=margin_mode,
             )
-        return await self._broker.place_order(
-            db,
-            tenant_id=deployment.tenant_id,
-            symbol=symbol,
-            side=side,
-            qty=qty,
-            order_type="market",
-            provider_name=deployment.broker_provider,
-            reduce_only=reduce_only,
-            stop_loss=stop_loss,
-            take_profit=take_profit,
-            leverage=leverage,
-            margin_mode=margin_mode,
-        )
+        else:
+            res = await self._broker.place_order(
+                db,
+                tenant_id=deployment.tenant_id,
+                symbol=symbol,
+                side=side,
+                qty=qty,
+                order_type="market",
+                provider_name=deployment.broker_provider,
+                reduce_only=reduce_only,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                leverage=leverage,
+                margin_mode=margin_mode,
+            )
+
+        # Real-time iPhone Bark + WebSocket push on every executed strategy trade
+        try:
+            from app.services.notification_dispatcher import notify_trade_event
+
+            mode_tag = "模拟" if self._is_paper_mode(deployment) else "实盘"
+            dep_name = (deployment.name or f"策略 #{deployment.id}").strip()
+            fill_px = float(res.get("fill_price") or price or 0.0)
+            px_str = f"{fill_px:.6g}" if fill_px > 0 else "-"
+            is_partial = bool(res.get("partial_close"))
+
+            if is_partial:
+                rpnl = float(res.get("realized_pnl") or 0.0)
+                rem = float(res.get("remaining_size_usdt") or 0.0)
+                sign = "+" if rpnl >= 0 else ""
+                title = f"🎯 阶梯止盈 · {symbol}"
+                body = f"[{mode_tag}] {dep_name}｜成交 {px_str}｜落袋 {sign}${rpnl:.2f}｜剩余 ${rem:.2f}"
+                ws_ch = "signal_new"
+            elif reduce_only:
+                rpnl = float(res.get("realized_pnl") or 0.0)
+                sign = "+" if rpnl >= 0 else ""
+                emoji = "✅" if rpnl >= 0 else "🔻"
+                title = f"{emoji} 策略平仓 · {symbol}"
+                body = f"[{mode_tag}] {dep_name}｜成交 {px_str}｜实现盈亏 {sign}${rpnl:.2f}"
+                ws_ch = "signal_new"
+            else:
+                dir_cn = "开空" if str(side).lower() in ("sell", "short") else "开多"
+                emoji = "⚡" if dir_cn == "开空" else "🚀"
+                notional = float(res.get("notional_usd") or (qty * fill_px) or 0.0)
+                lev_txt = f" · {leverage:g}x" if leverage and leverage > 1.0 else ""
+                sl_txt = f"｜SL {stop_loss:.6g}" if stop_loss else ""
+                tp_txt = f"｜TP {take_profit:.6g}" if take_profit else ""
+                title = f"{emoji} 策略{dir_cn} · {symbol}"
+                body = f"[{mode_tag}] {dep_name}｜价 {px_str}｜仓位 ${notional:.0f}{lev_txt}{sl_txt}{tp_txt}"
+                ws_ch = "signal_new"
+
+            await notify_trade_event(
+                db,
+                deployment.tenant_id,
+                title=title,
+                body=body,
+                deep_link="alphaloop://strategies",
+                group="AlphaLoop-Trade",
+                sound="minuet",
+                level="timeSensitive",
+                ws_channel=ws_ch,
+                ws_payload={
+                    "symbol": symbol,
+                    "direction": side,
+                    "deployment_id": deployment.id,
+                    "fill_price": fill_px,
+                    "reduce_only": reduce_only,
+                },
+            )
+        except Exception as exc:
+            logger.debug("Strategy trade notification skipped for %s: %s", symbol, exc)
+
+        return res
 
     @staticmethod
     def _record_cycle_heartbeat(payload: dict[str, Any]) -> None:

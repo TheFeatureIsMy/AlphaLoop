@@ -156,6 +156,7 @@ _ENV_PROVIDER_MAP: dict[str, tuple[str, str, str, dict[str, str]]] = {
     "OPENROUTER_API_KEY": ("llm", "openrouter", "api_key", {"base_url": "https://openrouter.ai/api/v1", "model": "anthropic/claude-sonnet-4"}),
     "PACKYAPI_API_KEY": ("llm", "packyapi", "api_key", {"base_url": "https://www.packyapi.ai/v1", "model": "claude-sonnet-5-5", "group": "default"}),
     "DINGTALK_WEBHOOK": ("notification", "dingtalk", "webhook_url", {"msg_type": "markdown"}),
+    "BARK_URL": ("notification", "bark", "bark_url", {"group": "AlphaLoop", "sound": "minuet", "level": "timeSensitive"}),
     "WECOM_WEBHOOK": ("notification", "wecom", "webhook_url", {"msg_type": "markdown"}),
     "DISCORD_WEBHOOK": ("notification", "discord", "webhook_url", {}),
     "TELEGRAM_BOT_TOKEN": ("notification", "telegram", "bot_token", {"dry_run": False}),

@@ -60,6 +60,7 @@ import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 const CHANNEL_LABELS: Record<string, string> = {
+  bark: "Bark (iPhone)",
   wecom: "企业微信",
   dingtalk: "钉钉",
   telegram: "Telegram",

@@ -265,23 +265,31 @@ final class IOSAppEnvironment {
     private func wireNativeCallbacks() {
         realtimeSocket.onChannelEvent = { [weak self] channel, payload in
             guard let self else { return }
-            if channel == "signal_new" {
-                let sym = (payload["symbol"] as? String) ?? "新标的"
+            if channel == "signal_new" || channel == "notifications" {
+                let title = (payload["title"] as? String)
+                    ?? "AlphaLoop 新机会 · \((payload["symbol"] as? String) ?? "实时信号")"
                 let dir = (payload["direction"] as? String)?.uppercased() ?? "SIGNAL"
+                let body = (payload["message"] as? String)
+                    ?? "方向 \(dir)，点击查看触发依据并一键跟单。"
+                let link = (payload["deep_link"] as? String) ?? "alphaloop://strategies"
                 self.unreadSignalsCount += 1
                 self.notificationManager.postLocalNotification(
-                    title: "AlphaLoop 新机会 · \(sym)",
-                    body: "方向 \(dir)，点击查看触发依据并一键跟单。",
-                    deepLink: "alphaloop://opportunities"
+                    title: title,
+                    body: body,
+                    deepLink: link
                 )
-            } else if channel == "risk_alert" || channel == "price_alert" {
-                let title = (payload["title"] as? String) ?? "AlphaLoop 实时告警"
-                let msg = (payload["message"] as? String) ?? (payload["symbol"] as? String) ?? "触发规则阈值"
+            } else if channel == "risk_alert" || channel == "risk" || channel == "price_alert" {
+                let isRisk = channel == "risk_alert" || channel == "risk"
+                let title = (payload["title"] as? String) ?? (isRisk ? "AlphaLoop 风控告警" : "AlphaLoop 价格告警")
+                let msg = (payload["message"] as? String)
+                    ?? (payload["event_type"] as? String)
+                    ?? (payload["symbol"] as? String)
+                    ?? "触发规则阈值"
                 self.notificationManager.postLocalNotification(
                     title: title,
                     body: msg,
-                    deepLink: channel == "risk_alert" ? "alphaloop://shield" : "alphaloop://opportunities",
-                    isCritical: channel == "risk_alert"
+                    deepLink: isRisk ? "alphaloop://shield" : "alphaloop://opportunities",
+                    isCritical: isRisk
                 )
             }
         }

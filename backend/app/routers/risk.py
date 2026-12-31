@@ -45,11 +45,28 @@ def evaluate_risk(body: RiskRuleEvaluationRequest, db: Session = Depends(get_db)
     status = "triggered" if created else "clear"
     if created and not body.dry_run:
         try:
+            ev_type = candidates[0].get("event_type", "unknown") if candidates else "unknown"
+            ev_sev = candidates[0].get("severity", "medium") if candidates else "medium"
+            ev_msg = candidates[0].get("message", f"触发风控规则：{ev_type}") if candidates else "触发风控规则"
             asyncio.create_task(ws_manager.broadcast("risk", {
                 "type": "risk_event",
-                "event_type": candidates[0].get("event_type", "unknown") if candidates else "unknown",
-                "severity": candidates[0].get("severity", "medium") if candidates else "medium",
+                "event_type": ev_type,
+                "severity": ev_sev,
             }))
+            from app.services.notification_dispatcher import notify_trade_event
+
+            asyncio.create_task(notify_trade_event(
+                None,
+                None,
+                title=f"🛡️ 风控告警 · {ev_type}",
+                body=f"[{ev_sev.upper()}] {ev_msg}",
+                deep_link="alphaloop://shield",
+                group="AlphaLoop-Risk",
+                sound="alarm",
+                level="critical" if ev_sev in ("high", "critical") else "timeSensitive",
+                ws_channel="risk_alert",
+                ws_payload={"event_type": ev_type, "severity": ev_sev},
+            ))
         except Exception:
             pass
     return RiskRuleEvaluationResponse(status=status, created_events=created, dry_run=body.dry_run)

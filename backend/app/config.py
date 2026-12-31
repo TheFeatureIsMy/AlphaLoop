@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     session_retention_days: int = 30
     session_cleanup_interval_hours: int = 0
     public_base_url: str = "http://localhost:5173"
+    bark_url: str = ""
     smtp_host: str | None = None
     smtp_port: int = 587
     smtp_username: str | None = None

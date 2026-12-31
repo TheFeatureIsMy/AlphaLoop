@@ -32,7 +32,7 @@ SIGNAL_PUSH_CATEGORY = "notifications"
 
 SUPPORTED_MARKETS = ("crypto", "us_stock", "hk_stock", "a_share")
 VALID_MODES = ("instant", "daily", "instant_and_daily", "off")
-KNOWN_NOTIFICATION_CHANNELS = ("wecom", "dingtalk", "telegram", "webhook", "discord", "wxpusher", "email")
+KNOWN_NOTIFICATION_CHANNELS = ("bark", "wecom", "dingtalk", "telegram", "webhook", "discord", "wxpusher", "email")
 
 MARKET_EXECUTION_CAPABILITIES: dict[str, dict[str, Any]] = {
     "crypto": {

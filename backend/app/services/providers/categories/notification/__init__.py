@@ -8,6 +8,7 @@ from app.services.providers.categories.notification.webhook import WebhookProvid
 from app.services.providers.categories.notification.dingtalk import DingTalkProvider
 from app.services.providers.categories.notification.wecom import WeComProvider
 from app.services.providers.categories.notification.wxpusher import WxPusherProvider
+from app.services.providers.categories.notification.bark import BarkProvider
 
 
 for _cls in (
@@ -18,5 +19,6 @@ for _cls in (
     DingTalkProvider,
     WeComProvider,
     WxPusherProvider,
+    BarkProvider,
 ):
     registry.register(_cls)

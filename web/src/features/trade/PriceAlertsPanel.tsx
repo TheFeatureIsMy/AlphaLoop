@@ -27,6 +27,7 @@ const ALERT_CONDITIONS: Array<{ id: PriceAlertRuleItem["condition_type"]; label:
 
 const ALERT_CHANNELS = [
   { id: "inbox", label: "站内通知" },
+  { id: "bark", label: "Bark (iPhone)" },
   { id: "dingtalk", label: "钉钉" },
   { id: "wecom", label: "企业微信" },
   { id: "wxpusher", label: "WxPusher" },
@@ -49,7 +50,7 @@ export function PriceAlertsPanel({ initialSymbol }: { initialSymbol: string }) {
   const [cond, setCond] = useState<PriceAlertRuleItem["condition_type"]>("price_above");
   const [threshold, setThreshold] = useState("");
   const [note, setNote] = useState("");
-  const [channels, setChannels] = useState<string[]>(["inbox", "dingtalk"]);
+  const [channels, setChannels] = useState<string[]>(["inbox", "bark"]);
 
   useEffect(() => {
     if (initialSymbol) setSymbol(initialSymbol);

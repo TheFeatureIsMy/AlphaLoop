@@ -118,7 +118,19 @@ class AlertEngineService:
     ) -> list[dict[str, Any]]:
         import urllib.parse
 
-        from app.services.notification_dispatcher import build_app_url
+        from app.services.notification_dispatcher import build_app_url, resolve_bark_url_for_tenant
+
+        # Broadcast live price_alert over WebSocket for foreground iOS/Web clients
+        try:
+            from app.routers.websocket import manager as ws_manager
+
+            await ws_manager.broadcast(
+                "price_alert",
+                {"title": title, "message": body, "symbol": symbol or ""},
+                tenant_id=tenant_id,
+            )
+        except Exception:
+            pass
 
         results: list[dict[str, Any]] = []
         cfg_svc = ProviderConfigService()
@@ -139,10 +151,29 @@ class AlertEngineService:
             if alerts_url:
                 buttons.append({"title": "查看告警中心", "actionURL": alerts_url})
 
+        bark_dispatched = False
         for ch in channels:
             ch_low = str(ch).strip().lower()
             if ch_low == "inbox":
                 results.append({"channel": "inbox", "ok": True})
+                continue
+            if ch_low == "bark":
+                bark_url, bark_cfg = resolve_bark_url_for_tenant(db, tenant_id)
+                adapter = registry.get(ProviderCategory.NOTIFICATION, "bark")
+                if not bark_url or adapter is None:
+                    results.append({"channel": "bark", "ok": False, "error": "provider_not_configured"})
+                    continue
+                ok, _, err = await adapter.send_message(
+                    {"bark_url": bark_url},
+                    bark_cfg,
+                    title=title,
+                    markdown_text=body,
+                    url="alphaloop://opportunities",
+                    group="AlphaLoop-Alert",
+                    level="timeSensitive",
+                )
+                bark_dispatched = True
+                results.append({"channel": "bark", "ok": bool(ok), **({"error": err} if err else {})})
                 continue
             row = by_name.get(ch_low)
             if row is None:
@@ -180,6 +211,27 @@ class AlertEngineService:
                 results.append({"channel": ch_low, "ok": bool(ok), **({"error": err} if err else {})})
             except Exception as exc:
                 results.append({"channel": ch_low, "ok": False, "error": str(exc)[:160]})
+
+        # Auto-mirror triggered alerts to iPhone via Bark whenever Bark is configured (and not already sent)
+        import os
+
+        if not bark_dispatched and not os.environ.get("PYTEST_CURRENT_TEST"):
+            bark_url, bark_cfg = resolve_bark_url_for_tenant(db, tenant_id)
+            adapter = registry.get(ProviderCategory.NOTIFICATION, "bark")
+            if bark_url and adapter is not None:
+                try:
+                    ok, _, err = await adapter.send_message(
+                        {"bark_url": bark_url},
+                        bark_cfg,
+                        title=title,
+                        markdown_text=body,
+                        url="alphaloop://opportunities",
+                        group="AlphaLoop-Alert",
+                        level="timeSensitive",
+                    )
+                    results.append({"channel": "bark", "ok": bool(ok), **({"error": err} if err else {})})
+                except Exception as exc:
+                    results.append({"channel": "bark", "ok": False, "error": str(exc)[:160]})
         return results
 
     async def run_cycle(self) -> dict[str, int]:

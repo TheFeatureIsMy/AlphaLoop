@@ -123,6 +123,20 @@ jobs:
           rsync -az --exclude='*.sqlite*' --exclude='logs/*' --exclude='data/*' -e "ssh $SSH_OPTS" freqtrade/user_data/ "$TARGET:/opt/alphaloop/freqtrade/user_data/"
           rsync -az --exclude='.venv' --exclude='__pycache__' --exclude='data/*.db*' --exclude='.env' -e "ssh $SSH_OPTS" backend/app/ "$TARGET:/opt/alphaloop/backend/app/"
 
+      - name: Sync BARK_URL into ECS .env (if configured in production secrets)
+        env:
+          BARK_URL_SECRET: ${{ secrets.BARK_URL }}
+        run: |
+          if [ -n "${BARK_URL_SECRET}" ]; then
+            SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+            TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
+            printf '%s' "${BARK_URL_SECRET}" | ssh $SSH_OPTS "$TARGET" \
+              "python3 -c 'import pathlib, sys; val = sys.stdin.read().strip(); p = pathlib.Path(\"/opt/alphaloop/.env\"); lines = p.read_text().splitlines() if p.exists() else []; out = [l for l in lines if not l.startswith(\"BARK_URL=\")]; out.append(f\"BARK_URL={val}\"); p.write_text(\"\\n\".join(out) + \"\\n\")'"
+            echo "Synced BARK_URL into ECS .env"
+          else
+            echo "BARK_URL secret not set; skipping .env sync"
+          fi
+
       - name: Pull image & execute zero-downtime release with auto-rollback
         run: |
           SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
