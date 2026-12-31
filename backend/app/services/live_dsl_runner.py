@@ -614,6 +614,7 @@ class LiveDSLStrategyRunner:
         reduce_only: bool,
         leverage: float = 1.0,
         margin_mode: str = "cash",
+        authoritative_price: bool = False,
     ) -> dict[str, Any]:
         if self._is_paper_mode(deployment):
             res = await self._paper.place_paper_order(
@@ -629,6 +630,7 @@ class LiveDSLStrategyRunner:
                 reduce_only=reduce_only,
                 leverage=leverage,
                 margin_mode=margin_mode,
+                authoritative_price=authoritative_price,
             )
         else:
             res = await self._broker.place_order(

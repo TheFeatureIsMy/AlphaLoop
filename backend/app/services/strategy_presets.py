@@ -1237,9 +1237,7 @@ CRYPTO_ADAPTIVE_DNA_V3_1H_DSL: dict[str, Any] = {
     "position_sizing": {"type": "fixed_pct", "position_pct": 0.1667},
     "risk": {
         "stoploss": -0.08,
-        "trailing_stop": True,
-        "trailing_stop_positive": 0.06,
-        "trailing_stop_positive_offset": 0.12,
+        "trailing_stop": False,
         "max_open_trades": 6,
         "leverage": 2.0,
     },

@@ -26,6 +26,7 @@ from app.services.paper_signal_service import (
     calc_liquidation_price,
     clear_funding_ledger,
     get_position_funding_usdt,
+    round_price,
     transfer_partial_funding_usdt,
 )
 from app.services.system_settings import SystemSettingsService
@@ -324,23 +325,26 @@ class PaperBrokerService:
         reduce_only: bool = False,
         leverage: float | None = None,
         margin_mode: str | None = None,
+        authoritative_price: bool = False,
     ) -> dict[str, Any]:
         clean_sym = symbol.strip().upper()
         clean_side = "short" if str(side).lower() in ("sell", "short") else "long"
         clean_order_type = "limit" if str(order_type).lower() == "limit" else "market"
 
-        # Fetch live market quote when available
-        market_price = 0.0
-        try:
-            q = await market_data_bus.get_quote(clean_sym)
-            if q and float(q.get("price") or 0) > 0:
-                market_price = float(q["price"])
-        except Exception:
-            market_price = 0.0
-
         explicit_limit = float(limit_price) if limit_price and float(limit_price) > 0 else 0.0
         if clean_order_type == "limit" and explicit_limit <= 0:
             raise ValueError("Limit order requires a positive limit_price")
+
+        # Fetch live market quote unless caller already supplied an authoritative Futures price
+        # (prevents Spot-vs-Futures basis distortion on squeezed perpetuals with negative funding).
+        market_price = 0.0
+        if not (authoritative_price and explicit_limit > 0 and clean_order_type == "market"):
+            try:
+                q = await market_data_bus.get_quote(clean_sym)
+                if q and float(q.get("price") or 0) > 0:
+                    market_price = float(q["price"])
+            except Exception:
+                market_price = 0.0
 
         # Determine whether a limit order rests on the book as `pending` or executes immediately
         is_pending_limit = False
@@ -537,14 +541,14 @@ class PaperBrokerService:
         est_liq = calc_liquidation_price(clean_side, exec_price, eff_leverage)
 
         sl = (
-            round(float(stop_loss), 6)
+            round_price(float(stop_loss))
             if (stop_loss and float(stop_loss) > 0)
-            else (round(exec_price * 0.97, 6) if clean_side == "long" else round(exec_price * 1.03, 6))
+            else (round_price(exec_price * 0.97) if clean_side == "long" else round_price(exec_price * 1.03))
         )
         tp = (
-            round(float(take_profit), 6)
+            round_price(float(take_profit))
             if (take_profit and float(take_profit) > 0)
-            else (round(exec_price * 1.06, 6) if clean_side == "long" else round(exec_price * 0.94, 6))
+            else (round_price(exec_price * 1.06) if clean_side == "long" else round_price(exec_price * 0.94))
         )
 
         # Ensure parent SignalIdentity row exists so PostgreSQL FK constraint is satisfied

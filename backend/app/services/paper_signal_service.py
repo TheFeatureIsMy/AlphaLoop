@@ -40,6 +40,18 @@ _CRYPTO_FUNDING_CACHE_MAP: dict[str, float] = {}
 _CRYPTO_FUNDING_TTL_S: float = 300.0
 
 
+def round_price(price: float) -> float:
+    """Preserve precision for micro-cap crypto prices (<$0.001) while keeping normal prices clean."""
+    p = float(price)
+    if p <= 0:
+        return 0.0
+    if p < 0.001:
+        return round(p, 10)
+    if p < 1.0:
+        return round(p, 8)
+    return round(p, 6)
+
+
 def apply_execution_slippage(
     price: float,
     side: str,
@@ -50,13 +62,13 @@ def apply_execution_slippage(
 ) -> float:
     """Apply realistic adverse market slippage; maker/limit fills suffer 0 slippage."""
     if price <= 0 or is_maker:
-        return round(float(price), 6)
+        return round_price(float(price))
     slip = PAPER_SLIPPAGE_RATE if slippage_rate is None else max(0.0, float(slippage_rate))
     if slip <= 0:
-        return round(float(price), 6)
+        return round_price(float(price))
     is_buy = (side == "long" and is_entry) or (side == "short" and not is_entry)
     adj = price * (1.0 + slip) if is_buy else price * (1.0 - slip)
-    return round(max(1e-8, adj), 6)
+    return round_price(max(1e-10, adj))
 
 
 def calc_liquidation_price(side: str, entry_price: float, leverage: float) -> float | None:
@@ -64,8 +76,8 @@ def calc_liquidation_price(side: str, entry_price: float, leverage: float) -> fl
     if entry_price <= 0 or leverage <= 1.0:
         return None
     if side == "short":
-        return round(entry_price * (1.0 + 0.9 / leverage), 6)
-    return round(max(0.0, entry_price * (1.0 - 0.9 / leverage)), 6)
+        return round_price(entry_price * (1.0 + 0.9 / leverage))
+    return round_price(max(0.0, entry_price * (1.0 - 0.9 / leverage)))
 
 
 def _funding_setting_key(tenant_id: int | None) -> str:
@@ -454,7 +466,7 @@ class PaperSignalService:
                         else (val > price if is_sl else val < price)
                     )
                     if valid:
-                        return round(val, 6)
+                        return round_price(val)
                 elif isinstance(raw_val, str) and "%" not in raw_val:
                     try:
                         val = float(raw_val.strip().lstrip("$¥"))
@@ -465,13 +477,13 @@ class PaperSignalService:
                                 else (val > price if is_sl else val < price)
                             )
                             if valid:
-                                return round(val, 6)
+                                return round_price(val)
                     except ValueError:
                         pass
             pct = _parse_pct(raw_val, default_pct)
             if side == "short":
-                return round(price * (1.0 + pct if is_sl else 1.0 - pct), 6)
-            return round(price * (1.0 - pct if is_sl else 1.0 + pct), 6)
+                return round_price(price * (1.0 + pct if is_sl else 1.0 - pct))
+            return round_price(price * (1.0 - pct if is_sl else 1.0 + pct))
 
         stop_loss = _resolve_level(trig.get("stop_loss") or struct.get("stop_loss"), 0.03, is_sl=True)
         take_profit = _resolve_level(trig.get("take_profit") or struct.get("take_profit"), 0.06, is_sl=False)
@@ -660,6 +672,11 @@ class PaperSignalService:
             deps = self._db.query(StrategyDeployment).filter(StrategyDeployment.id.in_(dep_ids)).all()
             for d in deps:
                 dsl = d.dsl_snapshot if isinstance(d.dsl_snapshot, dict) else {}
+                # Multi-engine / custom-exit profiles manage per-position trailing stops directly
+                # and must not be overridden by a uniform global Paper trailing stop.
+                eng_profile = str(dsl.get("engine_profile") or "").strip().lower()
+                if eng_profile in ("apex_512_monster_4h", "adaptive_dna_v3_1h"):
+                    continue
                 risk = dsl.get("risk") if isinstance(dsl.get("risk"), dict) else {}
                 if not risk.get("trailing_stop"):
                     continue
@@ -790,11 +807,11 @@ class PaperSignalService:
             signed_ret = -raw_ret if pos.side == "short" else raw_ret
             if signed_ret >= offset:
                 if pos.side == "long":
-                    cand_sl = round(peak_px * (1.0 - dist), 6)
+                    cand_sl = round_price(peak_px * (1.0 - dist))
                     if pos.stop_loss is None or cand_sl > pos.stop_loss:
                         pos.stop_loss = cand_sl
                 else:
-                    cand_sl = round(peak_px * (1.0 + dist), 6)
+                    cand_sl = round_price(peak_px * (1.0 + dist))
                     if pos.stop_loss is None or cand_sl < pos.stop_loss:
                         pos.stop_loss = cand_sl
 

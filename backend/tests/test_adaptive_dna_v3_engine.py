@@ -10,6 +10,7 @@ import pytest
 from app.domain.paper_signal import PaperSignalPosition
 from app.models.v3_execution import StrategyDeployment
 from app.services.adaptive_dna_v3_engine import (
+    _funding_window_mins,
     classify_macro_regime,
     compute_bandit_weight,
     compute_dd_multiplier,
@@ -19,6 +20,13 @@ from app.services.adaptive_dna_v3_engine import (
 )
 from app.services.dsl_validator import DSLValidator
 from app.services.live_dsl_runner import LiveDSLStrategyRunner
+from app.services.paper_signal_service import (
+    PaperSignalService,
+    apply_execution_slippage,
+    calc_liquidation_price,
+    round_price,
+)
+from app.services.providers.categories.cex.paper import PaperBrokerService
 from app.services.strategy_presets import (
     CRYPTO_ADAPTIVE_DNA_V3_1H_DSL,
     CRYPTO_CORE_SATELLITE_PRESETS,
@@ -63,9 +71,96 @@ def test_preset_and_dsl_validation():
     assert CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["engine_profile"] == "adaptive_dna_v3_1h"
     assert CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["risk"]["leverage"] == 2.0
     assert CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["risk"]["max_open_trades"] == 6
+    assert CRYPTO_ADAPTIVE_DNA_V3_1H_DSL["risk"]["trailing_stop"] is False
     report = DSLValidator().validate(CRYPTO_ADAPTIVE_DNA_V3_1H_DSL)
     assert report.valid is True
     assert report.error_count == 0
+
+
+def test_funding_window_mins_exact_timestamps_across_intervals():
+    now_ms = 1_700_000_000_000
+    h = 3_600_000
+    # Mix of 1h, 4h, 8h funding settlements plus a stale 50h-old -95bp outlier
+    fr_hist = [
+        (now_ms - 50 * h, -95.0),  # stale (>36h) — MUST be ignored!
+        (now_ms - 30 * h, -28.0),  # inside 36h, outside 24h
+        (now_ms - 18 * h, -14.0),  # inside 24h
+        (now_ms - 4 * h, -6.0),    # inside 24h
+        (now_ms - 1 * h, -3.0),    # 1h settlement coin
+    ]
+    min_24h, min_36h = _funding_window_mins(fr_hist, cur_fb_bps=-2.0, now_ts_ms=now_ms)
+    assert min_24h == pytest.approx(-14.0)
+    assert min_36h == pytest.approx(-28.0)
+
+
+def test_micro_cap_price_precision_and_no_global_trailing_override(session):
+    # Micro-cap meme prices (<$0.001) must never truncate SL/slippage/liquidation to 0 or entry
+    px = 0.0000045
+    entry_px = apply_execution_slippage(px, "long", is_entry=True)
+    assert entry_px > px
+    sl_px = round_price(entry_px * 0.93)
+    assert 0.0 < sl_px < entry_px
+    liq_px = calc_liquidation_price("long", entry_px, 2.0)
+    assert liq_px is not None and 0.0 < liq_px < sl_px
+
+    tiny_px = 0.00000042
+    assert apply_execution_slippage(tiny_px, "short", is_entry=True) > 0.0
+
+    # Even if a legacy live DB snapshot has trailing_stop=True, Paper MTM must not override
+    # per-engine trailing stops on adaptive_dna_v3_1h or apex_512_monster_4h.
+    legacy_dsl = dict(CRYPTO_ADAPTIVE_DNA_V3_1H_DSL)
+    legacy_dsl["risk"] = {**legacy_dsl["risk"], "trailing_stop": True}
+    dep = StrategyDeployment(
+        name="Legacy Trailing Guard",
+        symbols=[],
+        timeframe="1h",
+        broker_provider="paper",
+        execution_mode="paper",
+        status="active",
+        capital_budget=1000.0,
+        dsl_snapshot=legacy_dsl,
+    )
+    session.add(dep)
+    session.commit()
+    session.refresh(dep)
+
+    dummy_pos = PaperSignalPosition(
+        symbol="ETH/USDT",
+        side="long",
+        source_type=f"deployment:{dep.id}",
+        entry_price=3000.0,
+        current_price=3000.0,
+        size_usdt=500.0,
+        status="open",
+    )
+    cfg_map = PaperSignalService(session)._load_deployment_trailing_configs([dummy_pos])
+    assert cfg_map == {}
+
+
+@pytest.mark.asyncio
+async def test_authoritative_futures_price_ignores_spot_basis_quote(session):
+    broker = PaperBrokerService()
+    # Spot quote is 5% higher than Futures price on a squeezed negative-funding coin
+    with patch(
+        "app.services.providers.categories.cex.paper.market_data_bus.get_quote",
+        new=AsyncMock(return_value={"symbol": "SQZ/USDT", "price": 1.05}),
+    ):
+        res = await broker.place_paper_order(
+            session,
+            tenant_id=None,
+            symbol="SQZ/USDT",
+            side="buy",
+            qty=100.0,
+            limit_price=1.00,
+            stop_loss=0.93,
+            take_profit=1.28,
+            source_type="deployment:99",
+            leverage=2.0,
+            margin_mode="isolated",
+            authoritative_price=True,
+        )
+    # Must fill near Futures 1.00 (+5bp slippage = 1.0005), NOT Spot 1.05!
+    assert float(res["fill_price"]) == pytest.approx(1.0005, abs=1e-4)
 
 
 def test_macro_regime_classifier_and_multipliers():
@@ -207,24 +302,31 @@ async def test_live_dsl_runner_dispatches_adaptive_dna_v3_and_executes(session):
 
     fake_tickers = {
         "BTCUSDT": {"last": 95_000.0, "qv_24h": 5e9, "chg_24h_pct": 1.0},
+        "ETHUSDT": {"last": 3_400.0, "qv_24h": 2e9, "chg_24h_pct": 11.5},
         "MONSTERUSDT": {"last": 1.50, "qv_24h": 80_000_000.0, "chg_24h_pct": 48.0},
     }
-    fake_fr = {"BTCUSDT": 0.0001, "MONSTERUSDT": -0.0012}  # -12bp
-    fake_onboard = {"BTCUSDT": 1_570_000_000_000, "MONSTERUSDT": 1_700_000_000_000}
+    fake_fr = {"BTCUSDT": 0.0001, "ETHUSDT": 0.0001, "MONSTERUSDT": -0.0012}  # -12bp
+    fake_onboard = {
+        "BTCUSDT": 1_570_000_000_000,
+        "ETHUSDT": 1_570_000_000_000,
+        "MONSTERUSDT": 1_700_000_000_000,
+    }
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
     with (
-        patch("app.services.providers.categories.cex.paper.market_data_bus.get_quote", new=AsyncMock(return_value=None)),
-        patch("app.services.adaptive_dna_v3_engine._fetch_binance_fapi_batch_sync", return_value={"tickers": fake_tickers, "funding": fake_fr}),
+        patch("app.services.providers.categories.cex.paper.market_data_bus.get_quote", new=AsyncMock(return_value={"price": 9.99})),
+        patch("app.services.adaptive_dna_v3_engine._fetch_binance_fapi_batch_sync", return_value={"tickers": {"MONSTERUSDT": fake_tickers["MONSTERUSDT"]}, "all_crypto_tickers": fake_tickers, "funding": fake_fr}),
         patch("app.services.adaptive_dna_v3_engine._fetch_binance_onboard_map_sync", return_value=fake_onboard),
         patch("app.services.adaptive_dna_v3_engine._fetch_btc_1d_stats_sync", return_value={"btc_1d_pct": 1.2, "btc_7d_pct": 4.5}),
         patch("app.services.adaptive_dna_v3_engine._fetch_binance_1h_df_sync", return_value=df_sqz),
-        patch("app.services.adaptive_dna_v3_engine._fetch_recent_funding_history_sync", return_value=[-15.0, -14.0, -12.0]),
+        patch("app.services.adaptive_dna_v3_engine._fetch_recent_funding_history_sync", return_value=[(now_ms - 8 * 3_600_000, -15.0), (now_ms - 4 * 3_600_000, -14.0)]),
     ):
         res = await LiveDSLStrategyRunner().evaluate_deployment(session, dep)
         session.commit()
 
     assert res["engine_profile"] == "adaptive_dna_v3_1h"
-    assert res["open_positions"] == 1
+    assert res["universe_size"] == 3  # Includes BTC/ETH/MONSTER from all_crypto_tickers
+    assert res["open_positions"] >= 1
     assert any(
         a["action"] == "entry"
         and a["symbol"] == "MONSTER/USDT"
@@ -240,5 +342,7 @@ async def test_live_dsl_runner_dispatches_adaptive_dna_v3_and_executes(session):
         .one()
     )
     assert open_row.side == "long"
+    # Filled near Futures 1.50 (+5bp slippage = 1.50075, not poisoned by mocked Spot 9.99!)
+    assert float(open_row.entry_price) == pytest.approx(1.50075, abs=1e-4)
     assert float(open_row.stop_loss) < float(open_row.entry_price)
     assert float(open_row.take_profit) > float(open_row.entry_price)

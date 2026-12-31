@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.models.v3_execution import StrategyDeployment
 from app.services.account_risk_firewall import AccountRiskFirewall
+from app.services.paper_signal_service import round_price
 from app.services.risk_rules_service import RiskRulesService
 from app.services.system_trust import client_ssl_context
 
@@ -302,7 +303,7 @@ def evaluate_apex_position_step(
     for idx, (g_thr, frac) in enumerate(rungs):
         if not lad_done[idx] and ((peak_h - ep) / ep) >= g_thr:
             lad_done[idx] = True
-            fill_px = round(ep * (1.0 + g_thr), 6)
+            fill_px = round_price(ep * (1.0 + g_thr))
             ladder_fills.append({"rung_idx": idx, "gain_thr": g_thr, "fraction": frac, "fill_price": fill_px})
             if g_thr >= 1.5:
                 be_lock = True
@@ -427,25 +428,31 @@ def _fetch_binance_fapi_batch_sync() -> dict[str, Any]:
                 continue
 
     ticker_map: dict[str, dict[str, float]] = {}
+    all_crypto_tickers: dict[str, dict[str, float]] = {}
+    _stables = {"USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "BUSDUSDT", "USDEUSDT"}
     if isinstance(tickers, list):
         for t in tickers:
             sym = str(t.get("symbol") or "").upper()
-            if not sym.endswith("USDT") or sym in APEX_EXCLUDED_SYMBOLS:
+            if not sym.endswith("USDT") or sym in _stables:
                 continue
             # Strictly exclude all 269+ Binance TradFi stock/commodity/FX/Pre-IPO contracts (e.g. CYPHUSDT, TSLAUSDT)
             if crypto_perp_set and sym not in crypto_perp_set:
                 continue
             try:
-                ticker_map[sym] = {
+                rec = {
                     "last": float(t.get("lastPrice") or 0.0),
                     "qv_24h": float(t.get("quoteVolume") or 0.0),
                     "chg_24h_pct": float(t.get("priceChangePercent") or 0.0),
                 }
+                all_crypto_tickers[sym] = rec
+                if sym not in APEX_EXCLUDED_SYMBOLS:
+                    ticker_map[sym] = rec
             except (TypeError, ValueError):
                 continue
 
     payload = {
         "tickers": ticker_map,
+        "all_crypto_tickers": all_crypto_tickers,
         "funding": fr_map,
         "marks": mark_map,
         "spot_set": spot_set,
@@ -749,6 +756,7 @@ class ApexMonsterEngine:
                         reduce_only=True,
                         leverage=eff_leverage,
                         margin_mode=eff_margin_mode,
+                        authoritative_price=True,
                     )
                     rem_qty = max(0.0, round(rem_qty - trim_qty, 8))
                     held["qty"] = rem_qty
@@ -788,7 +796,7 @@ class ApexMonsterEngine:
                 else:
                     q_be = q_be.filter(PaperSignalPosition.tenant_id.is_(None))
                 for pos_row in q_be.all():
-                    be_px = round(float(pos_row.entry_price or st["entry_price"]), 6)
+                    be_px = round_price(float(pos_row.entry_price or st["entry_price"]))
                     if pos_row.stop_loss is None or float(pos_row.stop_loss) < be_px:
                         pos_row.stop_loss = be_px
                 db.flush()
@@ -814,6 +822,7 @@ class ApexMonsterEngine:
                         reduce_only=True,
                         leverage=eff_leverage,
                         margin_mode=eff_margin_mode,
+                        authoritative_price=True,
                     )
                     deployment.total_orders = int(deployment.total_orders or 0) + 1
                     if isinstance(res, dict) and res.get("realized_pnl") is not None:
@@ -936,9 +945,9 @@ class ApexMonsterEngine:
                 if qty <= 0:
                     continue
 
-                sl_px = round(exec_px * (1.0 - sl_pct), 6)
+                sl_px = round_price(exec_px * (1.0 - sl_pct))
                 # Set hard TP ceiling at 55x so intrabar MTM never prematurely caps a 10x-50x monster
-                tp_px = round(exec_px * 55.0, 6)
+                tp_px = round_price(exec_px * 55.0)
                 last_sig_label = f"entry_long:{sym}"
 
                 if dry_evaluate:
@@ -972,6 +981,7 @@ class ApexMonsterEngine:
                         reduce_only=False,
                         leverage=eff_leverage,
                         margin_mode=eff_margin_mode,
+                        authoritative_price=True,
                     )
                     fill_px = float((res or {}).get("fill_price") or exec_px)
                     actual_notional = float((res or {}).get("notional_usd") or notional_usd)

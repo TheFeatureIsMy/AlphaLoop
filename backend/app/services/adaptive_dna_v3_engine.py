@@ -33,6 +33,7 @@ from app.services.apex_monster_engine import (
     _to_slash_symbol,
     is_pure_crypto_fapi_symbol_info,
 )
+from app.services.paper_signal_service import round_price
 from app.services.risk_rules_service import RiskRulesService
 
 logger = logging.getLogger(__name__)
@@ -463,9 +464,9 @@ def evaluate_position_step(
         if candidate_sl_ret > cur_sl_ret + 0.05:
             cur_sl_ret = candidate_sl_ret
             if is_long:
-                new_stop_loss = round(ep * (1.0 + cur_sl_ret / 100.0), 6)
+                new_stop_loss = round_price(ep * (1.0 + cur_sl_ret / 100.0))
             else:
-                new_stop_loss = round(ep * (1.0 - cur_sl_ret / 100.0), 6)
+                new_stop_loss = round_price(ep * (1.0 - cur_sl_ret / 100.0))
 
     st["best_fav_pct"] = round(best_fav, 3)
     st["cur_sl_ret"] = round(cur_sl_ret, 3)
@@ -555,7 +556,7 @@ def _fetch_btc_1d_stats_sync() -> dict[str, float]:
     return _BTC_1D_STATS or {"btc_1d_pct": 0.0, "btc_7d_pct": 0.0}
 
 
-def _fetch_binance_1h_df_sync(bsym: str, limit: int = 100) -> pd.DataFrame | None:
+def _fetch_binance_1h_df_sync(bsym: str, limit: int = 200) -> pd.DataFrame | None:
     rows = _http_get_json(
         f"https://fapi.binance.com/fapi/v1/klines?symbol={bsym}&interval=1h&limit={limit}",
         timeout_s=8.0,
@@ -582,21 +583,47 @@ def _fetch_binance_1h_df_sync(bsym: str, limit: int = 100) -> pd.DataFrame | Non
     return pd.DataFrame(parsed) if len(parsed) >= 80 else None
 
 
-def _fetch_recent_funding_history_sync(bsym: str, limit: int = 40) -> list[float]:
-    """Fetch recent Binance Futures funding rates (in bps) to measure 24h/36h extremes."""
+def _fetch_recent_funding_history_sync(bsym: str, limit: int = 48) -> list[tuple[int, float]]:
+    """Fetch recent Binance Futures funding rates as (funding_time_ms, rate_bps) for exact 24h/36h windows."""
     rows = _http_get_json(
         f"https://fapi.binance.com/fapi/v1/fundingRate?symbol={bsym}&limit={limit}",
         timeout_s=6.0,
     )
     if not isinstance(rows, list):
         return []
-    out: list[float] = []
+    out: list[tuple[int, float]] = []
     for r in rows:
         try:
-            out.append(float(r.get("fundingRate") or 0.0) * 10_000.0)
+            ts_ms = int(r.get("fundingTime") or 0)
+            rate_bps = float(r.get("fundingRate") or 0.0) * 10_000.0
+            out.append((ts_ms, rate_bps))
         except (TypeError, ValueError):
             continue
     return out
+
+
+def _funding_window_mins(
+    fr_hist: list[Any],
+    cur_fb_bps: float,
+    now_ts_ms: int,
+) -> tuple[float, float]:
+    """Compute exact 24h and 36h minimum funding rate (bps) regardless of 1h/4h/8h settlement interval."""
+    vals_24h = [cur_fb_bps]
+    vals_36h = [cur_fb_bps]
+    cut_24h = now_ts_ms - 24 * 3_600_000
+    cut_36h = now_ts_ms - 36 * 3_600_000
+    for item in fr_hist or []:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            ts_ms, rate_bps = int(item[0]), float(item[1])
+            if ts_ms >= cut_24h:
+                vals_24h.append(rate_bps)
+            if ts_ms >= cut_36h:
+                vals_36h.append(rate_bps)
+        else:
+            # Backward-compatible fallback for plain float lists in tests
+            vals_24h.append(float(item))
+            vals_36h.append(float(item))
+    return min(vals_24h), min(vals_36h)
 
 
 # ---------------------------------------------------------------------------
@@ -678,9 +705,11 @@ class AdaptiveDnaV3Engine:
             asyncio.to_thread(_fetch_binance_onboard_map_sync),
             asyncio.to_thread(_fetch_btc_1d_stats_sync),
         )
-        raw_tickers: dict[str, dict[str, float]] = batch.get("tickers") or {}
+        raw_tickers: dict[str, dict[str, float]] = (
+            batch.get("all_crypto_tickers") or batch.get("tickers") or {}
+        )
         fr_map: dict[str, float] = batch.get("funding") or {}
-        # Restrict strictly to pure-crypto USDT-M perpetuals (exclude TradFi & stables)
+        # Restrict strictly to pure-crypto USDT-M perpetuals (exclude TradFi & stables; KEEP ETH/SOL/BNB/XRP/DOGE!)
         if onboard_map:
             ticker_map = {k: v for k, v in raw_tickers.items() if k in onboard_map}
         else:
@@ -743,21 +772,25 @@ class AdaptiveDnaV3Engine:
                     from app.domain.paper_signal import PaperSignalPosition
 
                     prefix = f"deployment:{deployment.id}"
-                    row_c = (
-                        db.query(PaperSignalPosition)
-                        .filter(
-                            PaperSignalPosition.symbol == sym_old,
-                            PaperSignalPosition.status == "closed",
-                            (PaperSignalPosition.source_type == prefix)
-                            | (PaperSignalPosition.source_type.like(f"{prefix}:%")),
-                        )
-                        .order_by(PaperSignalPosition.closed_at.desc())
-                        .first()
+                    q_closed = db.query(PaperSignalPosition).filter(
+                        PaperSignalPosition.symbol == sym_old,
+                        PaperSignalPosition.status == "closed",
+                        (PaperSignalPosition.source_type == prefix)
+                        | (PaperSignalPosition.source_type.like(f"{prefix}:%")),
                     )
+                    if deployment.tenant_id is not None:
+                        q_closed = q_closed.filter(PaperSignalPosition.tenant_id == deployment.tenant_id)
+                    else:
+                        q_closed = q_closed.filter(PaperSignalPosition.tenant_id.is_(None))
+                    row_c = q_closed.order_by(PaperSignalPosition.closed_at.desc()).first()
                     if row_c is not None:
                         closed_ret = float(row_c.pnl_pct or 0.0)
-                        closed_reason = "TP" if closed_ret > 0 else "SL"
-                        if row_c.pnl_usdt is not None and not old_st.get("pnl_synced"):
+                        ex_rsn = str(row_c.exit_reason or "").lower()
+                        if ex_rsn == "trailing_stop" or closed_ret > 0:
+                            closed_reason = "TRAIL" if ex_rsn == "trailing_stop" else "TP"
+                        else:
+                            closed_reason = "SL"
+                        if not dry_evaluate and row_c.pnl_usdt is not None and not old_st.get("pnl_synced"):
                             deployment.realized_pnl = round(
                                 float(deployment.realized_pnl or 0.0) + float(row_c.pnl_usdt), 4,
                             )
@@ -835,7 +868,13 @@ class AdaptiveDnaV3Engine:
                 else:
                     q_ts = q_ts.filter(PaperSignalPosition.tenant_id.is_(None))
                 for pos_row in q_ts.all():
-                    pos_row.stop_loss = float(step["new_stop_loss"])
+                    cand_sl = float(step["new_stop_loss"])
+                    if pos_row.side == "long":
+                        if pos_row.stop_loss is None or cand_sl > float(pos_row.stop_loss):
+                            pos_row.stop_loss = cand_sl
+                    else:
+                        if pos_row.stop_loss is None or cand_sl < float(pos_row.stop_loss):
+                            pos_row.stop_loss = cand_sl
                 db.flush()
 
             if step["exit"]:
@@ -866,6 +905,7 @@ class AdaptiveDnaV3Engine:
                         reduce_only=True,
                         leverage=eff_leverage,
                         margin_mode=eff_margin_mode,
+                        authoritative_price=True,
                     )
                     deployment.total_orders = int(deployment.total_orders or 0) + 1
                     if isinstance(res, dict) and res.get("realized_pnl") is not None:
@@ -929,7 +969,7 @@ class AdaptiveDnaV3Engine:
         in_cooling_lock = use_dd_lock and (now_ts_ms < cool_until_ts)
 
         if should_scan:
-            # Smart pre-screen across all 550+ perps into 4 targeted buckets (capped at 56 kline calls)
+            # Smart pre-screen across all 514 pure-crypto perps into 4 targeted buckets (capped at 72 kline calls)
             bucket_sqz: list[tuple[float, str]] = []
             bucket_leader: list[tuple[float, str]] = []
             bucket_dist: list[tuple[float, str]] = []
@@ -947,39 +987,41 @@ class AdaptiveDnaV3Engine:
                 # Bucket A: E1 / E2 / E8 negative-funding squeeze & continuation longs
                 if qv24 >= 30_000_000.0 and chg24 >= 10.0 and fb_bps <= -4.0:
                     bucket_sqz.append((abs(fb_bps) * 2.0 + chg24, bsym))
-                # Bucket B: E6 >= $200M high-liquidity dragon-1 breakout longs
+                # Bucket B: E6 >= $200M high-liquidity dragon-1 breakout longs (includes ETH/SOL/BNB/XRP/DOGE)
                 if qv24 >= 180_000_000.0 and chg24 >= 8.0 and fb_bps <= 4.0:
                     bucket_leader.append((qv24 / 50e6 + chg24, bsym))
-                # Bucket C: E3 distribution right-shoulder + E7 fast climax fade shorts
-                if qv24 >= 30_000_000.0 and (chg24 >= 12.0 or fb_bps <= -5.0):
-                    bucket_dist.append((qv24 / 1e6 + abs(fb_bps), bsym))
-                # Bucket D: E4 breakdown flow shorts
-                if chg24 <= -2.5 and fb_bps > -5.0:
-                    bucket_flow.append((abs(chg24) * 3.0 + min(qv24 / 1e7, 20.0), bsym))
+                # Bucket C: E3 right-shoulder distribution shorts (including post-pump -10~-25% drops!) + E7 fast climax fades
+                if qv24 >= 30_000_000.0 and (chg24 >= 10.0 or chg24 <= -6.0 or fb_bps <= -4.0):
+                    bucket_dist.append((abs(chg24) + abs(fb_bps) * 2.0 + min(qv24 / 20e6, 25.0), bsym))
+                # Bucket D: E4 breakdown flow shorts (allows fresh 4h dump even when 24h is slightly positive)
+                if chg24 <= 5.0 and fb_bps > -5.0:
+                    bucket_flow.append((-chg24 * 3.0 + min(qv24 / 20e6, 15.0), bsym))
 
             bucket_sqz.sort(reverse=True)
             bucket_leader.sort(reverse=True)
             bucket_dist.sort(reverse=True)
             bucket_flow.sort(reverse=True)
             scan_list = list(dict.fromkeys(
-                [b for _, b in bucket_sqz[:18]]
-                + [b for _, b in bucket_leader[:14]]
-                + [b for _, b in bucket_dist[:16]]
-                + [b for _, b in bucket_flow[:14]]
-            ))[:56]
+                [b for _, b in bucket_sqz[:20]]
+                + [b for _, b in bucket_leader[:16]]
+                + [b for _, b in bucket_dist[:22]]
+                + [b for _, b in bucket_flow[:20]]
+            ))[:72]
             pre_screened_count = len(scan_list)
 
-            sem = asyncio.Semaphore(10)
+            sem = asyncio.Semaphore(12)
+            kline_ok_count = 0
 
             async def _eval_symbol(bsym: str) -> list[dict[str, Any]]:
+                nonlocal kline_ok_count
                 async with sem:
-                    df_1h = await asyncio.to_thread(_fetch_binance_1h_df_sync, bsym, 100)
+                    df_1h = await asyncio.to_thread(_fetch_binance_1h_df_sync, bsym, 200)
                     if df_1h is None or len(df_1h) < 80:
                         return []
-                    fr_hist = await asyncio.to_thread(_fetch_recent_funding_history_sync, bsym, 40)
+                    kline_ok_count += 1
+                    fr_hist = await asyncio.to_thread(_fetch_recent_funding_history_sync, bsym, 48)
                     cur_fb = float(fr_map.get(bsym, 0.0)) * 10_000.0
-                    min_24h = min(fr_hist[-6:] + [cur_fb]) if fr_hist else cur_fb
-                    min_36h = min(fr_hist[-12:] + [cur_fb]) if fr_hist else cur_fb
+                    min_24h, min_36h = _funding_window_mins(fr_hist, cur_fb, now_ts_ms)
                     onb = onboard_map.get(bsym, 0)
                     age_h = ((now_ts_ms - onb) / 3_600_000.0) if onb > 0 else 999.0
 
@@ -1066,12 +1108,12 @@ class AdaptiveDnaV3Engine:
                     continue
 
                 if side == "LONG":
-                    sl_px = round(exec_px * (1.0 - float(sig["sl_pct"]) / 100.0), 6)
-                    tp_px = round(exec_px * (1.0 + float(sig["tp_pct"]) / 100.0), 6)
+                    sl_px = round_price(exec_px * (1.0 - float(sig["sl_pct"]) / 100.0))
+                    tp_px = round_price(exec_px * (1.0 + float(sig["tp_pct"]) / 100.0))
                     order_side = "buy"
                 else:
-                    sl_px = round(exec_px * (1.0 + float(sig["sl_pct"]) / 100.0), 6)
-                    tp_px = round(exec_px * (1.0 - float(sig["tp_pct"]) / 100.0), 6)
+                    sl_px = round_price(exec_px * (1.0 + float(sig["sl_pct"]) / 100.0))
+                    tp_px = round_price(exec_px * (1.0 - float(sig["tp_pct"]) / 100.0))
                     order_side = "sell"
 
                 last_sig_label = f"{eng}:{side.lower()}:{sym}"
@@ -1103,6 +1145,7 @@ class AdaptiveDnaV3Engine:
                         reduce_only=False,
                         leverage=eff_leverage,
                         margin_mode=eff_margin_mode,
+                        authoritative_price=True,
                     )
                     fill_px = float((res or {}).get("fill_price") or exec_px)
                     actual_notional = float((res or {}).get("notional_usd") or notional_usd)
@@ -1146,7 +1189,7 @@ class AdaptiveDnaV3Engine:
                     deployment.last_error = str(exc)[:240]
                     actions.append({"symbol": sym, "engine": eng, "action": "entry", "executed": False, "error": str(exc)[:180]})
 
-            if not dry_evaluate:
+            if not dry_evaluate and (pre_screened_count == 0 or kline_ok_count > 0):
                 last_scan_bar_ts = current_1h_bar_ts
 
         # 5. Persist telemetry & online Bandit state in sidecar_metadata
