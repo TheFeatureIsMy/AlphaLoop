@@ -47,7 +47,7 @@ def _tags_of(dsl: dict | None) -> list[str]:
 def _deployment_matches(preset_key: str, dep: StrategyDeployment) -> bool:
     dsl = dep.dsl_snapshot if isinstance(dep.dsl_snapshot, dict) else {}
     tags = _tags_of(dsl)
-    if preset_key == "crypto_apex_512_monster_4h":
+    if preset_key == "crypto_apex_512_monster_4h":  # gitleaks:allow
         return dsl.get("engine_profile") == "apex_512_monster_4h" or "apex_512" in tags
     if preset_key == "crypto_whole_market_alpha_1h":
         return "champion_f" in tags

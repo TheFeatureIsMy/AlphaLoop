@@ -254,6 +254,99 @@ def test_v3_deployments_alerts_and_journal_lifecycle(client):
     assert client.delete(f"/api/v2/alerts-v2/{alert_id}").status_code == 200
 
 
+def _deployment_stub(dsl_snapshot):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=1,
+        name="stub",
+        strategy_id=None,
+        strategy_version_id=None,
+        symbols=[],
+        dsl_snapshot=dsl_snapshot,
+        timeframe="4h",
+        broker_provider="paper",
+        execution_mode="paper",
+        engine_driver="native_oms",
+        sidecar_metadata={},
+        status="active",
+        capital_budget=10000.0,
+        risk_per_trade_pct=1.0,
+        max_open_positions=3,
+        stop_loss_pct=5.0,
+        take_profit_pct=None,
+        last_evaluated_at=None,
+        last_signal=None,
+        last_error=None,
+        total_orders=0,
+        realized_pnl=0.0,
+        created_at=None,
+    )
+
+
+@pytest.mark.parametrize("bad_top_k", ["abc", {}, [], True, None, float("nan"), float("inf")])
+def test_serialize_deployment_handles_invalid_top_k(bad_top_k):
+    from app.routers.v3_platform import _serialize_deployment
+
+    out = _serialize_deployment(_deployment_stub({"universe": {"mode": "dynamic_screener", "top_k": bad_top_k}}))
+    assert out["universe_top_k"] is None
+    assert out["universe_mode"] == "dynamic_screener"
+    assert out["engine_profile"] is None
+
+
+def test_serialize_deployment_universe_defaults_and_profile():
+    from app.routers.v3_platform import _serialize_deployment
+
+    explicit = _serialize_deployment(_deployment_stub(None))
+    assert explicit["universe_mode"] == "explicit"
+    assert explicit["universe_top_k"] is None
+    assert explicit["engine_profile"] is None
+
+    apex = _serialize_deployment(
+        _deployment_stub(
+            {
+                "universe": {"mode": "dynamic_screener", "top_k": 512.0},
+                "engine_profile": "  apex_512_monster_4h  ",
+            }
+        )
+    )
+    assert apex["universe_mode"] == "dynamic_screener"
+    assert apex["universe_top_k"] == 512
+    assert isinstance(apex["universe_top_k"], int)
+    assert apex["engine_profile"] == "apex_512_monster_4h"
+
+
+def test_deployments_api_exposes_universe_and_engine_metadata(client):
+    created = client.post(
+        "/api/v2/execution/deployments",
+        json={
+            "name": "APEX Dynamic Pool",
+            "symbols": [],
+            "timeframe": "4h",
+            "dsl": {
+                "universe": {"mode": "dynamic_screener", "top_k": 512},
+                "engine_profile": "apex_512_monster_4h",
+            },
+        },
+    )
+    assert created.status_code == 201
+    body = created.json()
+    dep_id = body["id"]
+    assert body["universe_mode"] == "dynamic_screener"
+    assert body["universe_top_k"] == 512
+    assert body["engine_profile"] == "apex_512_monster_4h"
+
+    listed = client.get("/api/v2/execution/deployments")
+    assert listed.status_code == 200
+    match = next((d for d in listed.json()["deployments"] if d["id"] == dep_id), None)
+    assert match is not None
+    assert match["universe_mode"] == "dynamic_screener"
+    assert match["universe_top_k"] == 512
+    assert match["engine_profile"] == "apex_512_monster_4h"
+
+    assert client.delete(f"/api/v2/execution/deployments/{dep_id}").status_code == 200
+
+
 # ── 4. Security & Multi-Tenant SaaS Isolation Hardening ──────────────
 
 def test_secret_redactor_scrubs_exchange_webhook_and_search_tokens():

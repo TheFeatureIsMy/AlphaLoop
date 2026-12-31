@@ -9,6 +9,7 @@ Provides:
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -150,12 +151,25 @@ class SidecarFillCallbackRequest(BaseModel):
 
 
 def _serialize_deployment(d: StrategyDeployment) -> dict[str, Any]:
+    dsl = d.dsl_snapshot if isinstance(d.dsl_snapshot, dict) else {}
+    univ = dsl.get("universe") if isinstance(dsl.get("universe"), dict) else {}
+    universe_mode = str(univ.get("mode") or "explicit")
+    engine_profile = str(dsl.get("engine_profile") or "").strip() or None
+    raw_top_k = univ.get("top_k")
+    universe_top_k = (
+        int(raw_top_k)
+        if isinstance(raw_top_k, (int, float)) and not isinstance(raw_top_k, bool) and math.isfinite(raw_top_k)
+        else None
+    )
     return {
         "id": d.id,
         "name": d.name,
         "strategy_id": d.strategy_id,
         "strategy_version_id": d.strategy_version_id,
         "symbols": d.symbols or [],
+        "universe_mode": universe_mode,
+        "universe_top_k": universe_top_k,
+        "engine_profile": engine_profile,
         "timeframe": d.timeframe,
         "broker_provider": d.broker_provider,
         "execution_mode": d.execution_mode,
