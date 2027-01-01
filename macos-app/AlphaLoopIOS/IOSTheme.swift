@@ -12,39 +12,43 @@ enum IOSSpacing {
 
 enum IOSRadius {
     static let sm: CGFloat = 8
-    static let md: CGFloat = 12
-    static let lg: CGFloat = 16
+    static let md: CGFloat = 14
+    static let lg: CGFloat = 18
 }
 
 enum IOSTheme {
-    static let background = Color(hex: "000000")
-    static let card = Color(hex: "111318")
-    static let surface = Color(hex: "171A21")
-    static let surfaceElevated = Color(hex: "1F232C")
-    static let border = Color(hex: "262B36")
-    static let hairline = Color(hex: "1E232D")
+    // Swiss Quant Obsidian Matte Canvas
+    static let background = Color(hex: "060709")
+    static let card = Color(hex: "101217")
+    static let surface = Color(hex: "161921")
+    static let surfaceElevated = Color(hex: "1C202A")
+    static let border = Color.white.opacity(0.13)
+    static let hairline = Color.white.opacity(0.08)
 
+    // Brand & Channel Accents (Paper = Cyan-Mint, Live = Obsidian Amber)
+    static let paperAccent = Color(hex: "38D9C0")
     static let accent = Color(hex: "E5A93C")
-    static let onAccent = Color(hex: "090B0E")
-    static let platinum = Color(hex: "F2F4F7")
+    static let onAccent = Color(hex: "07090C")
+    static let platinum = Color(hex: "F5F6F8")
 
-    static let text = Color(hex: "F2F4F7")
-    static let textSecondary = Color(hex: "8E95A2")
-    static let textMuted = Color(hex: "5E6573")
+    static let text = Color(hex: "F5F6F8")
+    static let textSecondary = Color(hex: "8E96A4")
+    static let textMuted = Color(hex: "5D6573")
 
-    static let bull = Color(hex: "16C784")
-    static let bear = Color(hex: "EA3943")
-    static let warning = Color(hex: "F59E0B")
+    // Semantic Price & Invariant Risk Colors
+    static let bull = Color(hex: "1AD395")
+    static let bear = Color(hex: "F4586E")
+    static let warning = Color(hex: "E5A93C")
     static let info = Color(hex: "60A5FA")
 
     static let riskSafe = bull
     static let riskDanger = bear
 
-    // Integer point-size SF font tokens (Apple HIG scale, no half points)
-    static let heroNumber = Font.system(size: 34, weight: .bold, design: .rounded)
-    static let title = Font.system(size: 28, weight: .bold)
-    static let cardTitle = Font.system(size: 17, weight: .semibold)
-    static let sectionTitle = Font.system(size: 15, weight: .semibold)
+    // Integer point-size SF font tokens (Apple HIG scale, tabular digits)
+    static let heroNumber = Font.system(size: 34, weight: .bold, design: .monospaced)
+    static let title = Font.system(size: 26, weight: .bold)
+    static let cardTitle = Font.system(size: 16, weight: .semibold)
+    static let sectionTitle = Font.system(size: 14, weight: .semibold)
     static let bodyText = Font.system(size: 14, weight: .regular)
     static let bodyStrong = Font.system(size: 14, weight: .semibold)
     static let captionText = Font.system(size: 12, weight: .regular)
@@ -109,13 +113,29 @@ struct IOSCardModifier: ViewModifier {
     var padding: CGFloat = IOSSpacing.md
 
     func body(content: Content) -> some View {
-        content.modifier(IOSMatteCardModifier(accentBorder: accentBorder, cornerRadius: IOSRadius.md, padding: padding))
+        content.modifier(IOSMatteCardModifier(accentBorder: accentBorder, cornerRadius: IOSRadius.lg, padding: padding))
     }
 }
 
 extension View {
     func iosCard(accentBorder: Color? = nil, padding: CGFloat = IOSSpacing.md) -> some View {
         modifier(IOSCardModifier(accentBorder: accentBorder, padding: padding))
+    }
+
+    func iosFrostedSurface(
+        cornerRadius: CGFloat = IOSRadius.lg,
+        accentBorder: Color? = nil,
+        padding: CGFloat = IOSSpacing.md
+    ) -> some View {
+        modifier(IOSFrostedChromeModifier(cornerRadius: cornerRadius, accentBorder: accentBorder, padding: padding))
+    }
+
+    func iosGlassNavigationChrome() -> some View {
+        modifier(IOSGlassNavigationChromeModifier())
+    }
+
+    func iosFrostedSheet() -> some View {
+        modifier(IOSFrostedSheetModifier())
     }
 
     func iosPageBackground() -> some View {
@@ -130,7 +150,7 @@ struct IOSSectionLabel: View {
     var body: some View {
         Text(text)
             .font(IOSTheme.sectionTitle)
-            .foregroundStyle(IOSTheme.textSecondary)
+            .foregroundStyle(IOSTheme.text)
     }
 }
 

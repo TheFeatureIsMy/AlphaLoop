@@ -52,6 +52,7 @@ struct IOSSignalDetailView: View {
             .padding(.bottom, IOSSpacing.xl)
         }
         .iosPageBackground()
+        .iosGlassNavigationChrome()
         .navigationTitle(L10n.IOS.signalDetail)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {

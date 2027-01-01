@@ -131,8 +131,9 @@ struct IOSProfileSheet: View {
                 }
             }
             .font(IOSTheme.bodyText)
-            .iosPageBackground()
-            .tint(IOSTheme.accent)
+            .scrollContentBackground(.hidden)
+            .background(Color.clear)
+            .tint(env.accountMode.accentColor)
             .navigationTitle(L10n.IOS.settings)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

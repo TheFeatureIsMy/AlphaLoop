@@ -34,7 +34,8 @@ struct IOSOpportunitiesView: View {
             .padding(.top, IOSSpacing.sm)
             .padding(.bottom, IOSSpacing.xl)
         }
-        .iosPageBackground()
+        .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
+        .iosGlassNavigationChrome()
         .navigationTitle(L10n.IOS.tabOpportunities)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
@@ -92,24 +93,41 @@ struct IOSOpportunitiesView: View {
                 Button {
                     guard !active else { return }
                     IOSHaptics.selection()
-                    env.opportunitiesSegment = segment
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        env.opportunitiesSegment = segment
+                    }
                 } label: {
                     Text(segment.title)
                         .font(IOSTheme.bodyStrong)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 40)
                         .background(
-                            active ? IOSTheme.accent : Color.clear,
-                            in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                            active ? env.accountMode.accentColor.opacity(0.16) : Color.clear,
+                            in: Capsule()
                         )
-                        .foregroundStyle(active ? IOSTheme.onAccent : IOSTheme.textSecondary)
+                        .overlay(
+                            Capsule()
+                                .stroke(active ? env.accountMode.accentColor.opacity(0.45) : Color.clear, lineWidth: 0.75)
+                        )
+                        .foregroundStyle(active ? env.accountMode.accentColor : IOSTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(IOSSpacing.xxs)
-        .background(IOSTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
     }
 
     // MARK: - Signals + AI Research
@@ -193,22 +211,43 @@ struct IOSOpportunitiesView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: IOSSpacing.sm) {
-                        if let entry = signal.entryPrice {
-                            Text("\(L10n.IOS.entryPrice) \(IOSTheme.formatPrice(entry))")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.IOS.entryPrice)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(IOSTheme.textMuted)
+                            Text(signal.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")
                                 .font(IOSTheme.monoLabel)
-                                .foregroundStyle(IOSTheme.textSecondary)
+                                .foregroundStyle(IOSTheme.text)
                         }
-                        if let tp = signal.takeProfit {
-                            Text("TP \(IOSTheme.formatPrice(tp))")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("TP")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(IOSTheme.textMuted)
+                            Text(signal.takeProfit.map { IOSTheme.formatPrice($0) } ?? "—")
                                 .font(IOSTheme.monoLabel)
                                 .foregroundStyle(env.gainUpColor)
                         }
-                        if let sl = signal.stopLoss {
-                            Text("SL \(IOSTheme.formatPrice(sl))")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("SL")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(IOSTheme.textMuted)
+                            Text(signal.stopLoss.map { IOSTheme.formatPrice($0) } ?? "—")
                                 .font(IOSTheme.monoLabel)
                                 .foregroundStyle(IOSTheme.riskDanger)
                         }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                     }
+                    .padding(.horizontal, IOSSpacing.sm)
+                    .padding(.vertical, IOSSpacing.xs)
+                    .background(IOSTheme.background.opacity(0.65), in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                            .stroke(IOSTheme.hairline, lineWidth: 0.5)
+                    )
                 }
                 .contentShape(Rectangle())
             }

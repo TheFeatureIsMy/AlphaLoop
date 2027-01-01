@@ -81,6 +81,7 @@ struct IOSSymbolDetailView: View {
             .padding(.bottom, IOSSpacing.xl)
         }
         .iosPageBackground()
+        .iosGlassNavigationChrome()
         .navigationTitle(vm.symbol)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

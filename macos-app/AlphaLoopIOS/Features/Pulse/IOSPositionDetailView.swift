@@ -49,6 +49,7 @@ struct IOSPositionDetailView: View {
             .padding(.bottom, IOSSpacing.xl)
         }
         .iosPageBackground()
+        .iosGlassNavigationChrome()
         .navigationTitle(target.canCancelOrder ? L10n.IOS.pendingOrders : L10n.IOS.positionDetail)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {

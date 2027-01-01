@@ -4,8 +4,8 @@ import SwiftUI
 extension IOSAccountMode {
     var accentColor: Color {
         switch self {
-        case .paper: return IOSTheme.accent
-        case .live: return IOSTheme.bull
+        case .paper: return IOSTheme.paperAccent
+        case .live: return IOSTheme.accent
         }
     }
 }

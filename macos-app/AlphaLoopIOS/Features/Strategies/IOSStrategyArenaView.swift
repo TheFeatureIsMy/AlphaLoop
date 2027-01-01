@@ -57,7 +57,8 @@ struct IOSStrategyArenaView: View {
             .padding(.top, IOSSpacing.sm)
             .padding(.bottom, IOSSpacing.xl)
         }
-        .iosPageBackground()
+        .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
+        .iosGlassNavigationChrome()
         .navigationTitle(L10n.IOS.tabStrategies)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
@@ -123,21 +124,32 @@ struct IOSStrategyArenaView: View {
     }
 
     private var statsSection: some View {
-        LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: IOSSpacing.xs), GridItem(.flexible(), spacing: IOSSpacing.xs)],
-            spacing: IOSSpacing.xs
-        ) {
-            MetricTile(
-                label: L10n.IOS.runningBots,
-                value: "\(vm.runningBotsCount)",
-                caption: "\(L10n.IOS.all) \(vm.modeDeployments.count)"
-            )
-            MetricTile(
-                label: L10n.IOS.realizedPnl,
-                value: IOSTheme.formatUSD(vm.totalRealizedPnl, signed: true),
-                valueColor: env.gainColor(for: vm.totalRealizedPnl)
-            )
+        HStack(alignment: .bottom, spacing: IOSSpacing.sm) {
+            VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
+                Text(L10n.IOS.realizedPnl)
+                    .font(IOSTheme.captionText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                PnLText(
+                    value: vm.totalRealizedPnl,
+                    color: env.gainColor(for: vm.totalRealizedPnl),
+                    font: Font.system(size: 26, weight: .bold, design: .monospaced)
+                )
+            }
+            Spacer()
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(vm.runningBotsCount > 0 ? IOSTheme.riskSafe : IOSTheme.textMuted)
+                    .frame(width: 6, height: 6)
+                Text("\(vm.runningBotsCount)/\(vm.modeDeployments.count) \(L10n.IOS.runningBots)")
+                    .font(IOSTheme.monoLabel)
+                    .foregroundStyle(IOSTheme.text)
+            }
+            .padding(.horizontal, IOSSpacing.sm)
+            .padding(.vertical, 6)
+            .background(IOSTheme.card, in: Capsule())
+            .overlay(Capsule().stroke(IOSTheme.hairline, lineWidth: 0.5))
         }
+        .padding(.vertical, IOSSpacing.xxs)
     }
 
     private var actionRow: some View {

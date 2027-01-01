@@ -39,7 +39,8 @@ struct IOSShieldView: View {
             .padding(.top, IOSSpacing.sm)
             .padding(.bottom, IOSSpacing.xl)
         }
-        .iosPageBackground()
+        .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
+        .iosGlassNavigationChrome()
         .navigationTitle(L10n.IOS.tabShield)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
@@ -289,6 +290,13 @@ struct IOSShieldView: View {
             }
 
             if let days = vm.journal?.calendarPnl, !days.isEmpty {
+                IOSPnlCalendarHeatmap(
+                    days: days,
+                    upColor: env.gainUpColor,
+                    downColor: env.gainDownColor
+                )
+                .iosCard()
+
                 VStack(alignment: .leading, spacing: IOSSpacing.xs) {
                     IOSDailyPnlBarChart(
                         days: days,

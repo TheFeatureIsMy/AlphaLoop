@@ -176,3 +176,97 @@ struct IOSDailyPnlBarChart: View {
         }
     }
 }
+
+// MARK: - 21-Day Interactive Quant PnL Calendar Heatmap
+
+struct IOSPnlCalendarHeatmap: View {
+    let days: [IOSJournalCalendarDay]
+    var upColor: Color = IOSTheme.bull
+    var downColor: Color = IOSTheme.bear
+
+    @State private var selectedDate: String?
+
+    private var recentDays: [IOSJournalCalendarDay] {
+        Array(days.suffix(21))
+    }
+
+    private var activeDay: IOSJournalCalendarDay? {
+        if let selectedDate, let found = recentDays.first(where: { $0.date == selectedDate }) {
+            return found
+        }
+        return recentDays.last
+    }
+
+    private var maxAbsPnl: Double {
+        max(1.0, recentDays.map { abs($0.pnlUsd) }.max() ?? 1.0)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(L10n.zh("近 21 日盈亏热力复盘", en: "21-Day PnL Heatmap"))
+                    .font(IOSTheme.sectionTitle)
+                    .foregroundStyle(IOSTheme.text)
+                Spacer()
+                if let active = activeDay {
+                    HStack(spacing: IOSSpacing.xs) {
+                        Text(String(active.date.suffix(5)))
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(IOSTheme.textMuted)
+                        Text(IOSTheme.formatUSD(active.pnlUsd, signed: true))
+                            .font(IOSTheme.monoLabel)
+                            .monospacedDigit()
+                            .foregroundStyle(active.pnlUsd > 0 ? upColor : (active.pnlUsd < 0 ? downColor : IOSTheme.textSecondary))
+                        Text("\(active.trades)笔")
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(IOSTheme.textMuted)
+                    }
+                }
+            }
+
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 7),
+                spacing: 5
+            ) {
+                ForEach(recentDays) { day in
+                    let isSelected = activeDay?.date == day.date
+                    let intensity = min(1.0, max(0.18, abs(day.pnlUsd) / maxAbsPnl))
+                    let tileBg: Color = {
+                        if day.pnlUsd > 0 { return upColor.opacity(0.10 + intensity * 0.24) }
+                        if day.pnlUsd < 0 { return downColor.opacity(0.10 + intensity * 0.24) }
+                        return Color.white.opacity(0.04)
+                    }()
+                    let tileFg: Color = day.pnlUsd > 0 ? upColor : (day.pnlUsd < 0 ? downColor : IOSTheme.textMuted)
+
+                    Button {
+                        IOSHaptics.selection()
+                        selectedDate = day.date
+                    } label: {
+                        Text(shortPnl(day.pnlUsd))
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(tileFg)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(tileBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(isSelected ? IOSTheme.platinum.opacity(0.85) : IOSTheme.hairline, lineWidth: isSelected ? 1.2 : 0.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func shortPnl(_ value: Double) -> String {
+        if abs(value) < 0.5 { return "0" }
+        let sign = value > 0 ? "+" : "-"
+        let v = abs(value)
+        if v >= 1000 { return String(format: "%@%.1fk", sign, v / 1000) }
+        return String(format: "%@%.0f", sign, v)
+    }
+}

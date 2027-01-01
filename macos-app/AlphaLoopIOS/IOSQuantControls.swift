@@ -2,23 +2,25 @@ import SwiftUI
 
 // ObsidianPill is defined once in DesignSystem/IOSComponents.swift (typealias of IOSBadge).
 
-// MARK: - Paper / Live Account Mode Strip (Matte HIG)
+// MARK: - Paper / Live Channel Switcher (Frosted Gaussian Pill + Spring Lens)
 
 struct IOSAccountModeStrip: View {
     let mode: IOSAccountMode
     let onSelect: (IOSAccountMode) -> Void
 
     var body: some View {
-        HStack(spacing: IOSSpacing.xs) {
+        HStack(spacing: IOSSpacing.xxs) {
             ForEach(IOSAccountMode.allCases) { item in
                 let isActive = item == mode
                 Button {
                     guard !isActive else { return }
-                    onSelect(item)
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        onSelect(item)
+                    }
                 } label: {
                     HStack(spacing: IOSSpacing.xs) {
                         Circle()
-                            .fill(isActive ? item.accentColor : IOSTheme.textMuted)
+                            .fill(isActive ? item.accentColor : IOSTheme.textMuted.opacity(0.7))
                             .frame(width: 6, height: 6)
                         Text(item.shortLabel)
                             .font(IOSTheme.bodyStrong)
@@ -27,43 +29,58 @@ struct IOSAccountModeStrip: View {
                             .font(IOSTheme.monoLabel)
                             .foregroundStyle(isActive ? item.accentColor : IOSTheme.textMuted)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 40)
                     .background(
-                        isActive ? IOSTheme.surfaceElevated : Color.clear,
-                        in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                        isActive ? item.accentColor.opacity(0.14) : Color.clear,
+                        in: Capsule()
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
-                            .stroke(isActive ? item.accentColor.opacity(0.45) : Color.clear, lineWidth: 0.5)
+                        Capsule()
+                            .stroke(isActive ? item.accentColor.opacity(0.45) : Color.clear, lineWidth: 0.75)
                     )
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isActive ? [.isSelected] : [])
             }
         }
         .padding(IOSSpacing.xxs)
-        .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+        .background(.ultraThinMaterial, in: Capsule())
         .overlay(
-            RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-                .stroke(IOSTheme.hairline, lineWidth: 0.5)
+            Capsule()
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
         )
     }
 }
 
-// MARK: - Branded Mode Switch Curtain (Opaque Matte)
+// MARK: - Branded Mode Switch Curtain (Real Gaussian Blur Transition)
 
 struct IOSModeSwitchCurtainView: View {
     let targetMode: IOSAccountMode
 
     var body: some View {
         ZStack {
-            Color(hex: "07090D").ignoresSafeArea()
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+            IOSTheme.background.opacity(0.72)
+                .ignoresSafeArea()
+
             VStack(spacing: IOSSpacing.md) {
                 ZStack {
                     Circle()
-                        .stroke(targetMode.accentColor.opacity(0.28), lineWidth: 1)
-                        .frame(width: 88, height: 88)
+                        .fill(targetMode.accentColor.opacity(0.12))
+                        .frame(width: 84, height: 84)
+                    Circle()
+                        .stroke(targetMode.accentColor.opacity(0.42), lineWidth: 1)
+                        .frame(width: 84, height: 84)
                     Image(systemName: targetMode == .live ? "bolt.shield.fill" : "flask.fill")
                         .font(IOSTheme.title)
                         .foregroundStyle(targetMode.accentColor)
@@ -83,7 +100,7 @@ struct IOSModeSwitchCurtainView: View {
     }
 }
 
-// MARK: - Radial Gauge (Integer Tokens)
+// MARK: - Radial Gauge (Swiss Chronograph Segment)
 
 struct IOSRadialGaugeCard: View {
     let progress: Double
@@ -100,17 +117,17 @@ struct IOSRadialGaugeCard: View {
         HStack(spacing: IOSSpacing.md) {
             ZStack {
                 Circle()
-                    .stroke(IOSTheme.surfaceElevated, lineWidth: 8)
+                    .stroke(IOSTheme.surfaceElevated, lineWidth: 7)
                 Circle()
                     .trim(from: 0, to: clamped)
-                    .stroke(accent, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                    .stroke(accent, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(valueText)
                     .font(IOSTheme.mono)
                     .monospacedDigit()
                     .foregroundStyle(IOSTheme.text)
             }
-            .frame(width: 64, height: 64)
+            .frame(width: 62, height: 62)
 
             VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
                 Text(title)
@@ -158,7 +175,7 @@ struct IOSMiniECGWaveView: View {
     }
 }
 
-// MARK: - SL / TP Progress Bar (Fixed Risk Colors — Never Inverted)
+// MARK: - Visual SL -> Entry -> Current -> TP Progress Track (Fixed Risk Semantics)
 
 struct IOSSLTPProgressBar: View {
     let entry: Double
@@ -168,37 +185,64 @@ struct IOSSLTPProgressBar: View {
     let side: String
     var upColor: Color = IOSTheme.bull
 
-    private var normalizedProgress: Double? {
+    private var isShort: Bool {
+        side.lowercased() == "short" || side.lowercased() == "sell"
+    }
+
+    private func normalized(_ price: Double) -> Double? {
         guard let sl = stopLoss, let tp = takeProfit, sl != tp else { return nil }
-        let isShort = side.lowercased() == "short" || side.lowercased() == "sell"
-        let low = isShort ? tp : sl
-        let high = isShort ? sl : tp
-        guard high != low else { return nil }
-        return min(1.0, max(0.0, (current - low) / (high - low)))
+        let ratio = isShort ? (sl - price) / (sl - tp) : (price - sl) / (tp - sl)
+        return min(0.96, max(0.04, ratio))
+    }
+
+    private var entryProgress: Double? { normalized(entry) }
+    private var markProgress: Double? { normalized(current) }
+
+    private var isInProfit: Bool {
+        isShort ? (current <= entry) : (current >= entry)
     }
 
     var body: some View {
-        VStack(spacing: IOSSpacing.xxs) {
+        VStack(spacing: 6) {
             GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let midY = geo.size.height / 2
+                let entryX = width * (entryProgress ?? 0.35)
+                let markX = width * (markProgress ?? entryProgress ?? 0.5)
+                let dotColor = isInProfit ? upColor : IOSTheme.riskDanger
+
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(IOSTheme.surfaceElevated)
-                        .frame(height: 6)
-                    if let p = normalizedProgress {
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [IOSTheme.riskDanger, IOSTheme.warning, upColor],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(8, geo.size.width * p), height: 6)
+                        .fill(Color.white.opacity(0.08))
+                        .frame(height: 5)
+
+                    if entryProgress != nil {
+                        // Risk zone (SL -> Entry)
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(IOSTheme.riskDanger.opacity(0.36))
+                            .frame(width: max(4, entryX), height: 5)
+
+                        // Profit zone (Entry -> TP)
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(upColor.opacity(0.36))
+                            .frame(width: max(4, width - entryX), height: 5)
+                            .offset(x: entryX)
+
+                        // Entry tick mark
+                        RoundedRectangle(cornerRadius: 1, style: .continuous)
+                            .fill(Color.white.opacity(0.65))
+                            .frame(width: 2, height: 9)
+                            .position(x: entryX, y: midY)
+                    }
+
+                    // Live mark price beacon
+                    if markProgress != nil {
                         Circle()
-                            .fill(IOSTheme.platinum)
+                            .fill(dotColor)
                             .frame(width: 10, height: 10)
-                            .overlay(Circle().stroke(IOSTheme.background, lineWidth: 1.5))
-                            .position(x: max(5, min(geo.size.width - 5, geo.size.width * p)), y: geo.size.height / 2)
+                            .overlay(Circle().stroke(IOSTheme.background, lineWidth: 2))
+                            .shadow(color: dotColor.opacity(0.65), radius: 5, x: 0, y: 0)
+                            .position(x: markX, y: midY)
                     }
                 }
             }
@@ -206,13 +250,13 @@ struct IOSSLTPProgressBar: View {
 
             HStack {
                 Text("SL \(stopLoss.map { IOSTheme.formatPrice($0) } ?? "—")")
-                    .foregroundStyle(IOSTheme.riskDanger)
-                Spacer()
-                Text("入场 \(IOSTheme.formatPrice(entry))")
                     .foregroundStyle(IOSTheme.textMuted)
                 Spacer()
+                Text("\(L10n.zh("现价", en: "Mark")) \(IOSTheme.formatPrice(current))")
+                    .foregroundStyle(IOSTheme.text.opacity(0.82))
+                Spacer()
                 Text("TP \(takeProfit.map { IOSTheme.formatPrice($0) } ?? "—")")
-                    .foregroundStyle(upColor)
+                    .foregroundStyle(IOSTheme.textMuted)
             }
             .font(IOSTheme.monoLabel)
             .monospacedDigit()
@@ -220,7 +264,7 @@ struct IOSSLTPProgressBar: View {
     }
 }
 
-// MARK: - Slide To Emergency Stop (Accessible Fail-safe Control)
+// MARK: - Slide To Emergency Stop (Frosted Track + Tactile Fill Sweep)
 
 struct IOSSlideToEmergencyStopView: View {
     let isLocked: Bool
@@ -230,30 +274,46 @@ struct IOSSlideToEmergencyStopView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var triggered = false
 
-    private let thumbSize: CGFloat = 46
-    private let trackHeight: CGFloat = 54
+    private let thumbSize: CGFloat = 44
+    private let trackHeight: CGFloat = 52
 
     var body: some View {
         GeometryReader { geo in
             let maxDrag = max(0, geo.size.width - thumbSize - IOSSpacing.xs)
+            let clamped = min(maxDrag, max(0, dragOffset))
+
             ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(IOSTheme.riskDanger.opacity(isLocked ? 0.18 : 0.1))
-                    .overlay(Capsule().stroke(IOSTheme.riskDanger.opacity(0.45), lineWidth: 1))
-                Text(isLocked ? "急停锁定已生效" : (isBusy ? "正在执行急停…" : "滑动触发全局急停"))
+                RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
+                            .fill(IOSTheme.riskDanger.opacity(isLocked ? 0.16 : 0.08))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
+                            .stroke(IOSTheme.riskDanger.opacity(0.38), lineWidth: 0.75)
+                    )
+
+                // Expanding crimson fill sweep behind thumb
+                RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
+                    .fill(IOSTheme.riskDanger.opacity(0.28))
+                    .frame(width: thumbSize + IOSSpacing.xs + clamped)
+
+                Text(isLocked ? "急停锁定已生效" : (isBusy ? "正在执行急停…" : "右滑触发全局急停"))
                     .font(IOSTheme.bodyStrong)
-                    .foregroundStyle(isLocked ? IOSTheme.riskDanger : IOSTheme.textSecondary)
+                    .foregroundStyle(isLocked ? IOSTheme.riskDanger : IOSTheme.text)
                     .frame(maxWidth: .infinity)
 
                 ZStack {
-                    Circle()
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(isLocked ? IOSTheme.textMuted : IOSTheme.riskDanger)
-                    Image(systemName: isBusy ? "hourglass" : "hand.raised.fill")
+                    Image(systemName: isBusy ? "hourglass" : "chevron.right.2")
                         .font(IOSTheme.bodyStrong)
-                        .foregroundStyle(IOSTheme.onAccent)
+                        .foregroundStyle(Color.white)
                 }
                 .frame(width: thumbSize, height: thumbSize)
-                .offset(x: IOSSpacing.xxs + min(maxDrag, max(0, dragOffset)))
+                .shadow(color: IOSTheme.riskDanger.opacity(0.35), radius: 8, x: 0, y: 2)
+                .offset(x: IOSSpacing.xxs + clamped)
                 .gesture(
                     DragGesture(minimumDistance: 4)
                         .onChanged { value in
@@ -265,7 +325,7 @@ struct IOSSlideToEmergencyStopView: View {
                                 resetThumb()
                                 return
                             }
-                            if value.translation.width >= maxDrag * 0.85 {
+                            if value.translation.width >= maxDrag * 0.82 {
                                 triggered = true
                                 IOSHaptics.emergencyImpact()
                                 onTrigger()

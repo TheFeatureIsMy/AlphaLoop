@@ -134,8 +134,8 @@ struct IOSJournalTagSheet: View {
                 .listRowBackground(Color.clear)
             }
             .scrollContentBackground(.hidden)
-            .iosPageBackground()
-            .tint(IOSTheme.accent)
+            .background(Color.clear)
+            .tint(env.accountMode.accentColor)
             .navigationTitle(L10n.IOS.reviewTag)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
