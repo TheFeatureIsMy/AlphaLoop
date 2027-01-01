@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { parseStrategyBrief } from "@/features/strategy-workspace/strategyBrief";
+import {
+  getPrimaryBriefSummary,
+  parseStrategyBrief,
+} from "@/features/strategy-workspace/strategyBrief";
 
 export const tests: Array<[string, () => void]> = [
   [
@@ -22,6 +25,10 @@ export const tests: Array<[string, () => void]> = [
         ["origin", "alpha", "role"],
       );
       assert.equal(sections[0]?.body, "从 5511 笔实盘合约提炼的进化版本。");
+      assert.equal(
+        getPrimaryBriefSummary(sections),
+        "15分钟扫全市场高流动性币，3个子引擎自动分配权重。",
+      );
     },
   ],
   [

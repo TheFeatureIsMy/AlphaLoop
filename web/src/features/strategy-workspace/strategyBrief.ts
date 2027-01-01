@@ -63,6 +63,13 @@ export function parseStrategyBrief(raw?: string | null): StrategyBriefSection[] 
   ];
 }
 
+/** Pick the single sharpest plain-language summary line for compact cards (prefers how-it-makes-money). */
+export function getPrimaryBriefSummary(sections: StrategyBriefSection[]): string {
+  if (sections.length === 0) return "";
+  const alpha = sections.find((s) => s.tone === "alpha");
+  return (alpha ?? sections[0])?.body ?? "";
+}
+
 export function briefToneClasses(tone: StrategyBriefSection["tone"]): string {
   switch (tone) {
     case "origin":
