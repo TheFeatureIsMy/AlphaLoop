@@ -218,6 +218,15 @@ class LiveDSLStrategyRunner:
                 runner=self,
                 dry_evaluate=dry_evaluate,
             )
+        if engine_profile == "micro_oi_spot_15m":
+            from app.services.micro_oi_spot_15m_engine import MicroOISpot15mEngine
+
+            return await MicroOISpot15mEngine().evaluate(
+                db,
+                deployment,
+                runner=self,
+                dry_evaluate=dry_evaluate,
+            )
         static_symbols = [
             str(s).strip().upper()
             for s in (deployment.symbols or dsl.get("symbols") or [])
