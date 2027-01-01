@@ -21,6 +21,7 @@ final class IOSAppEnvironment {
         static let biometricLaunchLock = "ios.biometricLaunchLock"
         static let biometricLiveGate = "ios.biometricLiveGate"
         static let privacyBlur = "ios.privacyBlurEnabled"
+        static let autoLiveActivity = "ios.autoLiveActivityEnabled"
         static let favorites = "ios.favoriteSymbols"
         static let uiTestMockMode = "uiTestMockMode"
         static let pulseCacheLegacy = "ios.pulseCacheSnapshot.v1"
@@ -66,6 +67,15 @@ final class IOSAppEnvironment {
 
     var privacyBlurEnabled: Bool {
         didSet { defaults.set(privacyBlurEnabled, forKey: DefaultsKey.privacyBlur) }
+    }
+
+    var autoLiveActivityEnabled: Bool {
+        didSet {
+            defaults.set(autoLiveActivityEnabled, forKey: DefaultsKey.autoLiveActivity)
+            if !autoLiveActivityEnabled && !isUITestMockMode {
+                Task { await liveActivityManager.stopAll() }
+            }
+        }
     }
 
     var favoriteSymbols: [String] {
@@ -143,6 +153,7 @@ final class IOSAppEnvironment {
         self.biometricLaunchLock = defaults.object(forKey: DefaultsKey.biometricLaunchLock) as? Bool ?? false
         self.biometricLiveGate = defaults.object(forKey: DefaultsKey.biometricLiveGate) as? Bool ?? true
         self.privacyBlurEnabled = defaults.object(forKey: DefaultsKey.privacyBlur) as? Bool ?? true
+        self.autoLiveActivityEnabled = defaults.object(forKey: DefaultsKey.autoLiveActivity) as? Bool ?? true
         self.favoriteSymbols = defaults.stringArray(forKey: DefaultsKey.favorites)
             ?? ["BTC/USDT", "ETH/USDT", "SOL/USDT", "NVDA", "300750.SZ"]
 

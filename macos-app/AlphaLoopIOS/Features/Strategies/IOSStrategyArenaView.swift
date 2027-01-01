@@ -13,17 +13,12 @@ struct IOSStrategyArenaView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: IOSSpacing.md) {
-                IOSAccountModeStrip(mode: env.accountMode) { target in
-                    env.switchAccountMode(to: target)
-                }
-
                 banners
 
                 if vm.isLoading && !vm.hasLoadedOnce {
                     IOSSkeletonRows(count: 4)
                 } else {
-                    statsSection
-                    actionRow
+                    heroSummarySection
 
                     if vm.shouldShowEmptyState {
                         emptyBotsView
@@ -32,35 +27,83 @@ struct IOSStrategyArenaView: View {
                     }
 
                     if !vm.modeRuns.isEmpty {
-                        recentRunsSection
+                        recentRunsTimeline
                     }
 
                     if !vm.ledgerEvents.isEmpty {
-                        ledgerSection
+                        ledgerTimeline
                     }
 
                     Button {
+                        IOSHaptics.selection()
                         env.selectedTab = .shield
                     } label: {
-                        HStack {
-                            Text(L10n.IOS.viewFullJournal)
-                                .font(IOSTheme.bodyStrong)
+                        HStack(spacing: IOSSpacing.sm) {
+                            IOSSettingsIconTile(systemImage: "book.pages.fill", tint: env.accountMode.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.IOS.viewFullJournal)
+                                    .font(IOSTheme.bodyStrong)
+                                    .foregroundStyle(IOSTheme.text)
+                                Text(L10n.zh("查看 21 日盈亏热力图与逐笔成交复盘", en: "View 21-day PnL heatmap & trade journal"))
+                                    .font(IOSTheme.captionText)
+                                    .foregroundStyle(IOSTheme.textMuted)
+                            }
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(IOSTheme.captionText)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(IOSTheme.textMuted)
                         }
+                        .iosCard(padding: IOSSpacing.sm)
                     }
-                    .buttonStyle(.iosSecondary(tint: IOSTheme.accent))
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, IOSSpacing.md)
-            .padding(.top, IOSSpacing.sm)
+            .padding(.top, IOSSpacing.xs)
             .padding(.bottom, IOSSpacing.xl)
         }
         .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
         .iosGlassNavigationChrome()
         .navigationTitle(L10n.IOS.tabStrategies)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                IOSChannelNavPill(mode: env.accountMode) { target in
+                    env.switchAccountMode(to: target)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        Task {
+                            if await vm.autoDiscover(openPaper: env.accountMode == .paper) {
+                                IOSHaptics.orderSuccess()
+                                if let msg = vm.statusMessage { env.showToast(msg) }
+                            } else {
+                                IOSHaptics.warning()
+                            }
+                        }
+                    } label: {
+                        Label(L10n.IOS.autoDiscover, systemImage: "sparkles")
+                    }
+                    .disabled(vm.isDiscovering)
+
+                    Button {
+                        env.navigate(to: .strategyReplay)
+                    } label: {
+                        Label(L10n.zh("策略回放演示", en: "Strategy Replay"), systemImage: "play.circle")
+                    }
+                } label: {
+                    if vm.isDiscovering {
+                        ProgressView().controlSize(.small).tint(env.accountMode.accentColor)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(env.accountMode.accentColor)
+                    }
+                }
+            }
+        }
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
             await vm.runLifecycle(client: env.client, accountMode: env.accountMode)
         }
@@ -89,7 +132,7 @@ struct IOSStrategyArenaView: View {
             }
         } message: {
             if let dep = stopConfirmDeployment {
-                Text(L10n.zh("停止后机器人将不再开新仓，已有持仓请在「态势」管理。", en: "Stopping prevents new entries. Manage open positions in Pulse."))
+                Text(L10n.zh("停止「\(dep.name)」后将不再开新仓，已有持仓请在「态势」管理。", en: "Stopping prevents new entries. Manage open positions in Pulse."))
             }
         }
     }
@@ -123,73 +166,44 @@ struct IOSStrategyArenaView: View {
         }
     }
 
-    private var statsSection: some View {
-        HStack(alignment: .bottom, spacing: IOSSpacing.sm) {
-            VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
-                Text(L10n.IOS.realizedPnl)
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.textSecondary)
-                PnLText(
-                    value: vm.totalRealizedPnl,
-                    color: env.gainColor(for: vm.totalRealizedPnl),
-                    font: Font.system(size: 26, weight: .bold, design: .monospaced)
-                )
+    // MARK: - Borderless Cumulative Automation Summary
+
+    private var heroSummarySection: some View {
+        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
+                    Text(L10n.IOS.realizedPnl)
+                        .font(IOSTheme.captionText)
+                        .foregroundStyle(IOSTheme.textSecondary)
+                    PnLText(
+                        value: vm.totalRealizedPnl,
+                        color: env.gainColor(for: vm.totalRealizedPnl),
+                        font: Font.system(size: 28, weight: .bold, design: .monospaced)
+                    )
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(vm.runningBotsCount > 0 ? IOSTheme.riskSafe : IOSTheme.textMuted)
+                        .frame(width: 7, height: 7)
+                    Text("\(vm.runningBotsCount) / \(vm.modeDeployments.count) \(L10n.IOS.runningBots)")
+                        .font(IOSTheme.monoLabel)
+                        .foregroundStyle(IOSTheme.text)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(IOSTheme.card, in: Capsule())
+                .overlay(Capsule().stroke(IOSTheme.hairline, lineWidth: 0.5))
             }
-            Spacer()
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(vm.runningBotsCount > 0 ? IOSTheme.riskSafe : IOSTheme.textMuted)
-                    .frame(width: 6, height: 6)
-                Text("\(vm.runningBotsCount)/\(vm.modeDeployments.count) \(L10n.IOS.runningBots)")
-                    .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.text)
-            }
-            .padding(.horizontal, IOSSpacing.sm)
-            .padding(.vertical, 6)
-            .background(IOSTheme.card, in: Capsule())
-            .overlay(Capsule().stroke(IOSTheme.hairline, lineWidth: 0.5))
         }
         .padding(.vertical, IOSSpacing.xxs)
-    }
-
-    private var actionRow: some View {
-        HStack(spacing: IOSSpacing.xs) {
-            Button {
-                Task {
-                    if await vm.autoDiscover(openPaper: env.accountMode == .paper) {
-                        IOSHaptics.orderSuccess()
-                        if let msg = vm.statusMessage { env.showToast(msg) }
-                    } else {
-                        IOSHaptics.warning()
-                    }
-                }
-            } label: {
-                HStack(spacing: IOSSpacing.xxs) {
-                    if vm.isDiscovering { ProgressView().controlSize(.small) }
-                    Text(L10n.IOS.autoDiscover)
-                        .font(IOSTheme.bodyStrong)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-            }
-            .buttonStyle(.iosSecondary(tint: IOSTheme.accent))
-            .disabled(vm.isDiscovering)
-
-            Button {
-                env.navigate(to: .strategyReplay)
-            } label: {
-                Text(L10n.zh("策略回放", en: "Replay"))
-                    .font(IOSTheme.bodyStrong)
-            }
-            .buttonStyle(.iosSecondary)
-        }
     }
 
     private var emptyBotsView: some View {
         IOSEmptyStateView(
             title: L10n.IOS.emptyBotsTitle,
             message: L10n.IOS.emptyBotsMessage,
-            systemImage: "scope",
+            systemImage: "cpu",
             actionTitle: env.accountMode == .live ? L10n.IOS.switchToPaper : L10n.IOS.autoDiscover,
             action: {
                 if env.accountMode == .live {
@@ -206,6 +220,8 @@ struct IOSStrategyArenaView: View {
         .iosCard()
     }
 
+    // MARK: - Quant Automation Engine Cards
+
     private var deploymentsSection: some View {
         VStack(alignment: .leading, spacing: IOSSpacing.sm) {
             ForEach(vm.modeDeployments) { dep in
@@ -215,71 +231,68 @@ struct IOSStrategyArenaView: View {
     }
 
     private func deploymentCard(_ dep: IOSDeploymentItem) -> some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-            HStack(spacing: IOSSpacing.xs) {
-                Text(dep.name)
-                    .font(IOSTheme.cardTitle)
-                    .foregroundStyle(IOSTheme.text)
-                    .lineLimit(1)
-                Spacer()
-                IOSBadge(
-                    text: dep.status.uppercased(),
-                    color: vm.isRunning(dep.status) ? IOSTheme.riskSafe : IOSTheme.textSecondary
-                )
-            }
+        let running = vm.isRunning(dep.status)
+        let primarySymbol = dep.symbols.first ?? dep.brokerProvider
+        let pnl = dep.realizedPnl ?? 0
 
-            HStack(spacing: IOSSpacing.xs) {
-                IOSBadge(text: dep.brokerProvider.uppercased(), color: IOSTheme.info)
-                if let mode = dep.executionMode, !mode.isEmpty {
-                    IOSBadge(text: mode.uppercased(), color: mode.lowercased() == "paper" ? IOSTheme.accent : IOSTheme.riskDanger)
+        return VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+            HStack(spacing: IOSSpacing.sm) {
+                IOSAssetGlyph(symbol: primarySymbol, size: 38)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(dep.name)
+                            .font(IOSTheme.cardTitle)
+                            .foregroundStyle(IOSTheme.text)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(running ? IOSTheme.riskSafe : IOSTheme.textMuted)
+                            .frame(width: 6, height: 6)
+                        Text(running ? L10n.zh("自动巡航中", en: "Running") : dep.status.uppercased())
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(running ? IOSTheme.riskSafe : IOSTheme.textSecondary)
+                        Text("· \(dep.brokerProvider.uppercased()) · \(dep.timeframeLabel)")
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(IOSTheme.textMuted)
+                            .lineLimit(1)
+                    }
                 }
-                Text(dep.timeframeLabel)
-                    .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.textSecondary)
-                Spacer()
+
+                Spacer(minLength: 4)
+
+                VStack(alignment: .trailing, spacing: 3) {
+                    PnLText(value: pnl, color: env.gainColor(for: pnl), font: IOSTheme.monoMetric)
+                    Text("\(dep.totalOrders) \(L10n.zh("笔", en: "ord"))")
+                        .font(IOSTheme.monoLabel)
+                        .foregroundStyle(IOSTheme.textMuted)
+                }
             }
 
-            if !dep.symbols.isEmpty {
+            // Symbol chips + budget
+            HStack(spacing: IOSSpacing.xs) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: IOSSpacing.xs) {
+                    HStack(spacing: 6) {
                         ForEach(dep.symbols, id: \.self) { sym in
                             Button {
                                 env.inspectSymbol(sym)
                             } label: {
                                 Text(sym)
                                     .font(IOSTheme.monoLabel)
-                                    .padding(.horizontal, IOSSpacing.xs)
-                                    .frame(minHeight: 44)
-                                    .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
-                                    .foregroundStyle(IOSTheme.accent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(IOSTheme.surface, in: Capsule())
+                                    .foregroundStyle(env.accountMode.accentColor)
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
-            }
-
-            HStack {
-                VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
-                    Text(L10n.IOS.realizedPnl)
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.textMuted)
-                    PnLText(
-                        value: dep.realizedPnl ?? 0,
-                        color: env.gainColor(for: dep.realizedPnl ?? 0),
-                        font: IOSTheme.mono
-                    )
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: IOSSpacing.xxs) {
-                    Text("\(L10n.zh("累计订单", en: "Orders")) \(dep.totalOrders)")
+                if let budget = dep.capitalBudget {
+                    Text(IOSTheme.formatUSD(budget))
                         .font(IOSTheme.monoLabel)
                         .foregroundStyle(IOSTheme.textSecondary)
-                    if let budget = dep.capitalBudget {
-                        Text(IOSTheme.formatUSD(budget))
-                            .font(IOSTheme.monoLabel)
-                            .foregroundStyle(IOSTheme.textMuted)
-                    }
                 }
             }
 
@@ -287,99 +300,135 @@ struct IOSStrategyArenaView: View {
                 Text(lastError)
                     .font(IOSTheme.captionText)
                     .foregroundStyle(IOSTheme.riskDanger)
-                    .lineLimit(3)
+                    .lineLimit(2)
             }
 
             IOSHairlineDivider()
 
-            HStack(spacing: IOSSpacing.xs) {
-                if vm.busyDeploymentId == dep.id {
-                    ProgressView().tint(IOSTheme.accent)
-                }
-                if vm.isRunning(dep.status) {
-                    smallActionButton(title: L10n.IOS.pause, action: "pause", dep: dep)
-                } else {
-                    smallActionButton(title: L10n.IOS.resume, action: "resume", dep: dep)
-                }
-                smallActionButton(title: L10n.IOS.runNow, action: "run-now", dep: dep)
+            // Restrained native automation controls (replaces clunky 3-box grey buttons)
+            HStack(spacing: IOSSpacing.sm) {
                 Button {
-                    stopConfirmDeployment = dep
+                    runControl(dep: dep, action: running ? "pause" : "resume")
                 } label: {
-                    Text(L10n.IOS.stopBot)
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.riskDanger)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(IOSTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+                    HStack(spacing: 6) {
+                        if vm.busyDeploymentId == dep.id {
+                            ProgressView().controlSize(.small).tint(env.accountMode.accentColor)
+                        } else {
+                            Image(systemName: running ? "pause.fill" : "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        Text(running ? L10n.IOS.pause : L10n.IOS.resume)
+                            .font(IOSTheme.captionText)
+                            .fontWeight(.semibold)
+                    }
+                    .foregroundStyle(running ? IOSTheme.text : IOSTheme.onAccent)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(
+                        running ? IOSTheme.surfaceElevated : env.accountMode.accentColor,
+                        in: Capsule()
+                    )
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.busyDeploymentId != nil)
+
+                Button {
+                    runControl(dep: dep, action: "run-now")
+                } label: {
+                    Label(L10n.IOS.runNow, systemImage: "bolt.fill")
+                        .font(IOSTheme.captionText)
+                        .foregroundStyle(IOSTheme.textSecondary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(IOSTheme.surface, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.busyDeploymentId != nil)
+
+                Spacer()
+
+                Menu {
+                    Button(role: .destructive) {
+                        stopConfirmDeployment = dep
+                    } label: {
+                        Label(L10n.IOS.stopBot, systemImage: "stop.circle")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(IOSTheme.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(IOSTheme.surface, in: Circle())
+                }
+                .disabled(vm.busyDeploymentId != nil)
             }
         }
-        .iosCard()
+        .iosCard(accentBorder: running ? IOSTheme.riskSafe.opacity(0.4) : nil, padding: IOSSpacing.sm)
     }
 
-    private func smallActionButton(title: String, action: String, dep: IOSDeploymentItem) -> some View {
-        Button {
-            runControl(dep: dep, action: action)
-        } label: {
-            Text(title)
-                .font(IOSTheme.captionText)
-                .foregroundStyle(IOSTheme.text)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(IOSTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(vm.busyDeploymentId != nil || !IOSDeploymentAPI.allowedActions.contains(action))
-    }
+    // MARK: - Visual Automation Timeline (Recent Runs & Ledger)
 
-    private var recentRunsSection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+    private var recentRunsTimeline: some View {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
             IOSSectionLabel(text: L10n.IOS.recentRuns)
             VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                ForEach(vm.modeRuns.prefix(8), id: \.id) { run in
-                    HStack {
+                ForEach(Array(vm.modeRuns.prefix(6).enumerated()), id: \.element.id) { idx, run in
+                    let isOK = run.status.lowercased() == "completed" || run.status.lowercased() == "success"
+                    HStack(spacing: IOSSpacing.sm) {
+                        Circle()
+                            .fill(isOK ? IOSTheme.riskSafe : IOSTheme.warning)
+                            .frame(width: 7, height: 7)
                         Text(String(run.id.prefix(12)))
                             .font(IOSTheme.mono)
                             .foregroundStyle(IOSTheme.text)
                         Spacer()
-                        IOSBadge(text: run.mode.uppercased(), color: IOSTheme.info)
-                        IOSBadge(text: run.status.uppercased(), color: run.status.lowercased() == "completed" || run.status.lowercased() == "success" ? IOSTheme.riskSafe : IOSTheme.warning)
+                        Text(run.mode.uppercased())
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(IOSTheme.textMuted)
+                        IOSBadge(text: run.status.uppercased(), color: isOK ? IOSTheme.riskSafe : IOSTheme.warning)
                     }
-                    if run.id != vm.modeRuns.prefix(8).last?.id {
+                    if idx < min(vm.modeRuns.count, 6) - 1 {
                         IOSHairlineDivider()
                     }
                 }
             }
-            .iosCard()
+            .iosCard(padding: IOSSpacing.sm)
         }
     }
 
-    private var ledgerSection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+    private var ledgerTimeline: some View {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
             IOSSectionLabel(text: L10n.IOS.runLedger)
             VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-                ForEach(vm.ledgerEvents.prefix(20)) { event in
-                    VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
-                        HStack {
-                            IOSBadge(text: event.eventType, color: IOSTheme.accent)
-                            Spacer()
-                            if let t = event.eventTime {
-                                Text(t)
+                ForEach(vm.ledgerEvents.prefix(10)) { event in
+                    HStack(alignment: .top, spacing: IOSSpacing.sm) {
+                        Circle()
+                            .fill(env.accountMode.accentColor)
+                            .frame(width: 6, height: 6)
+                            .padding(.top, 5)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(event.eventType)
                                     .font(IOSTheme.monoLabel)
-                                    .foregroundStyle(IOSTheme.textMuted)
+                                    .foregroundStyle(env.accountMode.accentColor)
+                                Spacer()
+                                if let t = event.eventTime {
+                                    Text(t)
+                                        .font(IOSTheme.monoLabel)
+                                        .foregroundStyle(IOSTheme.textMuted)
+                                }
+                            }
+                            if !event.detailSummary.isEmpty {
+                                Text(event.detailSummary)
+                                    .font(IOSTheme.captionText)
+                                    .foregroundStyle(IOSTheme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        if !event.detailSummary.isEmpty {
-                            Text(event.detailSummary)
-                                .font(IOSTheme.captionText)
-                                .foregroundStyle(IOSTheme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .iosCard()
+            .iosCard(padding: IOSSpacing.sm)
         }
     }
 

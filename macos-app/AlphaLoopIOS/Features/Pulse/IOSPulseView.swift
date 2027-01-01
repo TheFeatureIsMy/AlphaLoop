@@ -16,28 +16,27 @@ struct IOSPulseView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: IOSSpacing.md) {
-                IOSAccountModeStrip(mode: env.accountMode) { target in
-                    env.switchAccountMode(to: target)
-                }
-
                 banners
 
                 if vm.isInitialLoading {
                     IOSSkeletonRows(count: 4)
                 } else {
                     heroEquitySection
-                    systemPulseStrip
+                    bentoWidgetGrid
 
                     if env.accountMode == .live && !vm.brokerAccounts.isEmpty {
                         brokerAccountsSection
                     }
 
                     openPositionsSection
-                    pendingOrdersSection
+
+                    if !vm.pendingTargets.isEmpty {
+                        pendingOrdersSection
+                    }
                 }
             }
             .padding(.horizontal, IOSSpacing.md)
-            .padding(.top, IOSSpacing.sm)
+            .padding(.top, IOSSpacing.xs)
             .padding(.bottom, IOSSpacing.xl)
         }
         .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
@@ -45,12 +44,25 @@ struct IOSPulseView: View {
         .navigationTitle(L10n.IOS.tabPulse)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarLeading) {
+                IOSChannelNavPill(mode: env.accountMode) { target in
+                    env.switchAccountMode(to: target)
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let shareImageURL {
+                    ShareLink(item: shareImageURL) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(IOSTheme.textSecondary)
+                    }
+                    .accessibilityLabel(L10n.IOS.share)
+                }
                 Button {
                     env.present(.profile)
                 } label: {
-                    Image(systemName: "gearshape")
-                        .font(IOSTheme.cardTitle)
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(env.accountMode.accentColor)
                 }
                 .accessibilityLabel(L10n.IOS.settings)
@@ -71,18 +83,21 @@ struct IOSPulseView: View {
         .onChange(of: env.realtimeSocket.signalRevision) {
             vm.schedulePortfolioRefresh()
         }
-        .task(id: "\(env.accountMode.rawValue)-\(vm.lastUpdatedAt?.timeIntervalSince1970 ?? 0)") {
-            guard vm.hasLoadedOnce, vm.equity > 0 else { return }
-            let winRateText = winRateText
-            shareImageURL = IOSPerformanceCardExporter.renderPNG(
-                modeLabel: env.accountMode.codeLabel,
-                equityText: IOSTheme.formatUSD(vm.equity),
-                pnlText: IOSTheme.formatUSD(vm.dailyPnl, signed: true),
-                pnlPositive: vm.dailyPnl >= 0,
-                openCount: vm.openTargets.count,
-                winRateText: winRateText,
-                pnlColor: env.gainColor(for: vm.dailyPnl)
-            )
+        // Passive Share Card + Automatic Passive Dynamic Island Sync (zero manual button!)
+        .task(id: "\(env.accountMode.rawValue)-\(vm.lastUpdatedAt?.timeIntervalSince1970 ?? 0)-\(env.autoLiveActivityEnabled)") {
+            guard vm.hasLoadedOnce else { return }
+            if vm.equity > 0 {
+                shareImageURL = IOSPerformanceCardExporter.renderPNG(
+                    modeLabel: env.accountMode.codeLabel,
+                    equityText: IOSTheme.formatUSD(vm.equity),
+                    pnlText: IOSTheme.formatUSD(vm.dailyPnl, signed: true),
+                    pnlPositive: vm.dailyPnl >= 0,
+                    openCount: vm.openTargets.count,
+                    winRateText: winRateText,
+                    pnlColor: env.gainColor(for: vm.dailyPnl)
+                )
+            }
+            await syncPassiveLiveActivity()
         }
         .confirmationDialog(
             L10n.IOS.confirmCloseTitle,
@@ -132,6 +147,39 @@ struct IOSPulseView: View {
             }
         }
     }
+
+    // MARK: - Passive Automatic Dynamic Island Sync
+
+    private func syncPassiveLiveActivity() async {
+        guard !env.isUITestMockMode else { return }
+        guard env.autoLiveActivityEnabled else {
+            if env.liveActivityManager.isActive {
+                await env.liveActivityManager.stopAll()
+            }
+            return
+        }
+
+        let shouldDisplay = !vm.openTargets.isEmpty || vm.isEmergencyLocked || vm.isManualBlocked
+        if shouldDisplay {
+            let top = vm.openTargets.max { abs($0.unrealizedPnl ?? 0) < abs($1.unrealizedPnl ?? 0) }
+            let upnlPct = vm.equity > 0 ? (vm.unrealizedPnl / max(vm.equity - vm.unrealizedPnl, 1)) * 100 : 0
+            await env.liveActivityManager.startOrUpdate(
+                accountMode: env.accountMode.rawValue,
+                equity: vm.equity,
+                unrealizedPnl: vm.unrealizedPnl,
+                unrealizedPnlPct: upnlPct,
+                openPositions: vm.openTargets.count,
+                topSymbol: top?.symbol ?? "—",
+                topSymbolPnlPct: top?.unrealizedPnlPct ?? 0,
+                riskState: vm.riskState,
+                isLocked: vm.isEmergencyLocked || vm.isManualBlocked
+            )
+        } else if env.liveActivityManager.isActive {
+            await env.liveActivityManager.stopAll()
+        }
+    }
+
+    // MARK: - Banners
 
     @ViewBuilder
     private var banners: some View {
@@ -199,9 +247,10 @@ struct IOSPulseView: View {
         }.sorted()
     }
 
-    /// Flat borderless institutional hero equity + inline equity curve (no boxed card clutter).
+    // MARK: - Apple Stocks Style Borderless Hero Equity
+
     private var heroEquitySection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
             HStack(spacing: IOSSpacing.xs) {
                 Text(env.accountMode == .paper ? L10n.IOS.paperAccount : L10n.IOS.liveAccount)
                     .font(IOSTheme.captionText)
@@ -212,18 +261,22 @@ struct IOSPulseView: View {
                     hideAmounts.toggle()
                 } label: {
                     Image(systemName: hideAmounts ? "eye.slash" : "eye")
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.textSecondary)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IOSTheme.textMuted)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.zh("隐藏金额", en: "Toggle privacy"))
 
                 Spacer()
 
-                IOSBadge(
-                    text: vm.riskState.uppercased(),
-                    color: (vm.isEmergencyLocked || vm.isManualBlocked) ? IOSTheme.riskDanger : IOSTheme.riskSafe
-                )
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill((vm.isEmergencyLocked || vm.isManualBlocked) ? IOSTheme.riskDanger : IOSTheme.riskSafe)
+                        .frame(width: 6, height: 6)
+                    Text(vm.riskState.uppercased())
+                        .font(IOSTheme.monoLabel)
+                        .foregroundStyle(IOSTheme.textSecondary)
+                }
             }
 
             Text(hideAmounts ? "****.**" : IOSTheme.formatUSD(vm.equity))
@@ -232,7 +285,7 @@ struct IOSPulseView: View {
                 .foregroundStyle(IOSTheme.text)
 
             HStack(spacing: IOSSpacing.sm) {
-                HStack(spacing: IOSSpacing.xxs) {
+                HStack(spacing: 6) {
                     Text(L10n.IOS.dailyPnl)
                         .font(IOSTheme.captionText)
                         .foregroundStyle(IOSTheme.textSecondary)
@@ -250,14 +303,14 @@ struct IOSPulseView: View {
                         .padding(.vertical, 3)
                         .background(
                             env.gainColor(for: vm.dailyPnl).opacity(0.14),
-                            in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                            in: Capsule()
                         )
                     }
                 }
 
                 Spacer()
 
-                HStack(spacing: IOSSpacing.xxs) {
+                HStack(spacing: 4) {
                     Text(L10n.IOS.unrealizedPnl)
                         .font(IOSTheme.captionText)
                         .foregroundStyle(IOSTheme.textMuted)
@@ -283,294 +336,276 @@ struct IOSPulseView: View {
                     upColor: env.gainUpColor,
                     downColor: env.gainDownColor
                 )
-                .padding(.top, IOSSpacing.xxs)
+                .padding(.top, IOSSpacing.xs)
             }
         }
-        .padding(.vertical, IOSSpacing.xs)
+        .padding(.vertical, IOSSpacing.xxs)
     }
 
-    /// 3-column quant system pulse bar + compact Share / Dynamic Island actions.
-    private var systemPulseStrip: some View {
-        VStack(spacing: IOSSpacing.sm) {
-            HStack(spacing: IOSSpacing.sm) {
-                VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
-                    Text(L10n.IOS.availableCash)
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.textMuted)
-                    Text(hideAmounts ? "****" : IOSTheme.formatUSD(vm.cash))
-                        .font(IOSTheme.mono)
-                        .monospacedDigit()
-                        .foregroundStyle(IOSTheme.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+    // MARK: - Apple Wallet / Stocks 2x2 Bento Card Flow
 
-                VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
-                    Text(L10n.IOS.winRate)
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.textMuted)
+    private var bentoWidgetGrid: some View {
+        let sparkValues = vm.equityPoints.suffix(10).map { env.accountMode == .paper ? $0.paperEquityUsd : $0.totalEquityUsd }
+        let isRiskBlocked = vm.isEmergencyLocked || vm.isManualBlocked
+
+        return LazyVGrid(
+            columns: [
+                GridItem(.flexible(), spacing: IOSSpacing.sm),
+                GridItem(.flexible(), spacing: IOSSpacing.sm),
+            ],
+            spacing: IOSSpacing.sm
+        ) {
+            // Bento 1: Available Cash & Margin
+            IOSBentoTile(
+                icon: "banknote",
+                iconColor: env.accountMode.accentColor,
+                title: L10n.IOS.availableCash
+            ) {
+                Text(hideAmounts ? "****" : IOSTheme.formatUSD(vm.cash))
+                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(IOSTheme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(env.accountMode == .paper ? L10n.zh("统一模拟账本", en: "Paper Ledger") : L10n.zh("外部券商保证金", en: "Broker Margin"))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(IOSTheme.textMuted)
+            }
+
+            // Bento 2: Win Rate + Micro Sparkline
+            IOSBentoTile(
+                icon: "chart.line.uptrend.xyaxis",
+                iconColor: env.gainColor(for: vm.dailyPnl),
+                title: L10n.IOS.winRate
+            ) {
+                HStack(alignment: .bottom, spacing: IOSSpacing.xs) {
                     Text(winRateText)
-                        .font(IOSTheme.mono)
+                        .font(.system(size: 17, weight: .bold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(IOSTheme.text)
+                    Spacer(minLength: 4)
+                    if sparkValues.count >= 2 {
+                        IOSMicroSparkline(values: sparkValues, color: env.gainColor(for: vm.dailyPnl), height: 22)
+                            .frame(width: 56)
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(L10n.zh("历史已结胜率", en: "Closed Win Rate"))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(IOSTheme.textMuted)
+            }
 
-                VStack(alignment: .trailing, spacing: IOSSpacing.xxs) {
-                    Text(L10n.IOS.openPositions)
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.textMuted)
-                    HStack(spacing: 5) {
+            // Bento 3: Strategy Automation Entry (Tap -> Strategies)
+            Button {
+                IOSHaptics.selection()
+                env.selectedTab = .strategies
+            } label: {
+                IOSBentoTile(
+                    icon: "cpu",
+                    iconColor: IOSTheme.info,
+                    title: L10n.IOS.tabStrategies,
+                    trailing: "›"
+                ) {
+                    HStack(spacing: 6) {
                         Circle()
-                            .fill(vm.openTargets.isEmpty ? IOSTheme.textMuted : env.accountMode.accentColor)
+                            .fill(IOSTheme.riskSafe)
                             .frame(width: 6, height: 6)
-                        Text("\(vm.openTargets.count)")
-                            .font(IOSTheme.mono)
-                            .monospacedDigit()
+                        Text(L10n.zh("巡航监控中", en: "Auto Patrol"))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(IOSTheme.text)
                     }
+                    Text(L10n.zh("点击查看引擎状态", en: "Inspect running bots"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(IOSTheme.textMuted)
                 }
             }
+            .buttonStyle(.plain)
 
-            IOSHairlineDivider()
-
-            HStack(spacing: IOSSpacing.xs) {
-                if let shareImageURL {
-                    ShareLink(item: shareImageURL) {
-                        Label(L10n.IOS.share, systemImage: "square.and.arrow.up")
-                            .font(IOSTheme.captionText)
-                            .foregroundStyle(IOSTheme.text)
-                            .padding(.horizontal, IOSSpacing.sm)
-                            .frame(minHeight: 36)
-                            .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
-                                    .stroke(IOSTheme.hairline, lineWidth: 0.5)
-                            )
+            // Bento 4: Risk Firewall Shield (Tap -> Shield)
+            Button {
+                IOSHaptics.selection()
+                env.selectedTab = .shield
+            } label: {
+                IOSBentoTile(
+                    icon: "shield.lefthalf.filled",
+                    iconColor: isRiskBlocked ? IOSTheme.riskDanger : IOSTheme.riskSafe,
+                    title: L10n.IOS.tabShield,
+                    trailing: "›"
+                ) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(isRiskBlocked ? IOSTheme.riskDanger : IOSTheme.riskSafe)
+                            .frame(width: 6, height: 6)
+                        Text(isRiskBlocked ? L10n.zh("防御已锁定", en: "Locked") : L10n.zh("门禁正常", en: "Healthy"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(isRiskBlocked ? IOSTheme.riskDanger : IOSTheme.text)
                     }
+                    Text(L10n.zh("风控与 21 日复盘", en: "Guards & Journal"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(IOSTheme.textMuted)
                 }
-
-                Button {
-                    toggleLiveActivity()
-                } label: {
-                    HStack(spacing: IOSSpacing.xxs) {
-                        Image(systemName: env.liveActivityManager.isActive ? "stop.circle" : "waveform.badge.magnifyingglass")
-                        Text(env.liveActivityManager.isActive ? L10n.IOS.stopBot : L10n.IOS.liveActivity)
-                            .font(IOSTheme.captionText)
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(env.liveActivityManager.isActive ? IOSTheme.warning : env.accountMode.accentColor)
-                    .frame(maxWidth: .infinity, minHeight: 36)
-                    .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
-                            .stroke(IOSTheme.hairline, lineWidth: 0.5)
-                    )
-                }
-                .buttonStyle(.plain)
             }
+            .buttonStyle(.plain)
         }
-        .iosCard(padding: IOSSpacing.sm)
     }
+
+    // MARK: - Broker Accounts (Live Mode)
 
     private var brokerAccountsSection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
             IOSSectionLabel(text: L10n.IOS.brokerChannel)
             ForEach(vm.brokerAccounts) { account in
-                VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                    HStack {
-                        Text(account.provider.uppercased())
-                            .font(IOSTheme.cardTitle)
-                            .foregroundStyle(IOSTheme.text)
-                        IOSBadge(
-                            text: account.mode.uppercased(),
-                            color: account.mode.lowercased() == "live" ? IOSTheme.riskSafe : IOSTheme.info
-                        )
-                        if let status = account.status, !status.isEmpty {
-                            IOSBadge(text: status.uppercased(), color: IOSTheme.warning)
+                HStack(spacing: IOSSpacing.sm) {
+                    IOSAssetGlyph(symbol: account.provider, size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(account.provider.uppercased())
+                                .font(IOSTheme.bodyStrong)
+                                .foregroundStyle(IOSTheme.text)
+                            IOSBadge(
+                                text: account.mode.uppercased(),
+                                color: account.mode.lowercased() == "live" ? IOSTheme.riskSafe : IOSTheme.info
+                            )
                         }
-                        Spacer()
+                        Text("\(L10n.IOS.availableCash) \(hideAmounts ? "****" : IOSTheme.formatUSD(account.cash))")
+                            .font(IOSTheme.monoLabel)
+                            .foregroundStyle(IOSTheme.textMuted)
                     }
-                    HStack {
-                        Text("\(L10n.IOS.accountEquity) \(IOSTheme.formatUSD(account.equity))")
-                            .font(IOSTheme.mono)
-                            .foregroundStyle(IOSTheme.text)
-                        Spacer()
-                        Text("\(L10n.IOS.availableCash) \(IOSTheme.formatUSD(account.cash))")
-                            .font(IOSTheme.mono)
-                            .foregroundStyle(IOSTheme.textSecondary)
-                    }
+                    Spacer()
+                    Text(hideAmounts ? "****" : IOSTheme.formatUSD(account.equity))
+                        .font(IOSTheme.monoMetric)
+                        .monospacedDigit()
+                        .foregroundStyle(IOSTheme.text)
                 }
-                .iosCard()
+                .iosCard(padding: IOSSpacing.sm)
             }
         }
     }
 
+    // MARK: - Open Positions (Wallet Card Style + Inline SL/TP Track + Restrained Action Menu)
+
     private var openPositionsSection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
             HStack {
                 IOSSectionLabel(text: L10n.IOS.openPositions)
+                Text("(\(vm.openTargets.count))")
+                    .font(IOSTheme.monoLabel)
+                    .foregroundStyle(IOSTheme.textMuted)
                 Spacer()
                 if vm.actionInFlight {
-                    ProgressView().tint(IOSTheme.accent)
+                    ProgressView().controlSize(.small).tint(env.accountMode.accentColor)
                 }
-                Text("\(vm.openTargets.count)")
-                    .font(IOSTheme.mono)
-                    .foregroundStyle(IOSTheme.textSecondary)
             }
 
             if vm.openTargets.isEmpty {
                 if positionsLoadedCleanly && vm.hasLoadedOnce {
                     IOSEmptyStateView(
-                        title: L10n.zh("当前无持仓", en: "No Open Positions"),
-                        message: L10n.zh("信号详情或快捷跟单可发起新仓位。", en: "Open positions from signal detail or quick follow."),
-                        systemImage: "briefcase"
+                        title: L10n.zh("当前空仓", en: "No Open Positions"),
+                        message: L10n.zh("策略引擎正在后台巡航，信号触发后自动入场。", en: "Bots are patrolling in the background."),
+                        systemImage: "tray"
                     )
                     .iosCard()
                 }
             } else {
                 ForEach(vm.openTargets) { target in
-                    VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-                        NavigationLink(value: IOSRoute.positionDetail(target)) {
-                            positionInfoRow(target, showsProgress: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("position-link-\(target.id)")
-
-                        IOSHairlineDivider()
-
-                        HStack(spacing: IOSSpacing.xs) {
-                            Button {
-                                closeDialogTarget = target
-                            } label: {
-                                HStack(spacing: IOSSpacing.xxs) {
-                                    Text(target.kind == .paperOpen ? L10n.IOS.closePositionShort : L10n.IOS.reduce)
-                                    if !target.isPaper {
-                                        Text("LIVE")
-                                            .font(IOSTheme.monoLabel)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.iosDestructive)
-                            .disabled(vm.actionInFlight)
-                            .accessibilityIdentifier("quick-close-\(target.id)")
-
-                            Button {
-                                env.inspectSymbol(
-                                    target.symbol,
-                                    entryPrice: target.entryPrice,
-                                    stopLoss: target.stopLoss,
-                                    takeProfit: target.takeProfit
-                                )
-                            } label: {
-                                Image(systemName: "chart.candlestick")
-                                    .font(IOSTheme.bodyStrong)
-                            }
-                            .buttonStyle(.iosSecondary(tint: IOSTheme.accent))
-                            .accessibilityLabel(L10n.IOS.klineTitle)
-                        }
-                    }
-                    .iosCard()
+                    positionCard(target)
                 }
             }
         }
     }
 
-    private var pendingOrdersSection: some View {
+    private func positionCard(_ target: IOSPositionTarget) -> some View {
         VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-            HStack {
-                IOSSectionLabel(text: L10n.IOS.pendingOrders)
-                Spacer()
-                Text("\(vm.pendingTargets.count)")
-                    .font(IOSTheme.mono)
-                    .foregroundStyle(IOSTheme.textSecondary)
-            }
+            HStack(alignment: .top, spacing: IOSSpacing.sm) {
+                NavigationLink(value: IOSRoute.positionDetail(target)) {
+                    HStack(spacing: IOSSpacing.sm) {
+                        IOSAssetGlyph(symbol: target.symbol, size: 38)
 
-            if !vm.pendingTargets.isEmpty {
-                ForEach(vm.pendingTargets) { target in
-                    VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-                        NavigationLink(value: IOSRoute.positionDetail(target)) {
-                            positionInfoRow(target, showsProgress: false)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("pending-link-\(target.id)")
-
-                        IOSHairlineDivider()
-
-                        HStack(spacing: IOSSpacing.xs) {
-                            Button {
-                                cancelDialogTarget = target
-                            } label: {
-                                HStack(spacing: IOSSpacing.xxs) {
-                                    Text(L10n.IOS.cancelOrderShort)
-                                    if !target.isPaper {
-                                        Text("LIVE")
-                                            .font(IOSTheme.monoLabel)
-                                    }
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(target.symbol)
+                                    .font(IOSTheme.cardTitle)
+                                    .foregroundStyle(IOSTheme.text)
+                                IOSBadge(
+                                    text: target.sideLabel,
+                                    color: target.isShort ? env.gainDownColor : env.gainUpColor
+                                )
+                                if let lev = target.leverage, lev > 1 {
+                                    Text(String(format: "%.0fx", lev))
+                                        .font(IOSTheme.monoLabel)
+                                        .foregroundStyle(IOSTheme.textSecondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                                 }
                             }
-                            .buttonStyle(.iosSecondary(tint: IOSTheme.riskDanger))
-                            .disabled(vm.actionInFlight)
-                            .accessibilityIdentifier("quick-cancel-\(target.id)")
+                            Text("\(formatQty(target.qty)) @ \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
+                                .font(IOSTheme.monoLabel)
+                                .monospacedDigit()
+                                .foregroundStyle(IOSTheme.textMuted)
+                        }
 
-                            Spacer()
+                        Spacer(minLength: 4)
+
+                        VStack(alignment: .trailing, spacing: 3) {
+                            if hideAmounts {
+                                Text("****")
+                                    .font(IOSTheme.monoMetric)
+                                    .foregroundStyle(IOSTheme.textSecondary)
+                            } else {
+                                PnLText(
+                                    value: target.unrealizedPnl ?? 0,
+                                    color: env.gainColor(for: target.unrealizedPnl ?? 0),
+                                    font: IOSTheme.monoMetric
+                                )
+                            }
+                            if let pct = target.unrealizedPnlPct {
+                                PnLText(
+                                    value: pct,
+                                    color: env.gainColor(for: pct),
+                                    format: .percent,
+                                    font: IOSTheme.monoLabel
+                                )
+                            }
                         }
                     }
-                    .iosCard()
+                    .contentShape(Rectangle())
                 }
-            }
-        }
-    }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("position-link-\(target.id)")
 
-    private func positionInfoRow(_ target: IOSPositionTarget, showsProgress: Bool) -> some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-            HStack(spacing: IOSSpacing.xs) {
-                Text(target.symbol)
-                    .font(IOSTheme.cardTitle)
-                    .foregroundStyle(IOSTheme.text)
-                IOSBadge(
-                    text: target.sideLabel,
-                    color: target.isShort ? env.gainDownColor : env.gainUpColor
-                )
-                if !target.isPaper {
-                    IOSBadge(text: (target.brokerMode ?? "LIVE").uppercased(), color: IOSTheme.info)
-                }
-                Spacer()
-                if showsProgress {
-                    PnLText(
-                        value: target.unrealizedPnl ?? 0,
-                        color: env.gainColor(for: target.unrealizedPnl ?? 0),
-                        font: IOSTheme.mono
-                    )
-                } else if let px = target.entryPrice {
-                    Text(IOSTheme.formatPrice(px))
-                        .font(IOSTheme.mono)
-                        .foregroundStyle(IOSTheme.text)
-                }
-                Image(systemName: "chevron.right")
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.textMuted)
-            }
+                // Restrained native action menu (replaces bulky grey/red bottom button row!)
+                Menu {
+                    Button {
+                        env.inspectSymbol(
+                            target.symbol,
+                            entryPrice: target.entryPrice,
+                            stopLoss: target.stopLoss,
+                            takeProfit: target.takeProfit
+                        )
+                    } label: {
+                        Label(L10n.IOS.klineTitle, systemImage: "chart.xyaxis.line")
+                    }
 
-            HStack {
-                Text("\(L10n.IOS.quantity) \(formatQty(target.qty))")
-                    .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.textSecondary)
-                Text("\(L10n.IOS.entryPrice) \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
-                    .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.textSecondary)
-                Spacer()
-                if showsProgress, let pct = target.unrealizedPnlPct {
-                    PnLText(value: pct, color: env.gainColor(for: pct), format: .percent, font: IOSTheme.monoLabel)
-                } else if !showsProgress, let cur = target.currentPrice {
-                    Text("\(L10n.IOS.currentPrice) \(IOSTheme.formatPrice(cur))")
-                        .font(IOSTheme.monoLabel)
+                    Button(role: .destructive) {
+                        closeDialogTarget = target
+                    } label: {
+                        Label(
+                            target.kind == .paperOpen ? L10n.IOS.closePositionShort : L10n.IOS.reduce,
+                            systemImage: "xmark.circle"
+                        )
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(IOSTheme.textSecondary)
+                        .frame(width: 28, height: 36)
+                        .contentShape(Rectangle())
                 }
+                .disabled(vm.actionInFlight)
+                .accessibilityIdentifier("quick-close-\(target.id)")
             }
 
-            if showsProgress, (target.stopLoss != nil || target.takeProfit != nil), let entry = target.entryPrice {
+            if (target.stopLoss != nil || target.takeProfit != nil), let entry = target.entryPrice {
                 IOSSLTPProgressBar(
                     entry: entry,
                     current: target.currentPrice ?? entry,
@@ -579,11 +614,76 @@ struct IOSPulseView: View {
                     side: target.isShort ? "short" : "long",
                     upColor: env.gainUpColor
                 )
-                .padding(.top, IOSSpacing.xxs)
             }
         }
-        .contentShape(Rectangle())
+        .iosCard(padding: IOSSpacing.sm)
     }
+
+    // MARK: - Pending Orders (Compact Wallet Rows)
+
+    private var pendingOrdersSection: some View {
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
+            HStack {
+                IOSSectionLabel(text: L10n.IOS.pendingOrders)
+                Text("(\(vm.pendingTargets.count))")
+                    .font(IOSTheme.monoLabel)
+                    .foregroundStyle(IOSTheme.textMuted)
+                Spacer()
+            }
+
+            VStack(spacing: 0) {
+                ForEach(vm.pendingTargets) { target in
+                    HStack(spacing: IOSSpacing.sm) {
+                        NavigationLink(value: IOSRoute.positionDetail(target)) {
+                            HStack(spacing: IOSSpacing.sm) {
+                                IOSAssetGlyph(symbol: target.symbol, size: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(target.symbol)
+                                            .font(IOSTheme.bodyStrong)
+                                            .foregroundStyle(IOSTheme.text)
+                                        IOSBadge(
+                                            text: target.sideLabel,
+                                            color: target.isShort ? env.gainDownColor : env.gainUpColor
+                                        )
+                                    }
+                                    Text("\(formatQty(target.qty)) @ \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
+                                        .font(IOSTheme.monoLabel)
+                                        .foregroundStyle(IOSTheme.textMuted)
+                                }
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("pending-link-\(target.id)")
+
+                        Button {
+                            cancelDialogTarget = target
+                        } label: {
+                            Text(L10n.IOS.cancelOrderShort)
+                                .font(IOSTheme.captionText)
+                                .foregroundStyle(IOSTheme.riskDanger)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(IOSTheme.riskDanger.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.actionInFlight)
+                        .accessibilityIdentifier("quick-cancel-\(target.id)")
+                    }
+                    .padding(.vertical, IOSSpacing.xs)
+
+                    if target.id != vm.pendingTargets.last?.id {
+                        IOSHairlineDivider()
+                    }
+                }
+            }
+            .iosCard(padding: IOSSpacing.sm)
+        }
+    }
+
+    // MARK: - Helpers
 
     private var positionsLoadedCleanly: Bool {
         if vm.sectionErrors["positions"] != nil { return false }
@@ -656,28 +756,6 @@ struct IOSPulseView: View {
                 env.showToast(L10n.IOS.cancelledSuccess)
             } else {
                 IOSHaptics.warning()
-            }
-        }
-    }
-
-    private func toggleLiveActivity() {
-        if env.liveActivityManager.isActive {
-            Task { await env.liveActivityManager.stopAll() }
-        } else {
-            let top = vm.openTargets.max { abs($0.unrealizedPnl ?? 0) < abs($1.unrealizedPnl ?? 0) }
-            let upnlPct = vm.equity > 0 ? (vm.unrealizedPnl / max(vm.equity - vm.unrealizedPnl, 1)) * 100 : 0
-            Task {
-                await env.liveActivityManager.startOrUpdate(
-                    accountMode: env.accountMode.rawValue,
-                    equity: vm.equity,
-                    unrealizedPnl: vm.unrealizedPnl,
-                    unrealizedPnlPct: upnlPct,
-                    openPositions: vm.openTargets.count,
-                    topSymbol: top?.symbol ?? "—",
-                    topSymbolPnlPct: top?.unrealizedPnlPct ?? 0,
-                    riskState: vm.riskState,
-                    isLocked: vm.isEmergencyLocked || vm.isManualBlocked
-                )
             }
         }
     }
