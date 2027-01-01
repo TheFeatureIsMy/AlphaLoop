@@ -1528,7 +1528,169 @@ CRYPTO_MACRO_DONCHIAN_CTA_4H_DSL: dict[str, Any] = {
 }
 
 
+CRYPTO_HF_3E_BANDIT_15M_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "15m",
+    "engine_profile": "hf_3e_bandit_15m",
+    "symbols": [],
+    "hf3e_config": {
+        "min_qv_24h": 30_000_000.0,
+        "max_qv_rank": 65,
+        "cooldown_min": 20,
+        "sizing": "risk_parity",
+        "risk_pct": 1.6,
+        "use_bandit": True,
+        "use_dd_lock": True,
+        "max_hold_h": 10.0,
+    },
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 9},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 21},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 9},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 21},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 21},
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 55},
+            },
+        ],
+    },
+    "filters": [
+        {
+            "type": "funding_filter",
+            "indicator": "funding_rate",
+            "operator": "between",
+            "min_value": -0.0004,
+            "max_value": 0.0003,
+            "missing_data_policy": "degrade_to_paper_only",
+        },
+    ],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.10},
+    "risk": {
+        "stoploss": -0.035,
+        "trailing_stop": True,
+        "max_open_trades": 10,
+        "leverage": 3.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 30_000_000.0,
+            "max_spread_bps": 25.0,
+            "perp_only": True,
+            "exclude_stables": True,
+            "exclude_leveraged_tokens": True,
+        },
+        "rank_by": "rs_leaders",
+        "rank_direction": "desc",
+        "top_k": 65,
+        "rebalance_interval": "15m",
+        "max_open_trades": 10,
+    },
+    "metadata": {
+        "name": "高频3引擎自进化 · 均衡爆发 (15m · 10槽 · 3x)",
+        "description": (
+            "15m 高频 3 引擎自进化策略（142 币 93 天真实 14bps 吃单盲测 +711.1%, 日均 19.7 笔, 夏普 +4.82, 2倍滑点仍 +209%）："
+            "仅扫币安 24h 成交额前 65 (≥$30M) 活跃永续，融合 EMA21 回踩接力 + EMA13 急趋势浅回踩 + 鲸鱼大单突破三大互补引擎，"
+            "35 笔在线自进化 Bandit 自动静默冷引擎 + 波动率等风险分仓 (R=1.6%) + ATR 10h 移动追踪止盈 + 连亏防上头冷静锁。"
+        ),
+        "tags": [
+            "crypto",
+            "hf_3e_bandit",
+            "high_frequency",
+            "15m",
+            "bidirectional",
+            "dynamic_screener",
+        ],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
 CRYPTO_CORE_SATELLITE_PRESETS: list[dict[str, Any]] = [
+    {
+        "key": "crypto_hf_3e_bandit_15m",
+        "name": CRYPTO_HF_3E_BANDIT_15M_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_HF_3E_BANDIT_15M_DSL["metadata"]["description"],
+        "dsl": CRYPTO_HF_3E_BANDIT_15M_DSL,
+    },
     {
         "key": "crypto_market_neutral_mom_24h",
         "name": CRYPTO_MARKET_NEUTRAL_MOM_24H_DSL["metadata"]["name"],

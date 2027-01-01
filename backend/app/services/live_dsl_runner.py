@@ -209,6 +209,15 @@ class LiveDSLStrategyRunner:
                 runner=self,
                 dry_evaluate=dry_evaluate,
             )
+        if engine_profile == "hf_3e_bandit_15m":
+            from app.services.hf_3e_bandit_engine import HF3EngineBanditEngine
+
+            return await HF3EngineBanditEngine().evaluate(
+                db,
+                deployment,
+                runner=self,
+                dry_evaluate=dry_evaluate,
+            )
         static_symbols = [
             str(s).strip().upper()
             for s in (deployment.symbols or dsl.get("symbols") or [])

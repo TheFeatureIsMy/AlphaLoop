@@ -20,6 +20,7 @@ from app.services.strategy_presets import CRYPTO_CORE_SATELLITE_PRESETS
 logger = logging.getLogger(__name__)
 
 WORKSHOP_PRESET_KEYS = (
+    "crypto_hf_3e_bandit_15m",
     "crypto_market_neutral_mom_24h",
     "crypto_macro_donchian_cta_4h",
     "crypto_adaptive_dna_v3_1h",
@@ -28,6 +29,7 @@ WORKSHOP_PRESET_KEYS = (
 )
 
 _TAG_BY_KEY = {
+    "crypto_hf_3e_bandit_15m": "hf_3e_bandit",
     "crypto_market_neutral_mom_24h": "market_neutral_mom",
     "crypto_macro_donchian_cta_4h": "macro_donchian_cta",
     "crypto_adaptive_dna_v3_1h": "adaptive_dna_v3",
@@ -53,6 +55,8 @@ def _tags_of(dsl: dict | None) -> list[str]:
 def _deployment_matches(preset_key: str, dep: StrategyDeployment) -> bool:
     dsl = dep.dsl_snapshot if isinstance(dep.dsl_snapshot, dict) else {}
     tags = _tags_of(dsl)
+    if preset_key == "crypto_hf_3e_bandit_15m":
+        return dsl.get("engine_profile") == "hf_3e_bandit_15m" or "hf_3e_bandit" in tags
     if preset_key == "crypto_market_neutral_mom_24h":
         return dsl.get("engine_profile") == "market_neutral_mom_24h" or "market_neutral_mom" in tags
     if preset_key == "crypto_macro_donchian_cta_4h":
