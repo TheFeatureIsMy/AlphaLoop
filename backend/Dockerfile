@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 ARG INSTALL_AI_DEPS=true
 ARG INSTALL_TRADINGAGENTS=true
