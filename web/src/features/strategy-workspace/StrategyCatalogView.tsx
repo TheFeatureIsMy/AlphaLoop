@@ -230,7 +230,9 @@ export function StrategyCatalogView({
         pausedDep,
         liveDepPnl,
         liveDepReturnPct,
-        description: latestVer?.rule_dsl?.metadata?.description ?? "",
+        description:
+          latestVer?.rule_dsl?.metadata?.description ||
+          ((s as unknown as { description?: string }).description ?? ""),
         versionNo: latestVer?.version_no ?? 1,
         backtestCount: ws?.recent_backtests?.length ?? 0,
         totalReturn: latestBt?.total_return != null ? Number(latestBt.total_return) : null,
@@ -537,6 +539,14 @@ export function StrategyCatalogView({
                             ? `${r.symbols.slice(0, 4).join(", ")}${r.symbols.length > 4 ? ` 等 ${r.symbols.length} 只` : ""}`
                             : "未配置标的"}
                       </div>
+                      {r.description && (
+                        <div
+                          className="mt-1 line-clamp-1 text-[11.5px] text-text-2"
+                          title={r.description}
+                        >
+                          {r.description.replace(/\n+/g, " · ")}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3">
                       <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-2">
@@ -754,6 +764,15 @@ export function StrategyCatalogView({
                         <Star className={cn("size-4", r.starred && "fill-current")} />
                       </button>
                     </div>
+
+                    {r.description && (
+                      <p
+                        className="mt-2.5 line-clamp-3 whitespace-pre-line text-[12px] leading-relaxed text-text-2"
+                        title={r.description}
+                      >
+                        {r.description}
+                      </p>
+                    )}
 
                     <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-surface/65 p-3">
                       <div>

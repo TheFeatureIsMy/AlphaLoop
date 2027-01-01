@@ -1695,10 +1695,26 @@ export function StrategyStudioView({
     );
   }
 
+  const strategyBrief = String(
+    (draftDsl?.metadata as Record<string, unknown> | undefined)?.description ??
+      (baseDsl?.metadata as Record<string, unknown> | undefined)?.description ??
+      ""
+  ).trim();
+
   return (
     <div className="quant-canvas flex h-full min-h-0 w-full flex-col gap-3.5 p-3.5 font-sans lg:p-4 xl:flex-row">
       {/* ================= CENTER RESEARCH CANVAS (Elevated Porcelain/Obsidian Sheet over Quant Grid) ================= */}
       <div className="quant-card min-w-0 flex-1 overflow-y-auto rounded-2xl">
+        {strategyBrief && (
+          <section className="border-b border-border bg-surface/45 px-6 py-3.5">
+            <div className="text-[11px] font-semibold tracking-wide text-accent-text">
+              策略由来与核心逻辑
+            </div>
+            <p className="mt-1.5 whitespace-pre-line text-[12.5px] leading-relaxed text-text-2">
+              {strategyBrief}
+            </p>
+          </section>
+        )}
         {/* Top Hero Return + Interactive TradingView Lightweight Charts v5 */}
         <section className="border-b border-border px-6 py-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
