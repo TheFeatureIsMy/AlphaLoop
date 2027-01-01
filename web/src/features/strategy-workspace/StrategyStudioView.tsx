@@ -7,6 +7,7 @@ import {
   CandlestickChart,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   History,
@@ -58,6 +59,7 @@ import { DeepTearsheetPanel, StrategyEvolutionPanel } from "./StudioDeepDiagnost
 import { StrategyDeploymentsLiveCard } from "./StrategyDeploymentsLiveCard";
 import { V3RobustnessAndDeployPanel } from "./V3RobustnessAndDeployPanel";
 import { TradeReplayDrawer, type BacktestTradeRecord } from "./TradeReplayDrawer";
+import { briefToneClasses, parseStrategyBrief } from "./strategyBrief";
 import {
   RANK_LABEL,
   asProfitFactor,
@@ -201,6 +203,7 @@ export function StrategyStudioView({
   const { market, meta } = useMarketScope();
   const { isLite } = useAppMode();
   const controlRun = useControlStrategyRun();
+  const [briefCollapsed, setBriefCollapsed] = useState(false);
 
   const baseDsl = (latest?.rule_dsl as Record<string, unknown> | undefined) ?? null;
   const draftStorageKey = strategyId && latestVersionId ? `alphaloop-dsl-draft:${strategyId}:${latestVersionId}` : null;
@@ -1700,19 +1703,69 @@ export function StrategyStudioView({
       (baseDsl?.metadata as Record<string, unknown> | undefined)?.description ??
       ""
   ).trim();
+  const briefSections = parseStrategyBrief(strategyBrief);
 
   return (
     <div className="quant-canvas flex h-full min-h-0 w-full flex-col gap-3.5 p-3.5 font-sans lg:p-4 xl:flex-row">
       {/* ================= CENTER RESEARCH CANVAS (Elevated Porcelain/Obsidian Sheet over Quant Grid) ================= */}
       <div className="quant-card min-w-0 flex-1 overflow-y-auto rounded-2xl">
-        {strategyBrief && (
-          <section className="border-b border-border bg-surface/45 px-6 py-3.5">
-            <div className="text-[11px] font-semibold tracking-wide text-accent-text">
-              策略由来与核心逻辑
+        {briefSections.length > 0 && (
+          <section className="border-b border-border bg-surface/40">
+            <div className="flex items-center justify-between gap-2 px-6 py-2">
+              <div className="flex min-w-0 items-center gap-2 text-[12px] text-text-2">
+                <span className="font-semibold text-text">策略说明</span>
+                {briefCollapsed && (
+                  <span className="truncate text-text-3">
+                    {briefSections[0]?.body}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setBriefCollapsed((v) => !v)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-text-3 transition-colors hover:bg-surface hover:text-text"
+              >
+                {briefCollapsed ? (
+                  <>
+                    <span>展开</span>
+                    <ChevronDown className="size-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <span>收起</span>
+                    <ChevronUp className="size-3.5" />
+                  </>
+                )}
+              </button>
             </div>
-            <p className="mt-1.5 whitespace-pre-line text-[12.5px] leading-relaxed text-text-2">
-              {strategyBrief}
-            </p>
+            {!briefCollapsed && (
+              <div
+                className={cn(
+                  "grid border-t border-border/60 divide-y divide-border/60",
+                  briefSections.length >= 3
+                    ? "md:grid-cols-3 md:divide-x md:divide-y-0"
+                    : briefSections.length === 2
+                      ? "md:grid-cols-2 md:divide-x md:divide-y-0"
+                      : "grid-cols-1",
+                )}
+              >
+                {briefSections.map((sec) => (
+                  <div key={sec.key} className="px-6 py-3">
+                    <span
+                      className={cn(
+                        "inline-flex items-center rounded border px-1.5 py-[1px] text-[10.5px] font-semibold leading-tight",
+                        briefToneClasses(sec.tone),
+                      )}
+                    >
+                      {sec.label}
+                    </span>
+                    <p className="mt-1.5 text-[12.5px] leading-[1.6] text-text-2">
+                      {sec.body}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         )}
         {/* Top Hero Return + Interactive TradingView Lightweight Charts v5 */}

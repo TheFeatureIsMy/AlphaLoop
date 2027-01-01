@@ -3,15 +3,14 @@ import { useQueries } from "@tanstack/react-query";
 import {
   Archive,
   ArrowDownUp,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
-  LayoutGrid,
-  List,
   MoreHorizontal,
   Pencil,
-  Plus,
   Search,
-  Sparkles,
   Star,
   Trash2,
 } from "lucide-react";
@@ -25,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { VoltButton } from "@/components/shell/VoltButton";
 import type { StrategyCardBrief } from "./StrategyCardGrid";
+import { briefToneClasses, parseStrategyBrief } from "./strategyBrief";
 import { useStrategyPrefs } from "./useStrategyPrefs";
 
 interface WorkspaceSummary {
@@ -55,7 +55,7 @@ interface WorkspaceSummary {
 }
 
 type MarketFilter = "all" | "a_share" | "us_stock" | "hk_stock" | "crypto";
-type StatusFilter = "all" | "starred" | "backtested" | "draft" | "archived";
+type StatusFilter = "all" | "running" | "starred" | "backtested" | "draft" | "archived";
 type SortKey = "default" | "return" | "sharpe" | "drawdown" | "winrate" | "name";
 
 const MARKET_LABEL: Record<MarketFilter, string> = {
@@ -85,15 +85,13 @@ function normalizeWinRate(raw: number | null | undefined, isUniverse: boolean): 
 }
 
 /**
- * 全铺满高密度策略总表（轻松支撑 50~200+ 策略的检索、星标置顶、多维筛选与指标横向排序对比）
+ * 策略工坊卡片画廊（纯卡片展示，结构化呈现由来 / 怎么赚 / 定位与实时表现）
  */
 export function StrategyCatalogView({
   strategies,
   activeStrategyId,
   onOpenStrategy,
   onOpenCanvas,
-  onNewStrategy,
-  onOpenAI,
   onDuplicateStrategy,
   onRenameStrategy,
   onArchiveStrategy,
@@ -115,9 +113,8 @@ export function StrategyCatalogView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [marketFilter, setMarketFilter] = useState<MarketFilter>("all");
   const [sortKey, setSortKey] = useState<SortKey>("default");
-  const [sortDesc, setSortDesc] = useState(true);
-  const [viewMode, setViewMode] = useState<"table" | "cards">("table");
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [expandedBriefIds, setExpandedBriefIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!openRowMenuId) return;
@@ -191,31 +188,43 @@ export function StrategyCatalogView({
       const liveDep = activeDep ?? pausedDep;
       const isApex = dsl?.engine_profile === "apex_512_monster_4h";
       const isAdaptiveDna = dsl?.engine_profile === "adaptive_dna_v3_1h";
+      const isHfBandit = dsl?.engine_profile === "hf_3e_bandit_15m";
       const isDynamic =
         isApex ||
         isAdaptiveDna ||
+        isHfBandit ||
         dsl?.universe?.mode === "dynamic_screener" ||
         dsl?.universe?.mode === "scanner_replay";
-      const dnaEngineCount = Array.isArray((dsl as { adaptive_dna_config?: { engines?: unknown[] } } | null)?.adaptive_dna_config?.engines)
+      const dnaEngineCount = Array.isArray(
+        (dsl as { adaptive_dna_config?: { engines?: unknown[] } } | null)?.adaptive_dna_config?.engines,
+      )
         ? ((dsl as { adaptive_dna_config?: { engines?: unknown[] } }).adaptive_dna_config?.engines?.length ?? 7)
         : 7;
-      const universeLabel = isAdaptiveDna
-        ? `全币安 514 纯加密永续 · 自进化 ${dnaEngineCount} 引擎`
-        : isApex
-          ? "全币安 500+ USDT 永续 · 动态扫描"
-          : isDynamic
-            ? dsl?.universe?.top_k
-              ? `全市场动态扫描 Top ${dsl.universe.top_k}`
-              : "全市场动态扫描"
-          : null;
+      const universeLabel = isHfBandit
+        ? "全币安 $30M+ 流动性永续 · 3引擎自进化高频"
+        : isAdaptiveDna
+          ? `全币安 514 纯加密永续 · 自进化 ${dnaEngineCount} 引擎`
+          : isApex
+            ? "全币安 500+ USDT 永续 · 动态扫描"
+            : isDynamic
+              ? dsl?.universe?.top_k
+                ? `全市场动态扫描 Top ${dsl.universe.top_k}`
+                : "全市场动态扫描"
+              : null;
       const liveDepPnl = liveDep != null ? Number(liveDep.total_pnl ?? liveDep.realized_pnl ?? 0) : null;
+      const liveDepBudget = liveDep != null ? Number(liveDep.capital_budget ?? 0) : null;
       const liveDepReturnPct =
-        liveDep != null && liveDepPnl != null && Number(liveDep.capital_budget) > 0
-          ? (liveDepPnl / Number(liveDep.capital_budget)) * 100
+        liveDep != null && liveDepPnl != null && liveDepBudget != null && liveDepBudget > 0
+          ? (liveDepPnl / liveDepBudget) * 100
           : null;
       const effectiveWinRate =
         normalizeWinRate(latestBt?.win_rate, isUniverse) ??
         (liveDep?.win_rate != null ? Number(liveDep.win_rate) : null);
+      const description =
+        latestVer?.rule_dsl?.metadata?.description ||
+        ((s as unknown as { description?: string }).description ?? "");
+      const briefSections = parseStrategyBrief(description);
+      const totalReturn = latestBt?.total_return != null ? Number(latestBt.total_return) : null;
       return {
         strategy: s,
         wsLoading,
@@ -223,19 +232,21 @@ export function StrategyCatalogView({
         refetchWs: () => void qState?.refetch(),
         starred: isStarred(s.id),
         marketId,
-        timeframe: latestVer?.rule_dsl?.timeframe ?? "1d",
+        timeframe: latestVer?.rule_dsl?.timeframe ?? liveDep?.timeframe ?? "1d",
         symbols: latestVer?.rule_dsl?.symbols ?? [],
         universeLabel,
         activeDep,
         pausedDep,
+        liveDep,
         liveDepPnl,
+        liveDepBudget,
         liveDepReturnPct,
-        description:
-          latestVer?.rule_dsl?.metadata?.description ||
-          ((s as unknown as { description?: string }).description ?? ""),
+        description,
+        briefSections,
         versionNo: latestVer?.version_no ?? 1,
         backtestCount: ws?.recent_backtests?.length ?? 0,
-        totalReturn: latestBt?.total_return != null ? Number(latestBt.total_return) : null,
+        totalReturn,
+        rankReturn: totalReturn ?? liveDepReturnPct,
         sharpe: latestBt?.sharpe_ratio != null ? Number(latestBt.sharpe_ratio) : null,
         maxDrawdown: latestBt?.max_drawdown != null ? Number(latestBt.max_drawdown) : null,
         winRate: effectiveWinRate,
@@ -248,9 +259,10 @@ export function StrategyCatalogView({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = rows.filter((r) => {
+      if (statusFilter === "running" && !r.activeDep) return false;
       if (statusFilter === "starred" && !r.starred) return false;
       if (statusFilter === "backtested" && r.backtestCount === 0) return false;
-      if (statusFilter === "draft" && r.strategy.status !== "draft") return false;
+      if (statusFilter === "draft" && (r.strategy.status !== "draft" || r.activeDep)) return false;
       if (statusFilter === "archived" && r.strategy.status !== "archived") return false;
       if (statusFilter !== "archived" && r.strategy.status === "archived") return false;
       if (marketFilter !== "all" && r.marketId !== marketFilter) return false;
@@ -258,6 +270,7 @@ export function StrategyCatalogView({
       return (
         r.strategy.name.toLowerCase().includes(q) ||
         r.symbols.some((sym) => sym.toLowerCase().includes(q)) ||
+        (r.universeLabel?.toLowerCase().includes(q) ?? false) ||
         r.description.toLowerCase().includes(q)
       );
     });
@@ -272,30 +285,22 @@ export function StrategyCatalogView({
     return [...list].sort((a, b) => {
       if (sortKey === "default") {
         if (a.starred !== b.starred) return a.starred ? -1 : 1;
-        return numCmp(a.totalReturn, b.totalReturn, true);
+        if (Boolean(a.activeDep) !== Boolean(b.activeDep)) return a.activeDep ? -1 : 1;
+        return numCmp(a.rankReturn, b.rankReturn, true);
       }
-      if (sortKey === "return") return numCmp(a.totalReturn, b.totalReturn, sortDesc);
-      if (sortKey === "sharpe") return numCmp(a.sharpe, b.sharpe, sortDesc);
+      if (sortKey === "return") return numCmp(a.rankReturn, b.rankReturn, true);
+      if (sortKey === "sharpe") return numCmp(a.sharpe, b.sharpe, true);
       if (sortKey === "drawdown") {
         const da = a.maxDrawdown != null ? Math.abs(a.maxDrawdown) : null;
         const db = b.maxDrawdown != null ? Math.abs(b.maxDrawdown) : null;
-        return numCmp(da, db, !sortDesc); // smaller drawdown first by default
+        return numCmp(da, db, false);
       }
-      if (sortKey === "winrate") return numCmp(a.winRate, b.winRate, sortDesc);
-      return sortDesc
-        ? b.strategy.name.localeCompare(a.strategy.name, "zh-CN")
-        : a.strategy.name.localeCompare(b.strategy.name, "zh-CN");
+      if (sortKey === "winrate") return numCmp(a.winRate, b.winRate, true);
+      return a.strategy.name.localeCompare(b.strategy.name, "zh-CN");
     });
-  }, [rows, search, statusFilter, marketFilter, sortKey, sortDesc]);
+  }, [rows, search, statusFilter, marketFilter, sortKey]);
 
-  const toggleSort = (key: SortKey) => {
-    if (sortKey === key) setSortDesc((v) => !v);
-    else {
-      setSortKey(key);
-      setSortDesc(true);
-    }
-  };
-
+  const runningCount = rows.filter((r) => Boolean(r.activeDep) && r.strategy.status !== "archived").length;
   const starredCount = rows.filter((r) => r.starred && r.strategy.status !== "archived").length;
   const backtestedCount = rows.filter((r) => r.backtestCount > 0 && r.strategy.status !== "archived").length;
   const archivedCount = rows.filter((r) => r.strategy.status === "archived").length;
@@ -313,12 +318,12 @@ export function StrategyCatalogView({
               </span>
             </h1>
             <p className="mt-0.5 text-[12.5px] text-text-3">
-              按收益、夏普或最大回撤横向对比筛选；星标主力策略会同步置顶到顶部快捷切换器（快捷键 ⌘J）。
+              卡片化对比每个策略的由来、盈利逻辑与实时表现；星标主力策略会同步置顶到顶部快捷切换器（⌘J）。
             </p>
           </div>
         </div>
 
-        {/* Search + Status + Market + Sort + View Mode */}
+        {/* Search + Status + Market + Sort */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 font-sans">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative w-64">
@@ -326,7 +331,7 @@ export function StrategyCatalogView({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索策略名称、标的或标签…"
+                placeholder="搜索策略名称、标的或说明…"
                 className="h-8.5 w-full rounded-full border border-border bg-surface pl-8.5 pr-3 text-[12.5px] text-text placeholder:text-text-3 focus:border-accent focus:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               />
             </div>
@@ -336,6 +341,7 @@ export function StrategyCatalogView({
               {(
                 [
                   { id: "all", label: "活跃全部" },
+                  ...(runningCount > 0 ? [{ id: "running" as const, label: `运行中 (${runningCount})` }] : []),
                   { id: "starred", label: `★ 星标 (${starredCount})` },
                   { id: "backtested", label: `已回测 (${backtestedCount})` },
                   { id: "draft", label: "草稿" },
@@ -347,7 +353,7 @@ export function StrategyCatalogView({
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
                   className={cn(
-                    "rounded-full px-2.5 py-1 font-medium transition-colors",
+                    "cursor-pointer rounded-full px-2.5 py-1 font-medium transition-colors",
                     statusFilter === tab.id
                       ? "bg-card font-semibold text-text shadow-card"
                       : "text-text-2 hover:text-text",
@@ -379,55 +385,23 @@ export function StrategyCatalogView({
               <select
                 aria-label="策略排序方式"
                 value={sortKey}
-                onChange={(e) => {
-                  setSortKey(e.target.value as SortKey);
-                  setSortDesc(true);
-                }}
+                onChange={(e) => setSortKey(e.target.value as SortKey)}
                 className="cursor-pointer bg-transparent font-medium text-text focus:outline-none"
               >
-                <option value="default">星标 + 收益优先</option>
-                <option value="return">累计收益</option>
+                <option value="default">星标 + 运行与收益优先</option>
+                <option value="return">累计收益 / 实时盈亏</option>
                 <option value="sharpe">夏普比率</option>
                 <option value="drawdown">最大回撤最小</option>
                 <option value="winrate">交易胜率</option>
                 <option value="name">策略名称</option>
               </select>
             </div>
-
-            <div className="flex rounded-full border border-border bg-surface p-[3px]" role="group" aria-label="策略列表视图切换">
-              <button
-                type="button"
-                aria-pressed={viewMode === "table"}
-                aria-label="高密度表格视图"
-                onClick={() => setViewMode("table")}
-                title="高密度表格视图"
-                className={cn(
-                  "grid size-7 place-items-center rounded-full transition-colors",
-                  viewMode === "table" ? "bg-card text-text shadow-card" : "text-text-3 hover:text-text",
-                )}
-              >
-                <List className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-pressed={viewMode === "cards"}
-                aria-label="卡片对比视图"
-                onClick={() => setViewMode("cards")}
-                title="卡片对比视图"
-                className={cn(
-                  "grid size-7 place-items-center rounded-full transition-colors",
-                  viewMode === "cards" ? "bg-card text-text shadow-card" : "text-text-3 hover:text-text",
-                )}
-              >
-                <LayoutGrid className="size-3.5" />
-              </button>
-            </div>
           </div>
         </div>
       </div>
 
-      {/* Main Scrollable Content: Full-Bleed Table OR Responsive Card Grid */}
-      <div className="min-h-0 flex-1 overflow-auto [scroll-padding-top:44px]">
+      {/* Pure Card Gallery */}
+      <div className="min-h-0 flex-1 overflow-auto">
         {filtered.length === 0 ? (
           <div className="p-10">
             <EmptyState
@@ -450,183 +424,95 @@ export function StrategyCatalogView({
               }
             />
           </div>
-        ) : viewMode === "table" ? (
-          <table className="w-full border-collapse text-left">
-            <thead className="sticky top-0 z-10 border-b border-border bg-surface/90 backdrop-blur">
-              <tr className="text-[11.5px] font-semibold text-text-3">
-                <th className="w-10 py-2.5 pl-6 pr-2" />
-                <th className="py-2.5 pr-3">
-                  <button type="button" onClick={() => toggleSort("name")} className="hover:text-text">
-                    策略名称与标的
-                  </button>
-                </th>
-                <th className="px-3 py-2.5">市场 / 周期</th>
-                <th className="px-3 py-2.5">状态</th>
-                <th className="px-3 py-2.5 text-right">
-                  <button type="button" onClick={() => toggleSort("return")} className="hover:text-text">
-                    累计收益
-                  </button>
-                </th>
-                <th className="px-3 py-2.5 text-right">
-                  <button type="button" onClick={() => toggleSort("sharpe")} className="hover:text-text">
-                    夏普比率
-                  </button>
-                </th>
-                <th className="px-3 py-2.5 text-right">
-                  <button type="button" onClick={() => toggleSort("drawdown")} className="hover:text-text">
-                    最大回撤
-                  </button>
-                </th>
-                <th className="px-3 py-2.5 text-right">
-                  <button type="button" onClick={() => toggleSort("winrate")} className="hover:text-text">
-                    胜率
-                  </button>
-                </th>
-                <th className="px-3 py-2.5 text-right">准入</th>
-                <th className="py-2.5 pl-3 pr-6 text-right">快捷操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/70">
-              {filtered.map((r) => {
-                const isActive = r.strategy.id === activeStrategyId;
-                const tone = statusTone(r.strategy.status);
-                return (
-                  <tr
-                    key={r.strategy.id}
-                    tabIndex={0}
-                    onClick={() => onOpenStrategy(r.strategy.id)}
-                    onKeyDown={(e) => {
-                      if (e.target !== e.currentTarget) return;
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onOpenStrategy(r.strategy.id);
-                      }
-                    }}
-                    className={cn(
-                      "group cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
-                      isActive ? "bg-accent-soft/45" : "hover:bg-surface/65",
-                    )}
-                  >
-                    <td className="py-3 pl-6 pr-2">
-                      <button
-                        type="button"
-                        aria-label={r.starred ? "取消星标" : "星标置顶"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleStar(r.strategy.id);
-                        }}
-                        className={cn(
-                          "grid size-7 place-items-center rounded-lg transition-colors",
-                          r.starred ? "text-warn" : "text-text-3 opacity-40 hover:opacity-100 group-hover:opacity-80",
+        ) : (
+          <div className="grid grid-cols-1 gap-4 p-6 md:grid-cols-2 2xl:grid-cols-3">
+            {filtered.map((r) => {
+              const isActive = r.strategy.id === activeStrategyId;
+              const tone = statusTone(r.strategy.status);
+              const briefExpanded = Boolean(expandedBriefIds[r.strategy.id]);
+              const hasLongBrief =
+                r.description.length > 105 || r.briefSections.some((sec) => sec.body.length > 42);
+              const hasBacktest = r.totalReturn != null;
+              const hasLiveDep = r.liveDep != null;
+              const scopeLine = r.universeLabel
+                ? r.universeLabel
+                : r.symbols.length > 0
+                  ? `${r.symbols.slice(0, 4).join(", ")}${r.symbols.length > 4 ? ` 等 ${r.symbols.length} 只` : ""}`
+                  : "未配置标的";
+
+              return (
+                <article
+                  key={r.strategy.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onOpenStrategy(r.strategy.id)}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onOpenStrategy(r.strategy.id);
+                    }
+                  }}
+                  className={cn(
+                    "group relative flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border bg-card p-5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    isActive
+                      ? "border-accent/60 bg-accent-soft/15 shadow-elevated"
+                      : "border-border shadow-card hover:border-border-hover hover:shadow-elevated",
+                  )}
+                >
+                  {/* Top Meta + Title + Structured Briefing */}
+                  <div className="space-y-3.5">
+                    {/* Row 1: Status + Market/TF + Actions */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {r.activeDep ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-bull/30 bg-bull-soft px-2.5 py-0.5 text-[11px] font-semibold text-bull">
+                            <span className="size-1.5 animate-pulse rounded-full bg-bull" />
+                            模拟运行中 #{r.activeDep.id}
+                          </span>
+                        ) : r.pausedDep ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-warn/30 bg-warn/12 px-2.5 py-0.5 text-[11px] font-semibold text-warn">
+                            <span className="size-1.5 rounded-full bg-warn" />
+                            模拟已暂停 #{r.pausedDep.id}
+                          </span>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                            style={{
+                              color: tone,
+                              background: `color-mix(in srgb, ${tone} 12%, transparent)`,
+                            }}
+                          >
+                            <span className="size-1.5 rounded-full" style={{ background: tone }} />
+                            {formatStatusCn(r.strategy.status)}
+                          </span>
                         )}
-                      >
-                        <Star className={cn("size-4", r.starred && "fill-current")} />
-                      </button>
-                    </td>
-                    <td className="max-w-[340px] py-3 pr-3">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate font-display text-[13.5px] font-bold text-text group-hover:text-accent-text">
-                          {r.strategy.name}
+
+                        <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-text-2">
+                          {MARKET_LABEL[r.marketId]} · {r.timeframe}
                         </span>
-                        <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-3">
+                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-text-3">
                           v{r.versionNo}
                         </span>
                       </div>
-                      <div className="mt-0.5 truncate font-mono text-[11px] text-text-3">
-                        {r.universeLabel
-                          ? r.universeLabel
-                          : r.symbols.length > 0
-                            ? `${r.symbols.slice(0, 4).join(", ")}${r.symbols.length > 4 ? ` 等 ${r.symbols.length} 只` : ""}`
-                            : "未配置标的"}
-                      </div>
-                      {r.description && (
-                        <div
-                          className="mt-1 line-clamp-1 text-[11.5px] text-text-2"
-                          title={r.description}
-                        >
-                          {r.description.replace(/\n+/g, " · ")}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-3">
-                      <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-2">
-                        {MARKET_LABEL[r.marketId]} · {r.timeframe}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3">
-                      {r.activeDep ? (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-bull/35 bg-bull-soft px-2.5 py-0.5 text-[11px] font-semibold text-bull">
-                          <span className="size-1.5 animate-pulse rounded-full bg-bull" />
-                          模拟运行中 (#{r.activeDep.id})
-                        </span>
-                      ) : r.pausedDep ? (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-warn/35 bg-warn/12 px-2.5 py-0.5 text-[11px] font-semibold text-warn">
-                          <span className="size-1.5 rounded-full bg-warn" />
-                          模拟已暂停 (#{r.pausedDep.id})
-                        </span>
-                      ) : (
-                        <span
-                          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                          style={{
-                            color: tone,
-                            background: `color-mix(in srgb, ${tone} 12%, transparent)`,
-                          }}
-                        >
-                          <span className="size-1.5 rounded-full" style={{ background: tone }} />
-                          {formatStatusCn(r.strategy.status)}
-                        </span>
-                      )}
-                    </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[13px] font-bold">
-                      {r.wsLoading ? (
-                        <span className="font-normal text-text-3">同步中…</span>
-                      ) : r.wsError ? (
+
+                      <div
+                        data-row-menu
+                        className="relative flex shrink-0 items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            r.refetchWs();
-                          }}
-                          className="font-normal text-bear underline decoration-dotted underline-offset-2 hover:opacity-80"
+                          aria-label={r.starred ? "取消星标" : "星标置顶"}
+                          onClick={() => toggleStar(r.strategy.id)}
+                          className={cn(
+                            "grid size-7 cursor-pointer place-items-center rounded-lg transition-colors",
+                            r.starred
+                              ? "text-warn"
+                              : "text-text-3 opacity-60 hover:bg-surface hover:text-text hover:opacity-100",
+                          )}
                         >
-                          加载失败·重试
-                        </button>
-                      ) : r.totalReturn != null ? (
-                        <span className={r.totalReturn >= 0 ? "text-bull" : "text-bear"}>
-                          {r.totalReturn >= 0 ? "+" : ""}
-                          {r.totalReturn.toFixed(2)}%
-                        </span>
-                      ) : r.liveDepPnl != null ? (
-                        <span className={r.liveDepPnl >= 0 ? "text-bull" : "text-bear"} title="模拟盘累计实时盈亏">
-                          {r.liveDepPnl >= 0 ? "+$" : "-$"}
-                          {Math.abs(r.liveDepPnl).toFixed(2)}
-                        </span>
-                      ) : (
-                        <span className="font-normal text-text-3">未回测</span>
-                      )}
-                    </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[12.5px] font-semibold text-text">
-                      {r.sharpe != null ? r.sharpe.toFixed(2) : "—"}
-                    </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[12.5px] font-semibold text-bear">
-                      {r.maxDrawdown != null ? `${r.maxDrawdown.toFixed(1)}%` : "—"}
-                    </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[12.5px] text-text-2">
-                      {r.winRate != null ? `${r.winRate.toFixed(1)}%` : "—"}
-                    </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[12px] text-text-2">
-                      {r.readinessPassed}/{r.readinessTotal}
-                    </td>
-                    <td className="py-3 pl-3 pr-6 text-right" onClick={(e) => e.stopPropagation()}>
-                      <div data-row-menu className="relative inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onOpenCanvas(r.strategy.id)}
-                          title="打开 16 节点画布"
-                          className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-card px-2.5 text-[11.5px] font-medium text-text-2 hover:border-border-hover hover:text-text"
-                        >
-                          <Cpu className="size-3" />
-                          画布
+                          <Star className={cn("size-4", r.starred && "fill-current")} />
                         </button>
                         <button
                           type="button"
@@ -635,10 +521,11 @@ export function StrategyCatalogView({
                           onClick={() =>
                             setOpenRowMenuId((cur) => (cur === r.strategy.id ? null : r.strategy.id))
                           }
-                          className="grid size-8 place-items-center rounded-full border border-border bg-card text-text-2 hover:border-border-hover hover:bg-surface hover:text-text"
+                          className="grid size-7 cursor-pointer place-items-center rounded-lg text-text-3 transition-colors hover:bg-surface hover:text-text"
                         >
-                          <MoreHorizontal className="size-3.5" />
+                          <MoreHorizontal className="size-4" />
                         </button>
+
                         {openRowMenuId === r.strategy.id && (
                           <div
                             role="menu"
@@ -651,7 +538,7 @@ export function StrategyCatalogView({
                                 setOpenRowMenuId(null);
                                 onDuplicateStrategy(r.strategy);
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-text hover:bg-surface"
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-text hover:bg-surface"
                             >
                               <Copy className="size-3.5 text-text-3" />
                               克隆副本
@@ -663,7 +550,7 @@ export function StrategyCatalogView({
                                 setOpenRowMenuId(null);
                                 onRenameStrategy(r.strategy);
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-text hover:bg-surface"
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-text hover:bg-surface"
                             >
                               <Pencil className="size-3.5 text-text-3" />
                               重命名
@@ -676,7 +563,7 @@ export function StrategyCatalogView({
                                   setOpenRowMenuId(null);
                                   onArchiveStrategy(r.strategy);
                                 }}
-                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-text hover:bg-surface"
+                                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-text hover:bg-surface"
                               >
                                 <Archive className="size-3.5 text-text-3" />
                                 归档
@@ -690,7 +577,7 @@ export function StrategyCatalogView({
                                 setOpenRowMenuId(null);
                                 onDeleteStrategy(r.strategy);
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-bear hover:bg-bear-soft"
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-bear hover:bg-bear-soft"
                             >
                               <Trash2 className="size-3.5" />
                               删除
@@ -698,109 +585,179 @@ export function StrategyCatalogView({
                           </div>
                         )}
                       </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 p-6 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {filtered.map((r) => {
-              const tone = statusTone(r.strategy.status);
-              return (
-                <div
-                  key={r.strategy.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onOpenStrategy(r.strategy.id)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onOpenStrategy(r.strategy.id);
-                    }
-                  }}
-                  className="group flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-5 shadow-card transition-all hover:border-border-hover hover:shadow-elevated"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] font-medium text-text-2">
-                            {MARKET_LABEL[r.marketId]} · {r.timeframe}
-                          </span>
-                          {r.activeDep ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-bull-soft px-2 py-0.5 text-[11px] font-semibold text-bull">
-                              <span className="size-1.5 animate-pulse rounded-full bg-bull" />
-                              模拟运行中
+                    </div>
+
+                    {/* Row 2: Title & Universe Scope */}
+                    <div>
+                      <h2 className="font-display text-[15.5px] font-bold leading-snug tracking-tight text-text transition-colors group-hover:text-accent-text">
+                        {r.strategy.name}
+                      </h2>
+                      <div className="mt-1 truncate font-mono text-[11px] text-text-3">
+                        {scopeLine}
+                      </div>
+                    </div>
+
+                    {/* Row 3: Structured Plain-Language Briefing */}
+                    {r.briefSections.length > 0 && (
+                      <div className="space-y-2 border-t border-border/60 pt-3">
+                        {r.briefSections.map((sec) => (
+                          <div
+                            key={sec.key}
+                            className="grid grid-cols-[50px_1fr] items-start gap-2"
+                          >
+                            <span
+                              className={cn(
+                                "mt-[2px] inline-flex items-center justify-center rounded border px-1.5 py-[1px] text-[10.5px] font-semibold leading-tight",
+                                briefToneClasses(sec.tone),
+                              )}
+                            >
+                              {sec.shortLabel}
                             </span>
-                          ) : r.pausedDep ? (
-                            <span className="rounded-full bg-warn/12 px-2 py-0.5 text-[11px] font-semibold text-warn">
-                              模拟已暂停
+                            <p
+                              className={cn(
+                                "text-[12.5px] leading-[1.55] text-text-2",
+                                !briefExpanded && "line-clamp-2",
+                              )}
+                            >
+                              {sec.body}
+                            </p>
+                          </div>
+                        ))}
+                        {hasLongBrief && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedBriefIds((prev) => ({
+                                ...prev,
+                                [r.strategy.id]: !prev[r.strategy.id],
+                              }));
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1 pl-[58px] text-[11px] font-medium text-text-3 transition-colors hover:text-accent-text"
+                          >
+                            {briefExpanded ? (
+                              <>
+                                <span>收起说明</span>
+                                <ChevronUp className="size-3" />
+                              </>
+                            ) : (
+                              <>
+                                <span>展开完整说明</span>
+                                <ChevronDown className="size-3" />
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bottom Performance Strip + Footer */}
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-4 gap-2 border-t border-border/60 pt-3">
+                      {/* Metric 1: Return or Live Paper PnL */}
+                      <div>
+                        <div className="text-[10.5px] text-text-3">
+                          {hasBacktest ? "回测收益" : hasLiveDep ? "模拟盈亏" : "累计收益"}
+                        </div>
+                        <div className="tnum mt-0.5 font-mono text-[13.5px] font-bold">
+                          {r.wsLoading ? (
+                            <span className="font-normal text-text-3">…</span>
+                          ) : r.wsError ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                r.refetchWs();
+                              }}
+                              className="cursor-pointer font-normal text-bear underline decoration-dotted"
+                            >
+                              重试
+                            </button>
+                          ) : hasBacktest ? (
+                            <span className={r.totalReturn! >= 0 ? "text-bull" : "text-bear"}>
+                              {r.totalReturn! >= 0 ? "+" : ""}
+                              {r.totalReturn!.toFixed(1)}%
+                            </span>
+                          ) : r.liveDepPnl != null ? (
+                            <span className={r.liveDepPnl >= 0 ? "text-bull" : "text-bear"}>
+                              {r.liveDepPnl >= 0 ? "+$" : "-$"}
+                              {Math.abs(r.liveDepPnl).toFixed(2)}
                             </span>
                           ) : (
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                              style={{ color: tone, background: `color-mix(in srgb, ${tone} 12%, transparent)` }}
-                            >
-                              {formatStatusCn(r.strategy.status)}
-                            </span>
+                            <span className="font-normal text-text-3">—</span>
                           )}
                         </div>
-                        <div className="mt-2 truncate font-display text-[15px] font-bold text-text group-hover:text-accent-text">
-                          {r.strategy.name}
-                        </div>
                       </div>
-                      <button
-                        type="button"
-                        aria-label={r.starred ? "取消星标" : "星标置顶"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleStar(r.strategy.id);
-                        }}
-                        className={cn("grid size-7 shrink-0 place-items-center rounded-lg", r.starred ? "text-warn" : "text-text-3 hover:text-text")}
-                      >
-                        <Star className={cn("size-4", r.starred && "fill-current")} />
-                      </button>
-                    </div>
 
-                    {r.description && (
-                      <p
-                        className="mt-2.5 line-clamp-3 whitespace-pre-line text-[12px] leading-relaxed text-text-2"
-                        title={r.description}
-                      >
-                        {r.description}
-                      </p>
-                    )}
+                      {/* Metric 2: Win Rate */}
+                      <div>
+                        <div className="text-[10.5px] text-text-3">胜率</div>
+                        <div className="tnum mt-0.5 font-mono text-[13.5px] font-bold text-text">
+                          {r.winRate != null ? `${r.winRate.toFixed(1)}%` : "—"}
+                        </div>
+                      </div>
 
-                    <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-surface/65 p-3">
+                      {/* Metric 3: Sharpe OR Live Orders */}
                       <div>
-                        <div className="text-[11px] text-text-3">收益</div>
-                        <div className={cn("tnum font-mono text-[14px] font-bold", (r.totalReturn ?? 0) >= 0 ? "text-bull" : "text-bear")}>
-                          {r.totalReturn != null ? `${r.totalReturn >= 0 ? "+" : ""}${r.totalReturn.toFixed(1)}%` : "—"}
+                        <div className="text-[10.5px] text-text-3">
+                          {r.sharpe != null ? "夏普" : hasLiveDep ? "已成交" : "夏普"}
+                        </div>
+                        <div className="tnum mt-0.5 font-mono text-[13.5px] font-bold text-text">
+                          {r.sharpe != null
+                            ? r.sharpe.toFixed(2)
+                            : hasLiveDep
+                              ? `${r.liveDep!.total_orders} 笔`
+                              : "—"}
                         </div>
                       </div>
+
+                      {/* Metric 4: Max Drawdown OR Capital Budget */}
                       <div>
-                        <div className="text-[11px] text-text-3">夏普</div>
-                        <div className="tnum font-mono text-[14px] font-bold text-text">
-                          {r.sharpe != null ? r.sharpe.toFixed(2) : "—"}
+                        <div className="text-[10.5px] text-text-3">
+                          {r.maxDrawdown != null ? "回撤" : hasLiveDep ? "本金" : "回撤"}
                         </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-text-3">回撤</div>
-                        <div className="tnum font-mono text-[14px] font-bold text-bear">
-                          {r.maxDrawdown != null ? `${r.maxDrawdown.toFixed(1)}%` : "—"}
+                        <div
+                          className={cn(
+                            "tnum mt-0.5 font-mono text-[13.5px] font-bold",
+                            r.maxDrawdown != null ? "text-bear" : "text-text-2",
+                          )}
+                        >
+                          {r.maxDrawdown != null
+                            ? `${r.maxDrawdown.toFixed(1)}%`
+                            : r.liveDepBudget != null && r.liveDepBudget > 0
+                              ? `$${r.liveDepBudget.toLocaleString("en-US", { maximumFractionDigits: 0 })}`
+                              : "—"}
                         </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="flex items-center justify-between border-t border-border pt-3 text-[11.5px] text-text-3">
-                    <span className="tnum font-mono">v{r.versionNo} · 准入 {r.readinessPassed}/{r.readinessTotal}</span>
-                    <span className="font-semibold text-accent-text">进入研究 →</span>
+                    {/* Footer Action Bar */}
+                    <div className="flex items-center justify-between border-t border-border/60 pt-2.5 text-[11.5px]">
+                      <span className="tnum font-mono text-text-3">
+                        准入 {r.readinessPassed}/{r.readinessTotal}
+                      </span>
+                      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCanvas(r.strategy.id)}
+                          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-border bg-surface px-2.5 text-[11.5px] font-medium text-text-2 transition-colors hover:border-border-hover hover:text-text"
+                        >
+                          <Cpu className="size-3" />
+                          画布
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenStrategy(r.strategy.id)}
+                          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-semibold text-accent-text transition-colors hover:bg-accent-soft"
+                        >
+                          <span>进入研究</span>
+                          <ArrowRight className="size-3" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>

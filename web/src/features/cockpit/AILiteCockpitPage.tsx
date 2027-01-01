@@ -6,7 +6,10 @@ import {
   AlertTriangle,
   ArrowUpRight,
   BarChart3,
+  ChevronDown,
+  ChevronRight,
   Cpu,
+  Filter,
   Flame,
   Layers,
   Menu,
@@ -14,6 +17,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Search,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -22,6 +26,7 @@ import {
   Terminal,
   TrendingDown,
   TrendingUp,
+  X,
 } from "lucide-react";
 import CountUp from "@/components/CountUp";
 import RubberSegment from "@/components/RubberSegment";
@@ -66,6 +71,42 @@ import { useTheme } from "@/theme/ThemeProvider";
 type DetailTab = "positions" | "orders" | "deals" | "logs";
 type AnalyticsTab = "equity" | "tearsheet";
 type RangeWindow = "7D" | "30D" | "90D" | "ALL";
+type PositionSort = "pnl_desc" | "pnl_asc" | "size_desc";
+type PositionViewMode = "auto" | "grouped" | "flat";
+
+interface CockpitPosition {
+  id: string;
+  signalId: string;
+  symbol: string;
+  side: string;
+  source: string;
+  deploymentId: number | null;
+  strategyKey: string;
+  strategyLabel: string;
+  subTag: string | null;
+  entryPrice: number;
+  currentPrice: number;
+  notionalUsd: number;
+  sizeLabel: string;
+  pnl: number;
+  pnlPct: number;
+  sl: number | null;
+  tp: number | null;
+  kind: "paper" | "live";
+}
+
+function parseDeploymentSource(source?: string | null): {
+  deploymentId: number | null;
+  subTag: string | null;
+} {
+  const raw = String(source ?? "").trim();
+  const match = raw.match(/^deployment:(\d+)(?::(.+))?$/);
+  if (!match) return { deploymentId: null, subTag: null };
+  return {
+    deploymentId: Number(match[1]),
+    subTag: match[2]?.trim() || null,
+  };
+}
 
 const QUANT_STRATEGY_ARCHETYPES = [
   {
@@ -400,6 +441,11 @@ export default function AILiteCockpitPage() {
   const [rangeWindow, setRangeWindow] = useState<RangeWindow>("30D");
   const [chartHover, setChartHover] = useState<EquityChartHover | null>(null);
   const [pulseTick, setPulseTick] = useState(0);
+  const [posStrategyFilter, setPosStrategyFilter] = useState<string>("all");
+  const [posSymbolQuery, setPosSymbolQuery] = useState("");
+  const [posSort, setPosSort] = useState<PositionSort>("pnl_desc");
+  const [posViewMode, setPosViewMode] = useState<PositionViewMode>("auto");
+  const [expandedStrategyGroups, setExpandedStrategyGroups] = useState<Record<string, boolean>>({});
 
   const isPaper = accountMode === "paper";
   const effectiveAccountMode =
@@ -569,24 +615,47 @@ export default function AILiteCockpitPage() {
     )
   );
 
-  const openPositions = useMemo(() => {
+  const deploymentById = useMemo(() => {
+    const map = new Map<number, (typeof deployments)[number]>();
+    for (const d of deployments) map.set(d.id, d);
+    return map;
+  }, [deployments]);
+
+  const openPositions = useMemo<CockpitPosition[]>(() => {
     if (isPaper) {
-      return (paperOpenResp?.positions ?? []).map((p) => ({
-        id: p.id,
-        signalId: p.signal_id,
-        symbol: p.symbol,
-        side: p.side.toUpperCase(),
-        source: p.source_type || "paper",
-        entryPrice: p.entry_price,
-        currentPrice: p.current_price,
-        notionalUsd: p.size_usdt,
-        sizeLabel: formatUsd(p.size_usdt),
-        pnl: p.pnl_usdt,
-        pnlPct: p.pnl_pct,
-        sl: p.stop_loss,
-        tp: p.take_profit,
-        kind: "paper" as const,
-      }));
+      return (paperOpenResp?.positions ?? []).map((p) => {
+        const rawSource = p.source_type || "paper";
+        const { deploymentId, subTag } = parseDeploymentSource(rawSource);
+        const dep = deploymentId != null ? deploymentById.get(deploymentId) : undefined;
+        const strategyKey = deploymentId != null ? `dep:${deploymentId}` : `src:${rawSource}`;
+        const strategyLabel = dep
+          ? `#${dep.id} ${dep.name}`
+          : deploymentId != null
+            ? `策略 #${deploymentId}`
+            : rawSource === "paper" || rawSource === "unified_paper"
+              ? "模拟盘手动 / 默认"
+              : rawSource;
+        return {
+          id: p.id,
+          signalId: p.signal_id,
+          symbol: p.symbol,
+          side: p.side.toUpperCase(),
+          source: rawSource,
+          deploymentId,
+          strategyKey,
+          strategyLabel,
+          subTag,
+          entryPrice: p.entry_price,
+          currentPrice: p.current_price,
+          notionalUsd: p.size_usdt,
+          sizeLabel: formatUsd(p.size_usdt),
+          pnl: p.pnl_usdt,
+          pnlPct: p.pnl_pct,
+          sl: p.stop_loss,
+          tp: p.take_profit,
+          kind: "paper" as const,
+        };
+      });
     }
     return (ordersPosResp?.positions ?? []).map((p) => ({
       id: p.id,
@@ -594,6 +663,10 @@ export default function AILiteCockpitPage() {
       symbol: p.symbol,
       side: p.side.toUpperCase(),
       source: "live_broker",
+      deploymentId: null as number | null,
+      strategyKey: "src:live_broker",
+      strategyLabel: "实盘账户持仓",
+      subTag: null as string | null,
       entryPrice: p.avg_entry_price,
       currentPrice: p.current_price,
       notionalUsd: Math.abs(p.quantity * p.current_price),
@@ -604,7 +677,130 @@ export default function AILiteCockpitPage() {
       tp: p.take_profit,
       kind: "live" as const,
     }));
-  }, [isPaper, paperOpenResp, ordersPosResp]);
+  }, [isPaper, paperOpenResp, ordersPosResp, deploymentById]);
+
+  const positionStrategySummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        deploymentId: number | null;
+        count: number;
+        totalNotional: number;
+        totalPnl: number;
+        positions: CockpitPosition[];
+      }
+    >();
+    for (const pos of openPositions) {
+      const existing = map.get(pos.strategyKey);
+      if (existing) {
+        existing.count += 1;
+        existing.totalNotional += pos.notionalUsd;
+        existing.totalPnl += pos.pnl;
+        existing.positions.push(pos);
+      } else {
+        map.set(pos.strategyKey, {
+          key: pos.strategyKey,
+          label: pos.strategyLabel,
+          deploymentId: pos.deploymentId,
+          count: 1,
+          totalNotional: pos.notionalUsd,
+          totalPnl: pos.pnl,
+          positions: [pos],
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.totalPnl - a.totalPnl);
+  }, [openPositions]);
+
+  const openPosStatsByDepId = useMemo(() => {
+    const map = new Map<number, { count: number; pnl: number }>();
+    for (const g of positionStrategySummaries) {
+      if (g.deploymentId != null) {
+        map.set(g.deploymentId, { count: g.count, pnl: g.totalPnl });
+      }
+    }
+    return map;
+  }, [positionStrategySummaries]);
+
+  const activeStrategyFilter =
+    posStrategyFilter !== "all" &&
+    !positionStrategySummaries.some((g) => g.key === posStrategyFilter)
+      ? "all"
+      : posStrategyFilter;
+
+  const filteredPositions = useMemo(() => {
+    const q = posSymbolQuery.trim().toLowerCase();
+    const list = openPositions.filter((pos) => {
+      if (activeStrategyFilter !== "all" && pos.strategyKey !== activeStrategyFilter) return false;
+      if (!q) return true;
+      return (
+        pos.symbol.toLowerCase().includes(q) ||
+        pos.strategyLabel.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (posSort === "pnl_asc") return a.pnl - b.pnl;
+      if (posSort === "size_desc") return b.notionalUsd - a.notionalUsd;
+      return b.pnl - a.pnl;
+    });
+  }, [openPositions, activeStrategyFilter, posSymbolQuery, posSort]);
+
+  const groupedFilteredPositions = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        count: number;
+        totalNotional: number;
+        totalPnl: number;
+        longCount: number;
+        shortCount: number;
+        positions: CockpitPosition[];
+      }
+    >();
+    for (const pos of filteredPositions) {
+      const isLong = pos.side === "LONG" || pos.side === "BUY";
+      const existing = map.get(pos.strategyKey);
+      if (existing) {
+        existing.count += 1;
+        existing.totalNotional += pos.notionalUsd;
+        existing.totalPnl += pos.pnl;
+        if (isLong) existing.longCount += 1;
+        else existing.shortCount += 1;
+        existing.positions.push(pos);
+      } else {
+        map.set(pos.strategyKey, {
+          key: pos.strategyKey,
+          label: pos.strategyLabel,
+          count: 1,
+          totalNotional: pos.notionalUsd,
+          totalPnl: pos.pnl,
+          longCount: isLong ? 1 : 0,
+          shortCount: isLong ? 0 : 1,
+          positions: [pos],
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      posSort === "pnl_asc"
+        ? a.totalPnl - b.totalPnl
+        : posSort === "size_desc"
+          ? b.totalNotional - a.totalNotional
+          : b.totalPnl - a.totalPnl,
+    );
+  }, [filteredPositions, posSort]);
+
+  const effectivePosGrouped =
+    posViewMode === "grouped"
+      ? true
+      : posViewMode === "flat"
+        ? false
+        : openPositions.length > 6 &&
+          activeStrategyFilter === "all" &&
+          groupedFilteredPositions.length > 1;
 
   const openOrders = useMemo(() => {
     if (isPaper) {
@@ -638,11 +834,19 @@ export default function AILiteCockpitPage() {
   }, [isPaper, paperPendingResp, ordersPosResp]);
 
   const recentDeals = useMemo(() => {
+    const resolveDealSource = (raw?: string | null) => {
+      const { deploymentId } = parseDeploymentSource(raw);
+      if (deploymentId != null) {
+        const dep = deploymentById.get(deploymentId);
+        return dep ? `#${dep.id} ${dep.name}` : `策略 #${deploymentId}`;
+      }
+      return raw || "paper";
+    };
     const journalRows = (journalOverview?.trades ?? []).map((t) => ({
       id: t.trade_ref,
       symbol: t.symbol,
       side: t.side.toUpperCase(),
-      source: t.source_type || t.account_mode,
+      source: resolveDealSource(t.source_type || t.account_mode),
       entryPrice: t.entry_price,
       exitPrice: t.exit_price,
       pnl: t.pnl_usd,
@@ -655,7 +859,7 @@ export default function AILiteCockpitPage() {
       id: p.id,
       symbol: p.symbol,
       side: p.side.toUpperCase(),
-      source: p.source_type || "paper",
+      source: resolveDealSource(p.source_type || "paper"),
       entryPrice: p.entry_price,
       exitPrice: p.exit_price,
       pnl: p.pnl_usdt,
@@ -663,7 +867,7 @@ export default function AILiteCockpitPage() {
       reason: p.exit_reason || "closed",
       time: p.closed_at,
     }));
-  }, [journalOverview, paperClosedResp]);
+  }, [journalOverview, paperClosedResp, deploymentById]);
 
   const profitFactor = useMemo(() => {
     let grossWin = 0;
@@ -1257,99 +1461,376 @@ export default function AILiteCockpitPage() {
                   className="overflow-x-auto"
                 >
                   {detailTab === "positions" && (
-                    <table className="w-full border-collapse text-left font-mono text-[12px]">
-                      <thead>
-                        <tr className="border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
-                          <th className="py-2 pl-3 pr-3 font-medium">标的</th>
-                          <th className="py-2 pr-3 font-medium">方向 / 策略来源</th>
-                          <th className="py-2 pr-3 text-right font-medium">均价 → 现价</th>
-                          <th className="py-2 pr-3 text-right font-medium">仓位规模</th>
-                          <th className="py-2 pr-3 text-right font-medium">止损 / 止盈</th>
-                          <th className="py-2 pr-3 text-right font-medium">未实现盈亏</th>
-                          <th className="py-2 pr-3 text-right font-medium">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/50">
-                        {openPositions.length === 0 ? (
-                          <tr>
-                            <td colSpan={7} className="py-8 text-center text-[11.5px] text-text-3">
-                              当前无持仓 · 策略运行并触发信号后，持仓、止损保护与浮盈将实时同步于此
-                            </td>
-                          </tr>
-                        ) : (
-                          openPositions.map((pos) => (
-                            <tr key={pos.id} className="transition-colors hover:bg-surface/70">
-                              <td className="py-2.5 pl-3 pr-3">
-                                <div className="flex items-center gap-2 font-bold text-text">
-                                  <SymbolIcon symbol={pos.symbol} size="sm" />
-                                  <span>{pos.symbol}</span>
-                                </div>
-                              </td>
-                              <td className="py-2.5 pr-3">
-                                <span
+                    <div className="space-y-2.5">
+                      {openPositions.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-surface/65 px-2.5 py-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {/* Strategy Filter Dropdown */}
+                            <div className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-[11px]">
+                              <Filter className="size-3 text-text-3" />
+                              <select
+                                aria-label="按策略筛选持仓"
+                                value={activeStrategyFilter}
+                                onChange={(e) => setPosStrategyFilter(e.target.value)}
+                                className="max-w-[180px] cursor-pointer truncate bg-transparent font-medium text-text focus:outline-none"
+                              >
+                                <option value="all">
+                                  全部策略 ({openPositions.length} 笔)
+                                </option>
+                                {positionStrategySummaries.map((g) => (
+                                  <option key={g.key} value={g.key}>
+                                    {g.label} ({g.count}) {formatSignedUsd(g.totalPnl)}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {/* Symbol Search */}
+                            <div className="relative w-32">
+                              <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-text-3" />
+                              <input
+                                value={posSymbolQuery}
+                                onChange={(e) => setPosSymbolQuery(e.target.value)}
+                                placeholder="搜币种…"
+                                className="h-7 w-full rounded-md border border-border bg-card pl-6.5 pr-2 font-mono text-[11px] text-text placeholder:text-text-3 focus:border-accent focus:outline-none"
+                              />
+                            </div>
+
+                            {/* Sort */}
+                            <select
+                              aria-label="持仓排序"
+                              value={posSort}
+                              onChange={(e) => setPosSort(e.target.value as PositionSort)}
+                              className="h-7 cursor-pointer rounded-md border border-border bg-card px-2 text-[11px] font-medium text-text-2 focus:border-accent focus:outline-none"
+                            >
+                              <option value="pnl_desc">浮盈高 → 低</option>
+                              <option value="pnl_asc">浮亏优先</option>
+                              <option value="size_desc">仓位大 → 小</option>
+                            </select>
+
+                            {(activeStrategyFilter !== "all" || posSymbolQuery.trim()) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPosStrategyFilter("all");
+                                  setPosSymbolQuery("");
+                                }}
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-card px-2 text-[11px] text-text-2 transition hover:border-border-hover hover:text-text"
+                              >
+                                <X className="size-3" />
+                                <span>清除</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {effectivePosGrouped && groupedFilteredPositions.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const allOpen = groupedFilteredPositions.every(
+                                    (g) => expandedStrategyGroups[g.key],
+                                  );
+                                  const next: Record<string, boolean> = {};
+                                  for (const g of groupedFilteredPositions) {
+                                    next[g.key] = !allOpen;
+                                  }
+                                  setExpandedStrategyGroups(next);
+                                }}
+                                className="h-7 cursor-pointer rounded-md border border-border bg-card px-2 text-[11px] font-medium text-text-2 transition hover:border-border-hover hover:text-text"
+                              >
+                                {groupedFilteredPositions.every((g) => expandedStrategyGroups[g.key])
+                                  ? "全部收起"
+                                  : "展开全部"}
+                              </button>
+                            )}
+
+                            {positionStrategySummaries.length > 1 && (
+                              <div
+                                className="inline-flex rounded-md border border-border bg-card p-[2px] text-[11px]"
+                                role="group"
+                                aria-label="持仓展示模式"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setPosViewMode("grouped")}
                                   className={cn(
-                                    "mr-1.5 px-1.5 py-0.5 text-[10px] font-bold",
-                                    badgeRadius,
-                                    pos.side === "LONG" || pos.side === "BUY"
-                                      ? "bg-bull-soft text-bull"
-                                      : "bg-bear-soft text-bear"
+                                    "cursor-pointer rounded px-2 py-0.5 font-medium transition-colors",
+                                    effectivePosGrouped
+                                      ? "bg-accent text-on-accent font-semibold"
+                                      : "text-text-2 hover:text-text",
                                   )}
                                 >
-                                  {pos.side}
-                                </span>
-                                <span className="text-[11px] text-text-3">{pos.source}</span>
-                              </td>
-                              <td className="py-2.5 pr-3 text-right tnum text-text-2">
-                                {pos.entryPrice.toFixed(2)} →{" "}
-                                <strong className="text-text">{pos.currentPrice.toFixed(2)}</strong>
-                              </td>
-                              <td className="py-2.5 pr-3 text-right tnum text-text-2">{pos.sizeLabel}</td>
-                              <td className="py-2.5 pr-3 text-right tnum text-[11px] text-text-3">
-                                {pos.sl ? pos.sl.toFixed(2) : "--"} / {pos.tp ? pos.tp.toFixed(2) : "--"}
-                              </td>
-                              <td
-                                className={cn(
-                                  "py-2.5 pr-3 text-right font-bold tnum",
-                                  pos.pnl >= 0 ? "text-bull" : "text-bear"
-                                )}
-                              >
-                                {formatSignedUsd(pos.pnl)}{" "}
-                                <span className="text-[10.5px]">
-                                  ({pos.pnlPct >= 0 ? "+" : ""}
-                                  {pos.pnlPct.toFixed(2)}%)
-                                </span>
-                              </td>
-                              <td className="py-2.5 pr-3 text-right">
-                                <VoltButton
-                                  size="sm"
-                                  variant="danger"
-                                  onClick={() => {
-                                    if (pos.kind === "paper") {
-                                      closePaper.mutate(
-                                        { signalId: pos.signalId, reason: "cockpit_manual_close" },
-                                        { onSuccess: () => notify("已平仓", `${pos.symbol} 模拟持仓已结算`, "bull") }
-                                      );
-                                    } else {
-                                      closeLivePosition.mutate(pos.id, {
-                                        onSuccess: () => notify("已提交平仓", `${pos.symbol} 平仓指令已下发`, "bull"),
-                                      });
-                                    }
-                                  }}
+                                  按策略折叠
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPosViewMode("flat")}
+                                  className={cn(
+                                    "cursor-pointer rounded px-2 py-0.5 font-medium transition-colors",
+                                    !effectivePosGrouped
+                                      ? "bg-accent text-on-accent font-semibold"
+                                      : "text-text-2 hover:text-text",
+                                  )}
                                 >
-                                  平仓
-                                </VoltButton>
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
+                                  平铺明细
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {openPositions.length === 0 ? (
+                        <div className="py-8 text-center font-mono text-[11.5px] text-text-3">
+                          当前无持仓 · 策略运行并触发信号后，持仓、止损保护与浮盈将实时同步于此
+                        </div>
+                      ) : filteredPositions.length === 0 ? (
+                        <div className="py-8 text-center font-mono text-[11.5px] text-text-3">
+                          当前筛选条件下没有持仓
+                        </div>
+                      ) : effectivePosGrouped ? (
+                        <div className="max-h-[440px] space-y-2 overflow-y-auto pr-0.5">
+                          {groupedFilteredPositions.map((group) => {
+                            const isOpen = Boolean(expandedStrategyGroups[group.key]);
+                            return (
+                              <div
+                                key={group.key}
+                                className="overflow-hidden rounded-lg border border-border bg-surface/40"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedStrategyGroups((prev) => ({
+                                      ...prev,
+                                      [group.key]: !prev[group.key],
+                                    }))
+                                  }
+                                  className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors hover:bg-surface"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    {isOpen ? (
+                                      <ChevronDown className="size-3.5 shrink-0 text-text-3" />
+                                    ) : (
+                                      <ChevronRight className="size-3.5 shrink-0 text-text-3" />
+                                    )}
+                                    <span className="truncate font-display text-[12.5px] font-bold text-text">
+                                      {group.label}
+                                    </span>
+                                    <span className="shrink-0 rounded-full border border-border bg-card px-2 py-0.5 font-mono text-[10.5px] font-semibold text-text-2 tnum">
+                                      {group.count} 笔
+                                    </span>
+                                    <span className="hidden shrink-0 font-mono text-[10.5px] text-text-3 sm:inline tnum">
+                                      {group.longCount > 0 ? `多 ${group.longCount}` : ""}
+                                      {group.longCount > 0 && group.shortCount > 0 ? " / " : ""}
+                                      {group.shortCount > 0 ? `空 ${group.shortCount}` : ""}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-3 font-mono text-[11.5px] tnum">
+                                    <span className="hidden text-text-3 sm:inline">
+                                      规模 {formatUsd(group.totalNotional)}
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        "font-bold",
+                                        group.totalPnl >= 0 ? "text-bull" : "text-bear",
+                                      )}
+                                    >
+                                      {formatSignedUsd(group.totalPnl)}
+                                    </span>
+                                  </div>
+                                </button>
+
+                                {isOpen && (
+                                  <div className="overflow-x-auto border-t border-border/70 bg-card/60">
+                                    <table className="w-full border-collapse text-left font-mono text-[11.5px]">
+                                      <thead>
+                                        <tr className="border-b border-border/70 bg-surface/80 text-[10px] uppercase tracking-wider text-text-3">
+                                          <th className="py-1.5 pl-3 pr-2 font-medium">标的</th>
+                                          <th className="py-1.5 pr-2 font-medium">方向</th>
+                                          <th className="py-1.5 pr-2 text-right font-medium">均价 → 现价</th>
+                                          <th className="py-1.5 pr-2 text-right font-medium">规模</th>
+                                          <th className="py-1.5 pr-2 text-right font-medium">止损 / 止盈</th>
+                                          <th className="py-1.5 pr-2 text-right font-medium">未实现盈亏</th>
+                                          <th className="py-1.5 pr-3 text-right font-medium">操作</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-border/50">
+                                        {group.positions.map((pos) => (
+                                          <tr key={pos.id} className="transition-colors hover:bg-surface/60">
+                                            <td className="py-2 pl-3 pr-2">
+                                              <div className="flex items-center gap-1.5 font-bold text-text">
+                                                <SymbolIcon symbol={pos.symbol} size="sm" />
+                                                <span>{pos.symbol}</span>
+                                                {pos.subTag && (
+                                                  <span className="rounded bg-surface px-1 py-0.5 text-[9.5px] font-medium text-text-3">
+                                                    {pos.subTag}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            </td>
+                                            <td className="py-2 pr-2">
+                                              <span
+                                                className={cn(
+                                                  "px-1.5 py-0.5 text-[10px] font-bold",
+                                                  badgeRadius,
+                                                  pos.side === "LONG" || pos.side === "BUY"
+                                                    ? "bg-bull-soft text-bull"
+                                                    : "bg-bear-soft text-bear",
+                                                )}
+                                              >
+                                                {pos.side}
+                                              </span>
+                                            </td>
+                                            <td className="py-2 pr-2 text-right tnum text-text-2">
+                                              {pos.entryPrice.toFixed(2)} →{" "}
+                                              <strong className="text-text">{pos.currentPrice.toFixed(2)}</strong>
+                                            </td>
+                                            <td className="py-2 pr-2 text-right tnum text-text-2">{pos.sizeLabel}</td>
+                                            <td className="py-2 pr-2 text-right tnum text-[10.5px] text-text-3">
+                                              {pos.sl ? pos.sl.toFixed(2) : "--"} / {pos.tp ? pos.tp.toFixed(2) : "--"}
+                                            </td>
+                                            <td
+                                              className={cn(
+                                                "py-2 pr-2 text-right font-bold tnum",
+                                                pos.pnl >= 0 ? "text-bull" : "text-bear",
+                                              )}
+                                            >
+                                              {formatSignedUsd(pos.pnl)}{" "}
+                                              <span className="text-[10px]">
+                                                ({pos.pnlPct >= 0 ? "+" : ""}
+                                                {pos.pnlPct.toFixed(2)}%)
+                                              </span>
+                                            </td>
+                                            <td className="py-2 pr-3 text-right">
+                                              <VoltButton
+                                                size="sm"
+                                                variant="danger"
+                                                onClick={() => {
+                                                  if (pos.kind === "paper") {
+                                                    closePaper.mutate(
+                                                      { signalId: pos.signalId, reason: "cockpit_manual_close" },
+                                                      { onSuccess: () => notify("已平仓", `${pos.symbol} 模拟持仓已结算`, "bull") },
+                                                    );
+                                                  } else {
+                                                    closeLivePosition.mutate(pos.id, {
+                                                      onSuccess: () => notify("已提交平仓", `${pos.symbol} 平仓指令已下发`, "bull"),
+                                                    });
+                                                  }
+                                                }}
+                                              >
+                                                平仓
+                                              </VoltButton>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="max-h-[440px] overflow-auto rounded-lg border border-border/60">
+                          <table className="w-full border-collapse text-left font-mono text-[12px]">
+                            <thead className="sticky top-0 z-10 bg-surface">
+                              <tr className="border-b border-border text-[10px] uppercase tracking-wider text-text-3">
+                                <th className="py-2 pl-3 pr-3 font-medium">标的</th>
+                                <th className="py-2 pr-3 font-medium">方向 / 所属策略</th>
+                                <th className="py-2 pr-3 text-right font-medium">均价 → 现价</th>
+                                <th className="py-2 pr-3 text-right font-medium">仓位规模</th>
+                                <th className="py-2 pr-3 text-right font-medium">止损 / 止盈</th>
+                                <th className="py-2 pr-3 text-right font-medium">未实现盈亏</th>
+                                <th className="py-2 pr-3 text-right font-medium">操作</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border/50">
+                              {filteredPositions.map((pos) => (
+                                <tr key={pos.id} className="transition-colors hover:bg-surface/70">
+                                  <td className="py-2 pl-3 pr-3">
+                                    <div className="flex items-center gap-2 font-bold text-text">
+                                      <SymbolIcon symbol={pos.symbol} size="sm" />
+                                      <span>{pos.symbol}</span>
+                                    </div>
+                                  </td>
+                                  <td className="max-w-[210px] py-2 pr-3">
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={cn(
+                                          "shrink-0 px-1.5 py-0.5 text-[10px] font-bold",
+                                          badgeRadius,
+                                          pos.side === "LONG" || pos.side === "BUY"
+                                            ? "bg-bull-soft text-bull"
+                                            : "bg-bear-soft text-bear",
+                                        )}
+                                      >
+                                        {pos.side}
+                                      </span>
+                                      <span
+                                        className="truncate font-sans text-[11px] text-text-2"
+                                        title={pos.strategyLabel}
+                                      >
+                                        {pos.strategyLabel}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="py-2 pr-3 text-right tnum text-text-2">
+                                    {pos.entryPrice.toFixed(2)} →{" "}
+                                    <strong className="text-text">{pos.currentPrice.toFixed(2)}</strong>
+                                  </td>
+                                  <td className="py-2 pr-3 text-right tnum text-text-2">{pos.sizeLabel}</td>
+                                  <td className="py-2 pr-3 text-right tnum text-[11px] text-text-3">
+                                    {pos.sl ? pos.sl.toFixed(2) : "--"} / {pos.tp ? pos.tp.toFixed(2) : "--"}
+                                  </td>
+                                  <td
+                                    className={cn(
+                                      "py-2 pr-3 text-right font-bold tnum",
+                                      pos.pnl >= 0 ? "text-bull" : "text-bear",
+                                    )}
+                                  >
+                                    {formatSignedUsd(pos.pnl)}{" "}
+                                    <span className="text-[10.5px]">
+                                      ({pos.pnlPct >= 0 ? "+" : ""}
+                                      {pos.pnlPct.toFixed(2)}%)
+                                    </span>
+                                  </td>
+                                  <td className="py-2 pr-3 text-right">
+                                    <VoltButton
+                                      size="sm"
+                                      variant="danger"
+                                      onClick={() => {
+                                        if (pos.kind === "paper") {
+                                          closePaper.mutate(
+                                            { signalId: pos.signalId, reason: "cockpit_manual_close" },
+                                            { onSuccess: () => notify("已平仓", `${pos.symbol} 模拟持仓已结算`, "bull") },
+                                          );
+                                        } else {
+                                          closeLivePosition.mutate(pos.id, {
+                                            onSuccess: () => notify("已提交平仓", `${pos.symbol} 平仓指令已下发`, "bull"),
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      平仓
+                                    </VoltButton>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {detailTab === "orders" && (
+                    <div className="max-h-[420px] overflow-auto">
                     <table className="w-full border-collapse text-left font-mono text-[12px]">
-                      <thead>
-                        <tr className="border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
+                      <thead className="sticky top-0 z-10 bg-surface">
+                        <tr className="border-b border-border text-[10px] uppercase tracking-wider text-text-3">
                           <th className="py-2 pl-3 pr-3 font-medium">标的</th>
                           <th className="py-2 pr-3 font-medium">方向 / 类型</th>
                           <th className="py-2 pr-3 text-right font-medium">委托价</th>
@@ -1418,12 +1899,14 @@ export default function AILiteCockpitPage() {
                         )}
                       </tbody>
                     </table>
+                    </div>
                   )}
 
                   {detailTab === "deals" && (
+                    <div className="max-h-[420px] overflow-auto">
                     <table className="w-full border-collapse text-left font-mono text-[12px]">
-                      <thead>
-                        <tr className="border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
+                      <thead className="sticky top-0 z-10 bg-surface">
+                        <tr className="border-b border-border text-[10px] uppercase tracking-wider text-text-3">
                           <th className="py-2 pl-3 pr-3 font-medium">标的</th>
                           <th className="py-2 pr-3 font-medium">方向 / 策略</th>
                           <th className="py-2 pr-3 text-right font-medium">开仓 → 平仓价</th>
@@ -1494,12 +1977,13 @@ export default function AILiteCockpitPage() {
                         )}
                       </tbody>
                     </table>
+                    </div>
                   )}
 
                   {detailTab === "logs" && (
                     <div
                       className={cn(
-                        "divide-y divide-border/50 border border-border bg-surface font-mono text-[11.5px]",
+                        "max-h-[420px] divide-y divide-border/50 overflow-y-auto border border-border bg-surface font-mono text-[11.5px]",
                         isCyber ? "rounded-[4px]" : "rounded-[8px]"
                       )}
                     >
@@ -1692,17 +2176,24 @@ export default function AILiteCockpitPage() {
                   })}
                 </div>
               ) : (
-                <div className="flex flex-col gap-2.5">
+                <div className="max-h-[430px] flex flex-col gap-2 overflow-y-auto pr-0.5">
                   {deployments.map((d) => {
                     const running = d.status === "active";
+                    const posStats = openPosStatsByDepId.get(d.id);
+                    const depKey = `dep:${d.id}`;
+                    const isFilteringThis = activeStrategyFilter === depKey;
                     return (
                       <SpotlightCard
                         key={d.id}
                         spotlightColor={running ? "#3df584" : accentHex}
                         intensity={running ? 0.1 : 0.06}
                         spotlightSize={180}
-                        borderGlow={running ? 0.45 : 0.3}
-                        className={cn("!p-3 !shadow-none", isCyber ? "!rounded-[5px]" : "!rounded-[9px]")}
+                        borderGlow={isFilteringThis ? 0.75 : running ? 0.45 : 0.3}
+                        className={cn(
+                          "!p-2.5 !shadow-none",
+                          isCyber ? "!rounded-[5px]" : "!rounded-[9px]",
+                          isFilteringThis && "ring-1 ring-accent/70",
+                        )}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
@@ -1714,12 +2205,12 @@ export default function AILiteCockpitPage() {
                                 doneColor="#3df584"
                                 spinDuration={2600}
                               />
-                              <span className="truncate font-display text-[13px] font-bold text-text">
-                                {d.name}
+                              <span className="truncate font-display text-[12.5px] font-bold text-text">
+                                #{d.id} {d.name}
                               </span>
                               <span
                                 className={cn(
-                                  "px-1 py-0.2 font-mono text-[9px] font-bold uppercase",
+                                  "shrink-0 px-1 py-0.2 font-mono text-[9px] font-bold uppercase",
                                   badgeRadius,
                                   d.execution_mode === "live"
                                     ? "bg-bear-soft text-bear"
@@ -1740,7 +2231,7 @@ export default function AILiteCockpitPage() {
                               return (
                                 <div
                                   className={cn(
-                                    "text-[12.5px] font-extrabold tnum",
+                                    "text-[12px] font-extrabold tnum",
                                     depPnl >= 0 ? "text-bull" : "text-bear"
                                   )}
                                 >
@@ -1748,18 +2239,20 @@ export default function AILiteCockpitPage() {
                                 </div>
                               );
                             })()}
-                            <div className="text-[9.5px] text-text-3">{d.total_orders} 笔</div>
+                            <div className="text-[9.5px] text-text-3">
+                              {d.total_orders} 笔{posStats ? ` · ${posStats.count} 仓` : ""}
+                            </div>
                           </div>
                         </div>
 
-                        <div className="mt-2.5 flex items-center justify-between border-t border-border/60 pt-2">
+                        <div className="mt-2 flex items-center justify-between border-t border-border/60 pt-1.5">
                           <div className="flex items-center gap-2">
                             <SquishSwitch
                               checked={running}
                               disabled={controlDeployment.isPending}
-                              width={40}
-                              height={20}
-                              radius={10}
+                              width={36}
+                              height={18}
+                              radius={9}
                               trackColor="#26262c"
                               trackOnColor="#3df584"
                               thumbColor="#e4e4e7"
@@ -1796,6 +2289,24 @@ export default function AILiteCockpitPage() {
                               <RefreshCw className="size-3" />
                               <span>扫描</span>
                             </button>
+                            {posStats && posStats.count > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDetailTab("positions");
+                                  setPosStrategyFilter((cur) => (cur === depKey ? "all" : depKey));
+                                }}
+                                className={cn(
+                                  "inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition",
+                                  isFilteringThis
+                                    ? "bg-accent text-on-accent"
+                                    : "bg-surface text-text-2 hover:text-text",
+                                )}
+                              >
+                                <Filter className="size-2.5" />
+                                <span>{isFilteringThis ? "查看全部" : `看 ${posStats.count} 仓`}</span>
+                              </button>
+                            )}
                           </div>
 
                           <Link
