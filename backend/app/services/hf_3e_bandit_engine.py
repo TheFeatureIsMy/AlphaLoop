@@ -543,9 +543,9 @@ class HF3EngineBanditEngine:
         candidates_found = 0
 
         if should_scan:
-            # Fetch BTC 15m klines for 1h flash-crash / squeeze guard
+            # Fetch BTC 15m klines for 1h flash-crash / squeeze guard (limit>=80 to satisfy len>=60)
             btc_r1h_pct = 0.0
-            btc_df = await asyncio.to_thread(_fetch_binance_15m_df_sync, "BTCUSDT", limit=30, bar_key=current_15m_bar_ts)
+            btc_df = await asyncio.to_thread(_fetch_binance_15m_df_sync, "BTCUSDT", limit=80, bar_key=current_15m_bar_ts)
             if btc_df is not None and len(btc_df) >= 7:
                 bc_now = float(btc_df["close"].iloc[-2])
                 bc_1h = float(btc_df["close"].iloc[-6])
@@ -569,7 +569,7 @@ class HF3EngineBanditEngine:
                 nonlocal kline_ok
                 async with sem:
                     df_15m = await asyncio.to_thread(
-                        _fetch_binance_15m_df_sync, bsym, limit=85, bar_key=current_15m_bar_ts,
+                        _fetch_binance_15m_df_sync, bsym, limit=160, bar_key=current_15m_bar_ts,
                     )
                     if df_15m is None or len(df_15m) < 62:
                         return []
@@ -730,8 +730,8 @@ class HF3EngineBanditEngine:
             sidecar_meta["hf3e_state"] = {
                 "last_scan_bar_ts": last_scan_bar_ts,
                 "universe_size": universe_size,
-                "scanned_count": scanned_count,
-                "candidates_found": candidates_found,
+                "scanned_count": scanned_count if should_scan else int(hf_state.get("scanned_count") or 0),
+                "candidates_found": candidates_found if should_scan else int(hf_state.get("candidates_found") or 0),
                 "peak_equity": round(peak_equity, 2),
                 "dd_now_pct": round(dd_now_pct, 2),
                 "positions": pos_states,
