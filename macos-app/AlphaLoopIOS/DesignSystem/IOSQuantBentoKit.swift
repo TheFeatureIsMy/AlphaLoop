@@ -53,10 +53,6 @@ struct IOSChannelNavPill: View {
     let mode: IOSAccountMode
     let onSelect: (IOSAccountMode) -> Void
 
-    private var dotColor: Color {
-        mode == .live ? IOSTheme.warning : IOSTheme.textSecondary
-    }
-
     var body: some View {
         Menu {
             ForEach(IOSAccountMode.allCases) { item in
@@ -67,25 +63,15 @@ struct IOSChannelNavPill: View {
                     Label {
                         Text("\(item.shortLabel) · \(item.codeLabel)")
                     } icon: {
-                        Image(systemName: item == mode ? "checkmark.circle.fill" : (item == .live ? "bolt.shield" : "flask"))
+                        Image(systemName: item == mode ? "checkmark" : "circle")
                     }
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 6, height: 6)
-                Text(mode.shortLabel)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(mode == .live ? IOSTheme.warning : IOSTheme.text)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(IOSTheme.textSecondary)
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 3)
-            .contentShape(Capsule())
+            Text(mode.shortLabel)
+                .font(.system(size: 15, weight: mode == .live ? .semibold : .regular))
+                .foregroundStyle(mode == .live ? IOSTheme.warning : IOSTheme.text)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel(mode.displayName)
     }
@@ -117,16 +103,19 @@ struct IOSGuardBarRow: View {
                     .foregroundStyle(isWarningOrDanger ? statusColor : IOSTheme.textSecondary)
             }
 
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(IOSTheme.surfaceElevated)
-                    Capsule()
-                        .fill(isWarningOrDanger ? statusColor : IOSTheme.textSecondary)
-                        .frame(width: max(4, geo.size.width * clamped))
+            Color.clear
+                .frame(height: 3)
+                .overlay {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(IOSTheme.hairline)
+                            Capsule()
+                                .fill(isWarningOrDanger ? statusColor : IOSTheme.textSecondary)
+                                .frame(width: max(2, geo.size.width * clamped))
+                        }
+                    }
                 }
-            }
-            .frame(height: 3.5)
 
             if !reasons.isEmpty {
                 Text(reasons.map { IOSTheme.localizedReasonCode($0) }.joined(separator: " · "))

@@ -155,25 +155,24 @@ struct IOSShieldView: View {
 
         let badgeColor: Color = vm.isEmergencyLocked ? IOSTheme.riskDanger : ((vm.isManualBlocked || warningGuardCount > 0) ? IOSTheme.warning : IOSTheme.textSecondary)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(statusTitle)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(IOSTheme.text)
-                Spacer()
-                if vm.isRiskActionBusy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text(vm.guards.isEmpty ? IOSTheme.localizedRiskState(vm.riskOverview?.state ?? "normal") : L10n.zh("\(vm.guards.count) 项门禁在线", en: "\(vm.guards.count) active"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(badgeColor)
-                }
-            }
+        let calm = !vm.isEmergencyLocked && !vm.isManualBlocked && warningGuardCount == 0
 
-            Text(statusSubtitle)
-                .font(IOSTheme.captionText)
-                .foregroundStyle(IOSTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 4) {
+            if vm.isRiskActionBusy {
+                ProgressView().controlSize(.small)
+            } else if calm {
+                Text(L10n.zh("门禁在安全区间", en: "Guards are inside their limits"))
+                    .font(.system(size: 15))
+                    .foregroundStyle(IOSTheme.textSecondary)
+            } else {
+                Text(statusTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(badgeColor)
+                Text(statusSubtitle)
+                    .font(.system(size: 15))
+                    .foregroundStyle(IOSTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Button {
                 Task {
@@ -190,12 +189,9 @@ struct IOSShieldView: View {
             } label: {
                 HStack {
                     Text(vm.isManualBlocked ? L10n.IOS.unblockWithFaceID : L10n.IOS.blockNewEntries)
-                        .font(.system(size: 16, weight: .regular))
+                        .font(.system(size: 17))
                         .foregroundStyle(IOSTheme.text)
                     Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(IOSTheme.textMuted)
                 }
                 .padding(.vertical, 12)
                 .contentShape(Rectangle())
@@ -321,20 +317,20 @@ struct IOSShieldView: View {
                 .padding(.top, 24)
 
             if let summary = vm.summary {
-                HStack(spacing: 0) {
-                    journalSummaryStat(label: L10n.IOS.totalTrades, value: "\(summary.closedTrades)", tint: IOSTheme.text)
-                    Rectangle().fill(IOSTheme.hairline).frame(width: 0.5, height: 28)
-                    journalSummaryStat(label: L10n.IOS.winRate, value: String(format: "%.1f%%", summary.winRatePct), tint: IOSTheme.text, pad: 12)
-                    Rectangle().fill(IOSTheme.hairline).frame(width: 0.5, height: 28)
-                    journalSummaryStat(
-                        label: L10n.IOS.realizedPnl,
-                        value: IOSTheme.formatUSD(summary.totalRealizedPnlUsd, signed: true),
-                        tint: env.gainColor(for: summary.totalRealizedPnlUsd),
-                        pad: 12
-                    )
-                }
-                .padding(.vertical, 12)
-                .overlay(alignment: .bottom) { IOSHairlineDivider() }
+                (
+                    Text("\(L10n.IOS.totalTrades) \(summary.closedTrades)")
+                        .foregroundStyle(IOSTheme.textSecondary)
+                    + Text("  ·  \(L10n.IOS.winRate) \(String(format: "%.1f%%", summary.winRatePct))")
+                        .foregroundStyle(IOSTheme.textSecondary)
+                    + Text("  ·  ")
+                        .foregroundStyle(IOSTheme.textSecondary)
+                    + Text(IOSTheme.formatUSD(summary.totalRealizedPnlUsd, signed: true))
+                        .foregroundStyle(env.gainColor(for: summary.totalRealizedPnlUsd))
+                )
+                .font(.system(size: 13))
+                .monospacedDigit()
+                .lineLimit(2)
+                .padding(.bottom, 8)
             }
 
             if let days = vm.journal?.calendarPnl, !days.isEmpty {
@@ -386,27 +382,22 @@ struct IOSShieldView: View {
     private func tradeRow(_ trade: IOSJournalTradeItem) -> some View {
         let isShort = trade.side.lowercased() == "short" || trade.side.lowercased() == "sell"
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 11) {
-                IOSAssetGlyph(symbol: trade.symbol, size: 32)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(trade.symbol)
-                            .font(IOSTheme.bodyStrong)
-                            .foregroundStyle(IOSTheme.text)
-                        Text(isShort ? L10n.IOS.short : L10n.IOS.long)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(isShort ? env.gainDownColor : env.gainUpColor)
-                    }
-                    Text("\(IOSTheme.formatPrice(trade.entryPrice)) → \(trade.exitPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
-                        .font(.system(size: 12))
+                    Text(trade.symbol)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
+                    Text("\(isShort ? L10n.IOS.short : L10n.IOS.long) · \(IOSTheme.formatPrice(trade.entryPrice)) → \(trade.exitPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
+                        .font(.system(size: 13))
                         .monospacedDigit()
                         .foregroundStyle(IOSTheme.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
-                    PnLText(value: trade.pnlUsd, color: env.gainColor(for: trade.pnlUsd), font: IOSTheme.monoMetric)
+                    PnLText(value: trade.pnlUsd, color: env.gainColor(for: trade.pnlUsd), font: .system(size: 16, weight: .semibold))
                     Text(IOSTheme.formatPct(trade.pnlPct))
-                        .font(.system(size: 12))
+                        .font(.system(size: 13))
                         .monospacedDigit()
                         .foregroundStyle(IOSTheme.textSecondary)
                 }
@@ -417,7 +408,6 @@ struct IOSShieldView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(IOSTheme.textSecondary)
                     .lineLimit(2)
-                    .padding(.leading, 43)
             }
 
             HStack {
@@ -436,7 +426,6 @@ struct IOSShieldView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.leading, 43)
         }
         .padding(.vertical, 12)
     }
@@ -481,22 +470,6 @@ struct IOSShieldView: View {
             return IOSTheme.warning
         }
         return IOSTheme.riskDanger
-    }
-
-    private func journalSummaryStat(label: String, value: String, tint: Color, pad: CGFloat = 0) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(IOSTheme.textSecondary)
-            Text(value)
-                .font(.system(size: 15, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, pad)
     }
 
 }

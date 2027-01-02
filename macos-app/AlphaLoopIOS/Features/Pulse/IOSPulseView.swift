@@ -29,6 +29,16 @@ struct IOSPulseView: View {
         return (vm.dailyPnl / base) * 100.0
     }
 
+    private var showsRiskWord: Bool {
+        if vm.isEmergencyLocked || vm.isManualBlocked { return true }
+        switch vm.riskState.lowercased() {
+        case "", "normal", "healthy", "ok", "safe":
+            return false
+        default:
+            return true
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -39,7 +49,6 @@ struct IOSPulseView: View {
                         .padding(.top, IOSSpacing.sm)
                 } else {
                     heroEquitySection
-                    kpiTypographicStrip
 
                     if env.accountMode == .live && !vm.brokerAccounts.isEmpty {
                         brokerAccountsSection
@@ -68,6 +77,15 @@ struct IOSPulseView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    IOSHaptics.lightTap()
+                    hideAmounts.toggle()
+                } label: {
+                    Image(systemName: hideAmounts ? "eye.slash" : "eye")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(IOSTheme.textSecondary)
+                }
+                .accessibilityLabel(L10n.zh("隐藏金额", en: "Toggle privacy"))
                 if let shareImageURL {
                     ShareLink(item: shareImageURL) {
                         Image(systemName: "square.and.arrow.up")
@@ -285,107 +303,83 @@ struct IOSPulseView: View {
     private var heroEquitySection: some View {
         let deltaColor = env.gainColor(for: vm.dailyPnl)
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                if hideAmounts {
-                    Text("$••••••")
-                        .font(.system(size: 38, weight: .bold))
-                        .foregroundStyle(IOSTheme.text)
-                } else {
-                    IOSSplitCurrencyText(value: vm.equity)
-                }
-                Spacer(minLength: 4)
-                Button {
-                    IOSHaptics.lightTap()
-                    hideAmounts.toggle()
-                } label: {
-                    Image(systemName: hideAmounts ? "eye.slash" : "eye")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(IOSTheme.textMuted)
-                        .frame(width: 32, height: 32)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.zh("隐藏金额", en: "Toggle privacy"))
+        return VStack(alignment: .leading, spacing: 0) {
+            if hideAmounts {
+                Text("$••••••")
+                    .font(.system(size: 46, weight: .bold))
+                    .tracking(-1.2)
+                    .foregroundStyle(IOSTheme.text)
+            } else {
+                IOSSplitCurrencyText(value: vm.equity, integerSize: 46, decimalSize: 28)
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 if hideAmounts {
                     Text("•••")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .medium))
+                        .monospacedDigit()
                         .foregroundStyle(IOSTheme.textSecondary)
                 } else {
-                    let arrow = vm.dailyPnl > 0 ? "▲" : (vm.dailyPnl < 0 ? "▼" : "")
-                    let pctText = dailyReturnPct.map { String(format: " (%+.2f%%)", $0) } ?? ""
-                    Text("\(arrow) \(IOSTheme.formatUSD(vm.dailyPnl, signed: true))\(pctText)")
-                        .font(.system(size: 14, weight: .semibold))
+                    Text(IOSTheme.formatUSD(vm.dailyPnl, signed: true))
+                        .font(.system(size: 15, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(deltaColor)
+                    if let pct = dailyReturnPct {
+                        Text(String(format: "%+.2f%%", pct))
+                            .font(.system(size: 15, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(deltaColor)
+                    }
                 }
                 Text(L10n.zh("今日", en: "Today"))
-                    .font(.system(size: 14))
+                    .font(.system(size: 15))
                     .foregroundStyle(IOSTheme.textSecondary)
-                Spacer()
-                Text(IOSTheme.localizedRiskState(vm.riskState))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle((vm.isEmergencyLocked || vm.isManualBlocked) ? IOSTheme.riskDanger : IOSTheme.textMuted)
+                if showsRiskWord {
+                    Text(IOSTheme.localizedRiskState(vm.riskState))
+                        .font(.system(size: 15))
+                        .foregroundStyle(IOSTheme.riskDanger)
+                }
+                Spacer(minLength: 0)
             }
+            .padding(.top, 4)
 
             if !vm.equityPoints.isEmpty {
                 IOSInteractiveEquityChart(
                     points: vm.equityPoints,
                     usePaper: env.accountMode == .paper,
                     upColor: env.gainUpColor,
-                    downColor: env.gainDownColor
+                    downColor: env.gainDownColor,
+                    plotHeight: 236,
+                    contentInset: IOSSpacing.md
                 )
-                .padding(.top, 12)
+                .padding(.horizontal, -IOSSpacing.md)
+                .padding(.top, 16)
             }
+
+            bookFactLine
+                .padding(.top, 16)
+                .padding(.bottom, 20)
         }
-        .padding(.bottom, 14)
-        .overlay(alignment: .bottom) { IOSHairlineDivider() }
     }
 
-    // MARK: - Clean 3-Column Typographic KPI Strip (Zero Boxes, Zero Filler)
-
-    private var kpiTypographicStrip: some View {
-        HStack(spacing: 0) {
-            kpiCell(
-                label: L10n.IOS.availableCash,
-                value: hideAmounts ? "••••" : IOSTheme.formatCompactUSD(vm.cash),
-                color: IOSTheme.text
-            )
-            Rectangle().fill(IOSTheme.hairline).frame(width: 0.5, height: 32)
-            kpiCell(
-                label: L10n.IOS.unrealizedPnl,
-                value: hideAmounts ? "••••" : IOSTheme.formatUSD(vm.unrealizedPnl, signed: true),
-                color: hideAmounts ? IOSTheme.textSecondary : env.gainColor(for: vm.unrealizedPnl),
-                leadingPad: 12
-            )
-            Rectangle().fill(IOSTheme.hairline).frame(width: 0.5, height: 32)
-            kpiCell(
-                label: L10n.IOS.winRate,
-                value: winRateText,
-                color: IOSTheme.text,
-                leadingPad: 12
-            )
-        }
-        .padding(.vertical, 14)
-        .overlay(alignment: .bottom) { IOSHairlineDivider() }
-    }
-
-    private func kpiCell(label: String, value: String, color: Color, leadingPad: CGFloat = 0) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 11))
+    private var bookFactLine: some View {
+        let cash = hideAmounts ? "••••" : IOSTheme.formatCompactUSD(vm.cash)
+        let unreal = hideAmounts ? "••••" : IOSTheme.formatUSD(vm.unrealizedPnl, signed: true)
+        let unrealColor = hideAmounts ? IOSTheme.textSecondary : env.gainColor(for: vm.unrealizedPnl)
+        return (
+            Text("\(L10n.IOS.availableCash) \(cash)")
                 .foregroundStyle(IOSTheme.textSecondary)
-            Text(value)
-                .font(.system(size: 15, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.78)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, leadingPad)
+            + Text("  ·  \(L10n.IOS.unrealizedPnl) ")
+                .foregroundStyle(IOSTheme.textSecondary)
+            + Text(unreal)
+                .foregroundStyle(unrealColor)
+            + Text("  ·  \(L10n.IOS.winRate) \(winRateText)")
+                .foregroundStyle(IOSTheme.textSecondary)
+        )
+        .font(.system(size: 13))
+        .monospacedDigit()
+        .lineLimit(2)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Broker Accounts (Live Mode)
@@ -397,23 +391,23 @@ struct IOSPulseView: View {
                 .padding(.bottom, 6)
 
             ForEach(Array(vm.brokerAccounts.enumerated()), id: \.element.id) { idx, account in
-                HStack(spacing: IOSSpacing.sm) {
-                    IOSAssetGlyph(symbol: account.provider, size: 34)
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(account.provider.uppercased())
-                            .font(IOSTheme.bodyStrong)
+                        Text(account.provider)
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(IOSTheme.text)
-                        Text("\(account.mode.uppercased()) · \(L10n.IOS.availableCash) \(hideAmounts ? "••••" : IOSTheme.formatCompactUSD(account.cash))")
-                            .font(IOSTheme.captionText)
+                        Text("\(L10n.IOS.availableCash) \(hideAmounts ? "••••" : IOSTheme.formatCompactUSD(account.cash))")
+                            .font(.system(size: 13))
                             .foregroundStyle(IOSTheme.textSecondary)
+                            .monospacedDigit()
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     Text(hideAmounts ? "••••" : IOSTheme.formatUSD(account.equity))
-                        .font(IOSTheme.monoMetric)
+                        .font(.system(size: 16, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(IOSTheme.text)
                 }
-                .padding(.vertical, 12)
+                .padding(.vertical, 13)
                 if idx < vm.brokerAccounts.count - 1 { IOSHairlineDivider() }
             }
         }
@@ -439,11 +433,10 @@ struct IOSPulseView: View {
 
             if vm.openTargets.isEmpty {
                 if positionsLoadedCleanly && vm.hasLoadedOnce {
-                    IOSEmptyStateView(
-                        title: L10n.zh("当前空仓", en: "No Open Positions"),
-                        message: L10n.zh("策略引擎正在后台巡航，信号触发后自动入场。", en: "Strategies are patrolling in the background."),
-                        systemImage: "waveform.path.ecg"
-                    )
+                    Text(L10n.zh("空仓", en: "Flat"))
+                        .font(.system(size: 15))
+                        .foregroundStyle(IOSTheme.textSecondary)
+                        .padding(.vertical, 16)
                 }
             } else {
                 ForEach(Array(vm.openTargets.enumerated()), id: \.element.id) { idx, target in
@@ -459,87 +452,84 @@ struct IOSPulseView: View {
     private func positionRow(_ target: IOSPositionTarget) -> some View {
         let pnl = target.unrealizedPnl ?? 0
         let pnlColor = env.gainColor(for: pnl)
+        let price = target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—"
 
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                NavigationLink(value: IOSRoute.positionDetail(target)) {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
-                                Text(target.symbol)
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(IOSTheme.text)
-                                if let lev = target.leverage, lev > 1 {
-                                    Text(String(format: "%.0f×", lev))
-                                        .font(.system(size: 12, weight: .regular))
-                                        .foregroundStyle(IOSTheme.textMuted)
-                                }
-                            }
-                            HStack(spacing: 4) {
-                                Text(target.sideLabel)
-                                Text("· \(formatQty(target.qty)) · \(L10n.zh("均价", en: "@")) \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
-                            }
-                            .font(.system(size: 13))
+        return NavigationLink(value: IOSRoute.positionDetail(target)) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(target.symbol)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(IOSTheme.text)
+                        if let lev = target.leverage, lev > 1 {
+                            Text(String(format: "%.0f×", lev))
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(IOSTheme.textMuted)
+                        }
+                    }
+                    Text("\(target.sideLabel) · \(formatQty(target.qty)) · \(price)")
+                        .font(.system(size: 13))
+                        .foregroundStyle(IOSTheme.textSecondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    if hideAmounts {
+                        Text("••••")
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(IOSTheme.textSecondary)
+                    } else {
+                        PnLText(value: pnl, color: pnlColor, font: .system(size: 16, weight: .semibold))
+                    }
+                    if let pct = target.unrealizedPnlPct {
+                        Text(IOSTheme.formatPct(pct))
+                            .font(.system(size: 13))
                             .monospacedDigit()
-                            .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        VStack(alignment: .trailing, spacing: 2) {
-                            if hideAmounts {
-                                Text("••••")
-                                    .font(IOSTheme.monoMetric)
-                                    .foregroundStyle(IOSTheme.textSecondary)
-                            } else {
-                                PnLText(value: pnl, color: pnlColor, font: .system(size: 16, weight: .semibold))
-                            }
-                            if let pct = target.unrealizedPnlPct {
-                                Text(IOSTheme.formatPct(pct))
-                                    .font(.system(size: 12, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(IOSTheme.textSecondary)
-                            }
-                        }
+                            .foregroundStyle(IOSTheme.textSecondary)
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("position-link-\(target.id)")
-
-                Menu {
-                    Button {
-                        env.inspectSymbol(
-                            target.symbol,
-                            entryPrice: target.entryPrice,
-                            stopLoss: target.stopLoss,
-                            takeProfit: target.takeProfit
-                        )
-                    } label: {
-                        Label(L10n.IOS.klineTitle, systemImage: "chart.xyaxis.line")
-                    }
-
-                    Button(role: .destructive) {
-                        closeDialogTarget = target
-                    } label: {
-                        Label(
-                            target.kind == .paperOpen ? L10n.IOS.closePositionShort : L10n.IOS.reduce,
-                            systemImage: "xmark.circle"
-                        )
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(IOSTheme.textMuted)
-                        .frame(width: 26, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .disabled(vm.actionInFlight)
-                .accessibilityIdentifier("quick-close-\(target.id)")
             }
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 14)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("position-link-\(target.id)")
+        .contextMenu {
+            Button {
+                env.inspectSymbol(
+                    target.symbol,
+                    entryPrice: target.entryPrice,
+                    stopLoss: target.stopLoss,
+                    takeProfit: target.takeProfit
+                )
+            } label: {
+                Label(L10n.IOS.klineTitle, systemImage: "chart.xyaxis.line")
+            }
+
+            Button(role: .destructive) {
+                closeDialogTarget = target
+            } label: {
+                Label(
+                    target.kind == .paperOpen ? L10n.IOS.closePositionShort : L10n.IOS.reduce,
+                    systemImage: "xmark.circle"
+                )
+            }
+            .accessibilityIdentifier("quick-close-\(target.id)")
+        }
+        .disabled(vm.actionInFlight)
+        .background {
+            Text(target.kind == .paperOpen ? L10n.IOS.closePositionShort : L10n.IOS.reduce)
+                .font(.system(size: 1))
+                .foregroundStyle(Color.clear)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("quick-close-\(target.id)")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { closeDialogTarget = target }
+        }
     }
 
     // MARK: - Pending Orders
@@ -609,11 +599,9 @@ struct IOSPulseView: View {
                     Spacer()
                     if env.unreadSignalsCount > 0 {
                         Text("\(env.unreadSignalsCount)")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(IOSTheme.primaryActionFg)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(IOSTheme.primaryActionBg, in: Capsule())
+                            .font(.system(size: 15, weight: .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(IOSTheme.textSecondary)
                     }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))

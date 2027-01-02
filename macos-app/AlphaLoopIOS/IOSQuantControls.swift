@@ -168,12 +168,28 @@ struct IOSSlideToEmergencyStopView: View {
     private let trackHeight: CGFloat = 54
 
     var body: some View {
-        GeometryReader { geo in
-            let maxDrag = max(1, geo.size.width - thumbSize - 8)
-            let clamped = min(maxDrag, max(0, dragOffset))
-            let progress = Double(clamped / maxDrag)
+        // A fixed-height host. GeometryReader as the inset's child proposes an unbounded height and can hang launch.
+        Color.clear
+            .frame(height: trackHeight)
+            .overlay {
+                GeometryReader { geo in
+                    leverTrack(width: geo.size.width)
+                }
+            }
+            .accessibilityLabel(L10n.zh("全局急停滑块", en: "Emergency stop slider"))
+            .accessibilityValue(isLocked ? L10n.zh("已锁定", en: "Locked") : L10n.zh("未触发", en: "Idle"))
+            .accessibilityAction {
+                guard !isLocked, !isBusy else { return }
+                onTrigger()
+            }
+    }
 
-            ZStack(alignment: .leading) {
+    private func leverTrack(width: CGFloat) -> some View {
+        let maxDrag = max(1, width - thumbSize - 8)
+        let clamped = min(maxDrag, max(0, dragOffset))
+        let progress = Double(clamped / maxDrag)
+
+        return ZStack(alignment: .leading) {
                 Capsule()
                     .fill(IOSTheme.surface)
                 Capsule()
@@ -227,14 +243,6 @@ struct IOSSlideToEmergencyStopView: View {
                             }
                     )
             }
-        }
-        .frame(height: trackHeight)
-        .accessibilityLabel(L10n.zh("全局急停滑块", en: "Emergency stop slider"))
-        .accessibilityValue(isLocked ? L10n.zh("已锁定", en: "Locked") : L10n.zh("未触发", en: "Idle"))
-        .accessibilityAction {
-            guard !isLocked, !isBusy else { return }
-            onTrigger()
-        }
     }
 
     private func resetThumb() {

@@ -148,27 +148,25 @@ struct IOSStrategyArenaView: View {
     // MARK: - Split-Decimal Hero Realized PnL
 
     private var heroSummarySection: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            IOSSplitCurrencyText(
-                value: vm.totalRealizedPnl,
-                signed: true,
-                color: env.gainColor(for: vm.totalRealizedPnl),
-                integerSize: 34,
-                decimalSize: 22
-            )
-            HStack(spacing: 8) {
-                Text(L10n.zh("累计已实现收益", en: "Cumulative Realized PnL"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(IOSTheme.textSecondary)
-                Spacer()
-                Text("\(vm.runningBotsCount)/\(vm.modeDeployments.count) \(L10n.zh("运行中", en: "Active"))")
-                    .font(.system(size: 12, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(IOSTheme.textSecondary)
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(L10n.zh("已实现", en: "Realized"))
+                .font(.system(size: 15))
+                .foregroundStyle(IOSTheme.textSecondary)
+            Text(IOSTheme.formatUSD(vm.totalRealizedPnl, signed: true))
+                .font(.system(size: 17, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(env.gainColor(for: vm.totalRealizedPnl))
+            Spacer(minLength: 8)
+            Text("\(vm.runningBotsCount)/\(vm.modeDeployments.count)")
+                .font(.system(size: 15))
+                .monospacedDigit()
+                .foregroundStyle(IOSTheme.textSecondary)
+            Text(L10n.zh("运行", en: "live"))
+                .font(.system(size: 15))
+                .foregroundStyle(IOSTheme.textSecondary)
         }
-        .padding(.bottom, 16)
-        .overlay(alignment: .bottom) { IOSHairlineDivider() }
+        .padding(.top, 2)
+        .padding(.bottom, 6)
     }
 
     private var emptyBotsView: some View {
@@ -195,10 +193,6 @@ struct IOSStrategyArenaView: View {
 
     private var deploymentsSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            IOSSectionLabel(text: L10n.zh("策略", en: "Strategies"))
-                .padding(.top, 20)
-                .padding(.bottom, 4)
-
             ForEach(Array(vm.modeDeployments.enumerated()), id: \.element.id) { idx, dep in
                 deploymentRow(dep)
                 if idx < vm.modeDeployments.count - 1 {
@@ -243,13 +237,10 @@ struct IOSStrategyArenaView: View {
                     VStack(alignment: .trailing, spacing: 2) {
                         PnLText(value: pnl, color: env.gainColor(for: pnl), font: .system(size: 16, weight: .semibold))
                         Text(dep.symbols.first ?? dep.timeframeLabel)
-                            .font(.system(size: 12))
+                            .font(.system(size: 13))
                             .foregroundStyle(IOSTheme.textMuted)
+                            .lineLimit(1)
                     }
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(IOSTheme.textMuted)
                 }
                 .contentShape(Rectangle())
             }
@@ -294,31 +285,26 @@ struct IOSStrategyArenaView: View {
         return VStack(spacing: IOSSpacing.md) {
             if totalEvents > 0 {
                 DisclosureGroup(isExpanded: $showExecutionLogs) {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         ForEach(vm.ledgerEvents.prefix(8)) { event in
-                            HStack(alignment: .top, spacing: 8) {
-                                Circle()
-                                    .fill(IOSTheme.textMuted)
-                                    .frame(width: 5, height: 5)
-                                    .padding(.top, 6)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(event.eventType.replacingOccurrences(of: "_", with: " "))
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(IOSTheme.text)
-                                        Spacer()
-                                        if let t = event.eventTime {
-                                            Text(shortTimestamp(t))
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(IOSTheme.textMuted)
-                                        }
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(event.eventType.replacingOccurrences(of: "_", with: " "))
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(IOSTheme.text)
+                                    Spacer()
+                                    if let t = event.eventTime {
+                                        Text(shortTimestamp(t))
+                                            .font(.system(size: 13))
+                                            .monospacedDigit()
+                                            .foregroundStyle(IOSTheme.textMuted)
                                     }
-                                    if !event.detailSummary.isEmpty {
-                                        Text(event.detailSummary)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(IOSTheme.textSecondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
+                                }
+                                if !event.detailSummary.isEmpty {
+                                    Text(event.detailSummary)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(IOSTheme.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }
@@ -326,7 +312,7 @@ struct IOSStrategyArenaView: View {
                     .padding(.top, 10)
                 } label: {
                     HStack {
-                        Text(L10n.zh("运行记录与审计台账", en: "Execution Runs & Ledger"))
+                        Text(L10n.zh("记录", en: "Log"))
                             .font(IOSTheme.bodyText)
                             .foregroundStyle(IOSTheme.text)
                         Spacer()
@@ -390,7 +376,7 @@ struct IOSStrategyArenaView: View {
         case "paused": return L10n.zh("已暂停", en: "Paused")
         case "stopped": return L10n.zh("已停止", en: "Stopped")
         case "error", "failed": return L10n.zh("异常", en: "Error")
-        default: return status.uppercased()
+        default: return status.replacingOccurrences(of: "_", with: " ")
         }
     }
 

@@ -52,37 +52,11 @@ struct IOSStrategyCanvasView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(isRunning ? L10n.zh("执行", en: "Execution") : L10n.zh("已暂停", en: "Paused"))
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(IOSTheme.textSecondary)
-
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(Array(stages.enumerated()), id: \.offset) { index, stage in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(stage.title)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(stage.emphasis)
-                            .lineLimit(1)
-                        Text(stage.detail)
-                            .font(.system(size: 12))
-                            .foregroundStyle(IOSTheme.textSecondary)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if index < stages.count - 1 {
-                        Text("→")
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(IOSTheme.textMuted)
-                            .frame(width: 16)
-                            .padding(.top, 1)
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
+        Text(stages.map { "\($0.title) \($0.detail)" }.joined(separator: "   "))
+            .font(.system(size: 15))
+            .foregroundStyle(isRiskBlocked ? IOSTheme.riskDanger : IOSTheme.textSecondary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
     }
 }

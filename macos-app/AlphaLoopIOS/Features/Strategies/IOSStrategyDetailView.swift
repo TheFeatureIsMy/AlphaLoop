@@ -130,40 +130,32 @@ struct IOSStrategyDetailView: View {
             } else {
                 ForEach(Array(positions.enumerated()), id: \.element.id) { idx, target in
                     NavigationLink(value: IOSRoute.positionDetail(target)) {
-                        HStack(spacing: 11) {
-                            IOSAssetGlyph(symbol: target.symbol, size: 34)
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(target.symbol)
-                                    .font(IOSTheme.bodyStrong)
+                                    .font(.system(size: 17, weight: .semibold))
                                     .foregroundStyle(IOSTheme.text)
-                                HStack(spacing: 4) {
-                                    Text(target.sideLabel)
-                                        .foregroundStyle(target.isShort ? env.gainDownColor : env.gainUpColor)
-                                    Text("· \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
-                                        .foregroundStyle(IOSTheme.textSecondary)
-                                }
-                                .font(.system(size: 12))
-                                .monospacedDigit()
+                                Text("\(target.sideLabel) · \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(IOSTheme.textSecondary)
+                                    .monospacedDigit()
                             }
-                            Spacer()
+                            Spacer(minLength: 8)
                             VStack(alignment: .trailing, spacing: 2) {
                                 PnLText(
                                     value: target.unrealizedPnl ?? 0,
                                     color: env.gainColor(for: target.unrealizedPnl ?? 0),
-                                    font: IOSTheme.monoMetric
+                                    font: .system(size: 16, weight: .semibold)
                                 )
                                 if let pct = target.unrealizedPnlPct {
                                     Text(IOSTheme.formatPct(pct))
-                                        .font(.system(size: 12))
+                                        .font(.system(size: 13))
                                         .foregroundStyle(IOSTheme.textSecondary)
                                         .monospacedDigit()
                                 }
                             }
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(IOSTheme.textMuted)
                         }
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 13)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -186,12 +178,10 @@ struct IOSStrategyDetailView: View {
                 IOSHairlineDivider()
                 paramRow(L10n.zh("单笔风险", en: "Risk / Trade"), deployment.riskPerTradePct.map { String(format: "%.1f%%", $0) } ?? "—")
                 IOSHairlineDivider()
-                paramRow(L10n.zh("默认止损 / 止盈", en: "Default SL / TP"), "\(deployment.stopLossPct.map { String(format: "%.1f%%", $0) } ?? "—") / \(deployment.takeProfitPct.map { String(format: "%.1f%%", $0) } ?? "—")")
+                paramRow(L10n.zh("止损 / 止盈", en: "Stop / Target"), "\(deployment.stopLossPct.map { String(format: "%.1f%%", $0) } ?? "—") / \(deployment.takeProfitPct.map { String(format: "%.1f%%", $0) } ?? "—")")
                 IOSHairlineDivider()
-                paramRow(L10n.zh("执行通道", en: "Venue"), deployment.brokerProvider.lowercased() == "paper" ? L10n.IOS.modePaper : deployment.brokerProvider.uppercased())
+                paramRow(L10n.zh("通道", en: "Venue"), deployment.brokerProvider.lowercased() == "paper" ? L10n.IOS.modePaper : deployment.brokerProvider)
             }
-            .padding(.horizontal, IOSSpacing.md)
-            .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
         }
     }
 

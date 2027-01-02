@@ -139,11 +139,10 @@ struct IOSOpportunitiesView: View {
     }
 
     private func signalRow(_ signal: IOSSignalItem) -> some View {
-        let dirColor = signal.isShort ? env.gainDownColor : env.gainUpColor
         let rrText: String? = {
             guard let entry = signal.entryPrice, let sl = signal.stopLoss, let tp = signal.takeProfit,
                   abs(entry - sl) > 0, abs(tp - entry) > 0 else { return nil }
-            return String(format: "%.1f× R:R", abs(tp - entry) / abs(entry - sl))
+            return String(format: "%.1f×", abs(tp - entry) / abs(entry - sl))
         }()
 
         return VStack(alignment: .leading, spacing: 9) {
@@ -152,11 +151,11 @@ struct IOSOpportunitiesView: View {
                     HStack(alignment: .firstTextBaseline) {
                         HStack(spacing: 6) {
                             Text(signal.symbol)
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 17, weight: .semibold))
                                 .foregroundStyle(IOSTheme.text)
                             Text(signal.isShort ? L10n.IOS.short : L10n.IOS.long)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(dirColor)
+                                .font(.system(size: 13))
+                                .foregroundStyle(IOSTheme.textSecondary)
                         }
                         Spacer()
                         Text("\(signal.confidencePct)% \(L10n.zh("置信度", en: "Conf"))")
@@ -180,7 +179,7 @@ struct IOSOpportunitiesView: View {
                         Text("\(L10n.IOS.takeProfit) \(signal.takeProfit.map { IOSTheme.formatPrice($0) } ?? "—")")
                         if let rrText {
                             Text("·")
-                            Text(rrText).foregroundStyle(env.gainUpColor)
+                            Text(rrText)
                         }
                     }
                     .font(.system(size: 12, weight: .medium))
@@ -224,31 +223,24 @@ struct IOSOpportunitiesView: View {
                 .disabled(vm.actionBusy)
 
                 Spacer()
-
-                Menu {
-                    Button(L10n.IOS.pushTicket) {
-                        Task {
-                            if await vm.pushTicket(signal), let msg = vm.statusMessage {
-                                env.showToast(msg)
-                            } else if !vm.actionBusy {
-                                IOSHaptics.warning()
-                            }
-                        }
-                    }
-                    .disabled(vm.actionBusy)
-                    Button(L10n.IOS.archive, role: .destructive) {
-                        archiveTarget = signal
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(IOSTheme.textMuted)
-                        .frame(width: 32, height: 32)
-                }
             }
             .padding(.top, 2)
         }
         .padding(.vertical, 14)
+        .contextMenu {
+            Button(L10n.IOS.pushTicket) {
+                Task {
+                    if await vm.pushTicket(signal), let msg = vm.statusMessage {
+                        env.showToast(msg)
+                    } else if !vm.actionBusy {
+                        IOSHaptics.warning()
+                    }
+                }
+            }
+            Button(L10n.IOS.archive, role: .destructive) {
+                archiveTarget = signal
+            }
+        }
     }
 
     private var aiResearchDisclosureCard: some View {
@@ -321,7 +313,7 @@ struct IOSOpportunitiesView: View {
                 .foregroundStyle(IOSTheme.text)
         }
         .tint(IOSTheme.textSecondary)
-        .iosCard(padding: IOSSpacing.md)
+        .padding(.top, 8)
     }
 
     // MARK: - Editorial News Digest

@@ -25,6 +25,9 @@ struct IOSInteractiveEquityChart: View {
     let usePaper: Bool
     var upColor: Color = IOSTheme.bull
     var downColor: Color = IOSTheme.bear
+    var plotHeight: CGFloat = 220
+    /// Inset for the scrub readout and range words when the plot itself bleeds to the screen edge.
+    var contentInset: CGFloat = 0
 
     @State private var selectedDate: String?
     @State private var range: RangeOption = .all
@@ -61,6 +64,7 @@ struct IOSInteractiveEquityChart: View {
                         .monospacedDigit()
                 }
                 .transition(.opacity)
+                .padding(.horizontal, contentInset)
             }
 
             if visiblePoints.count >= 2 {
@@ -106,7 +110,7 @@ struct IOSInteractiveEquityChart: View {
                         IOSCoreHaptics.shared.chartScrubTick()
                     }
                 }
-                .frame(height: 168)
+                .frame(height: plotHeight)
 
                 if points.count >= 8 {
                     HStack(spacing: 22) {
@@ -128,12 +132,14 @@ struct IOSInteractiveEquityChart: View {
                         Spacer()
                     }
                     .padding(.top, 2)
+                    .padding(.horizontal, contentInset)
                 }
             } else {
                 Text(L10n.zh("积累 2 日以上净值快照后自动绘制资金曲线", en: "Equity curve activates after 2+ daily snapshots"))
                     .font(IOSTheme.captionText)
                     .foregroundStyle(IOSTheme.textMuted)
                     .padding(.vertical, 8)
+                    .padding(.horizontal, contentInset)
             }
         }
     }
