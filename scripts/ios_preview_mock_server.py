@@ -157,12 +157,16 @@ def _candles(symbol: str, timeframe: str) -> list[dict]:
         close = min(end_price * 1.05, max(end_price * 0.9, open_p + wave * 0.45 + step * 0.22))
         high = max(open_p, close) + step * (0.4 + abs(math.sin(i)) * 0.8)
         low = min(open_p, close) - step * (0.4 + abs(math.cos(i)) * 0.8)
+        final_close = end_price if i == 119 else close
+        final_open = open_p
+        final_high = max(high, final_open, final_close)
+        final_low = min(low, final_open, final_close)
         bars.append({
             "time": t,
-            "open": round(min(open_p, end_price) if i == 119 else open_p, 8),
-            "high": round(max(high, close), 8),
-            "low": round(min(low, close), 8),
-            "close": round(end_price if i == 119 else close, 8),
+            "open": round(final_open, 8),
+            "high": round(final_high, 8),
+            "low": round(final_low, 8),
+            "close": round(final_close, 8),
             "volume": 1200 + (i % 17) * 85,
         })
     return bars

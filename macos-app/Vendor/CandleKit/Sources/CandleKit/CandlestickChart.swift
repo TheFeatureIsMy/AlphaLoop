@@ -17,7 +17,7 @@ public struct CandlestickChart: View {
     private let candles: [Candle]
     private let externalState: CandleChartState?
     @State private var internalState = CandleChartState()
-    @ScaledMetric(relativeTo: .caption2) private var priceAxisWidth: CGFloat = 64
+    @ScaledMetric(relativeTo: .caption2) private var priceAxisWidth: CGFloat = 78
     @ScaledMetric(relativeTo: .caption2) private var timeAxisHeight: CGFloat = 24
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
@@ -120,7 +120,7 @@ public struct CandlestickChart: View {
                     // between where they ended and the actual screen edge. 70 closes that gap by
                     // extending candles all the way to (and slightly past, harmlessly clipped by the
                     // canvas's own bounds) the true edge, for the state where overlap is active at all.
-                    priceAxisOverlap: style.priceAxisMaterial != nil ? 70 : 0
+                    priceAxisOverlap: style.priceAxisMaterial != nil ? 80 : 0
                 )
                 // Covers every pane, so a drag starting on an indicator pane still pans the chart.
                 // Depends only on the size and metrics — never on which indicators are present — so
@@ -298,6 +298,7 @@ private struct ChartAccessibilityDetails: ViewModifier {
 /// during a pan or pinch. That's a narrow, cheap subscription — repositioning one small view — not
 /// the whole-subtree cost `ChartContentLayer` exists to avoid.
 private struct LastPriceBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
     let state: CandleChartState
     let candles: [Candle]
     let style: CandleChartStyle
@@ -317,8 +318,10 @@ private struct LastPriceBadge: View {
             HStack(spacing: 0) {
                 Text(label)
                     .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 4)
+                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(
                         last.isBullish ? style.upColor : style.downColor,

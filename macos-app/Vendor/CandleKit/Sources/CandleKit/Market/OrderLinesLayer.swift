@@ -22,7 +22,7 @@ struct OrderLinesLayer: View {
     }
 
     /// How far the tag's centre sits from the right edge of the plot.
-    private static let tagInset: CGFloat = 70
+    private static let tagInset: CGFloat = 132
 
     var body: some View {
         let _ = state.revision
@@ -60,7 +60,7 @@ struct OrderLinesLayer: View {
         switch kind {
         case .buy, .takeProfit: return style.bidColor
         case .sell, .stopLoss: return style.askColor
-        case .position: return .accentColor
+        case .position: return Color(red: 0.0, green: 0.44, blue: 0.90)
         }
     }
 

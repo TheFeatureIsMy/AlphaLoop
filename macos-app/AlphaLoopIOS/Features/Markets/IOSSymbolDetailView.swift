@@ -22,6 +22,15 @@ struct IOSSymbolDetailView: View {
         case vwap = "VWAP"
 
         var id: String { rawValue }
+
+        var swatch: Color {
+            switch self {
+            case .ma7: return Color(red: 0.96, green: 0.65, blue: 0.14)
+            case .ema25: return Color(red: 0.44, green: 0.56, blue: 1.0)
+            case .boll: return IOSTheme.info
+            case .vwap: return IOSTheme.textSecondary
+            }
+        }
     }
 
     init(env: IOSAppEnvironment, inspection: IOSSymbolInspection) {
@@ -424,6 +433,7 @@ struct IOSSymbolDetailView: View {
         } else if !chartCandles.isEmpty {
             CandlestickChart(chartCandles, state: chartState)
                 .candleChartStyle(candleStyle)
+                .marketDataStyle(MarketDataStyle(bidColor: env.gainUpColor, askColor: env.gainDownColor))
                 .seriesType(seriesType)
                 .indicators(activeIndicators)
                 .orderLines(chartOrderLines)
@@ -461,13 +471,22 @@ struct IOSSymbolDetailView: View {
                             }
                         }
                     } label: {
-                        Text(choice.rawValue)
-                            .font(.system(size: 11.5, weight: active ? .bold : .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(active ? IOSTheme.primaryActionBg : IOSTheme.surface, in: Capsule())
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(active ? choice.swatch : IOSTheme.textMuted.opacity(0.45))
+                                .frame(width: 6, height: 6)
+                            Text(choice.rawValue)
+                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(active ? IOSTheme.text : IOSTheme.textSecondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(active ? IOSTheme.surfaceElevated : IOSTheme.surface, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(active ? choice.swatch.opacity(0.45) : Color.clear, lineWidth: 0.75)
+                        )
                     }
                     .buttonStyle(.plain)
                 }
