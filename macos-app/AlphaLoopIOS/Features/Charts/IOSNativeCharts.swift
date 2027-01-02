@@ -5,9 +5,9 @@ import SwiftUI
 
 struct IOSInteractiveEquityChart: View {
     enum RangeOption: String, CaseIterable, Identifiable {
-        case d7 = "1W"
-        case d14 = "2W"
-        case d30 = "1M"
+        case d7 = "一周"
+        case d14 = "两周"
+        case d30 = "一月"
         case all = "全部"
 
         var id: String { rawValue }
@@ -77,26 +77,12 @@ struct IOSInteractiveEquityChart: View {
                 Chart(visiblePoints) { pt in
                     let val = equity(of: pt)
 
-                    AreaMark(
-                        x: .value("Date", pt.date),
-                        yStart: .value("Base", minV),
-                        yEnd: .value("Equity", val)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [trendColor.opacity(0.20), trendColor.opacity(0.0)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-
                     LineMark(
                         x: .value("Date", pt.date),
                         y: .value("Equity", val)
                     )
                     .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                     .foregroundStyle(trendColor)
 
                     if let sel = activePoint, sel.date == pt.date {
@@ -120,33 +106,28 @@ struct IOSInteractiveEquityChart: View {
                         IOSCoreHaptics.shared.chartScrubTick()
                     }
                 }
-                .frame(height: 132)
+                .frame(height: 168)
 
                 if points.count >= 8 {
-                    HStack(spacing: 20) {
+                    HStack(spacing: 22) {
                         ForEach(RangeOption.allCases) { option in
                             let active = range == option
                             Button {
                                 IOSHaptics.selection()
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                withAnimation(.easeOut(duration: 0.2)) {
                                     range = option
                                     selectedDate = nil
                                 }
                             } label: {
-                                VStack(spacing: 6) {
-                                    Text(option.rawValue)
-                                        .font(.system(size: 13, weight: active ? .semibold : .medium))
-                                        .foregroundStyle(active ? IOSTheme.text : IOSTheme.textMuted)
-                                    Rectangle()
-                                        .fill(active ? IOSTheme.text : Color.clear)
-                                        .frame(height: 2)
-                                        .clipShape(Capsule())
-                                }
+                                Text(option.rawValue)
+                                    .font(.system(size: 13, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? IOSTheme.text : IOSTheme.textMuted)
                             }
                             .buttonStyle(.plain)
                         }
                         Spacer()
                     }
+                    .padding(.top, 2)
                 }
             } else {
                 Text(L10n.zh("积累 2 日以上净值快照后自动绘制资金曲线", en: "Equity curve activates after 2+ daily snapshots"))

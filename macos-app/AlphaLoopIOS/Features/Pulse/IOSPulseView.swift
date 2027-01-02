@@ -55,7 +55,7 @@ struct IOSPulseView: View {
                 }
             }
             .padding(.horizontal, IOSSpacing.md)
-            .padding(.bottom, 36)
+            .padding(.bottom, 120)
         }
         .background(IOSTheme.background)
         .iosGlassNavigationChrome()
@@ -457,34 +457,30 @@ struct IOSPulseView: View {
     }
 
     private func positionRow(_ target: IOSPositionTarget) -> some View {
-        let sideColor = target.isShort ? env.gainDownColor : env.gainUpColor
         let pnl = target.unrealizedPnl ?? 0
         let pnlColor = env.gainColor(for: pnl)
 
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 11) {
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
                 NavigationLink(value: IOSRoute.positionDetail(target)) {
-                    HStack(spacing: 11) {
-                        IOSAssetGlyph(symbol: target.symbol, size: 36)
-
+                    HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
                                 Text(target.symbol)
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.system(size: 17, weight: .semibold))
                                     .foregroundStyle(IOSTheme.text)
                                 if let lev = target.leverage, lev > 1 {
                                     Text(String(format: "%.0f×", lev))
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(IOSTheme.textSecondary)
+                                        .font(.system(size: 12, weight: .regular))
+                                        .foregroundStyle(IOSTheme.textMuted)
                                 }
                             }
                             HStack(spacing: 4) {
                                 Text(target.sideLabel)
-                                    .foregroundStyle(sideColor)
                                 Text("· \(formatQty(target.qty)) · \(L10n.zh("均价", en: "@")) \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
-                                    .foregroundStyle(IOSTheme.textSecondary)
                             }
-                            .font(.system(size: 12))
+                            .font(.system(size: 13))
+                            .foregroundStyle(IOSTheme.textSecondary)
                             .monospacedDigit()
                             .lineLimit(1)
                         }
@@ -542,19 +538,8 @@ struct IOSPulseView: View {
                 .disabled(vm.actionInFlight)
                 .accessibilityIdentifier("quick-close-\(target.id)")
             }
-
-            if let entry = target.entryPrice, (target.stopLoss != nil || target.takeProfit != nil) {
-                IOSCompactPositionProgressBar(
-                    entry: entry,
-                    current: target.currentPrice ?? entry,
-                    stopLoss: target.stopLoss,
-                    takeProfit: target.takeProfit,
-                    side: target.isShort ? "short" : "long",
-                    upColor: env.gainUpColor
-                )
-            }
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, 14)
     }
 
     // MARK: - Pending Orders
@@ -574,23 +559,19 @@ struct IOSPulseView: View {
             ForEach(Array(vm.pendingTargets.enumerated()), id: \.element.id) { idx, target in
                 HStack(spacing: 11) {
                     NavigationLink(value: IOSRoute.positionDetail(target)) {
-                        HStack(spacing: 11) {
-                            IOSAssetGlyph(symbol: target.symbol, size: 34)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(target.symbol)
-                                    .font(IOSTheme.bodyStrong)
-                                    .foregroundStyle(IOSTheme.text)
-                                HStack(spacing: 4) {
-                                    Text(target.sideLabel)
-                                        .foregroundStyle(target.isShort ? env.gainDownColor : env.gainUpColor)
-                                    Text("· \(formatQty(target.qty)) @ \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
-                                        .foregroundStyle(IOSTheme.textSecondary)
-                                }
-                                .font(.system(size: 12))
-                                .monospacedDigit()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(target.symbol)
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(IOSTheme.text)
+                            HStack(spacing: 4) {
+                                Text(target.sideLabel)
+                                Text("· \(formatQty(target.qty)) @ \(target.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
                             }
-                            Spacer()
+                            .font(.system(size: 13))
+                            .foregroundStyle(IOSTheme.textSecondary)
+                            .monospacedDigit()
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -600,11 +581,8 @@ struct IOSPulseView: View {
                         cancelDialogTarget = target
                     } label: {
                         Text(L10n.IOS.cancelOrderShort)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 15, weight: .regular))
                             .foregroundStyle(IOSTheme.riskDanger)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(IOSTheme.riskDanger.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.actionInFlight)
@@ -625,7 +603,7 @@ struct IOSPulseView: View {
                 env.openOpportunities(segment: .signals)
             } label: {
                 HStack {
-                    Text(L10n.zh("AI 信号与市场机会", en: "AI Signals & Opportunities"))
+                    Text(L10n.zh("信号", en: "Signals"))
                         .font(IOSTheme.bodyText)
                         .foregroundStyle(IOSTheme.text)
                     Spacer()
@@ -641,21 +619,20 @@ struct IOSPulseView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(IOSTheme.textMuted)
                 }
-                .padding(.horizontal, IOSSpacing.md)
                 .padding(.vertical, 14)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("open-opportunities-row")
 
-            IOSHairlineDivider().padding(.leading, IOSSpacing.md)
+            IOSHairlineDivider()
 
             Button {
                 IOSHaptics.selection()
                 env.openOpportunities(segment: .alerts)
             } label: {
                 HStack {
-                    Text(L10n.zh("价格与条件提醒", en: "Price & Condition Alerts"))
+                    Text(L10n.zh("提醒", en: "Alerts"))
                         .font(IOSTheme.bodyText)
                         .foregroundStyle(IOSTheme.text)
                     Spacer()
@@ -663,15 +640,14 @@ struct IOSPulseView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(IOSTheme.textMuted)
                 }
-                .padding(.horizontal, IOSSpacing.md)
                 .padding(.vertical, 14)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("open-alerts-row")
         }
-        .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
-        .padding(.top, 22)
+        .padding(.top, 18)
+        .overlay(alignment: .top) { IOSHairlineDivider() }
     }
 
     // MARK: - Helpers

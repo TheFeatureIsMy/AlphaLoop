@@ -78,12 +78,9 @@ struct IOSStrategyDetailView: View {
     private var heroHeader: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(isRunning ? IOSTheme.bull : IOSTheme.textMuted)
-                    .frame(width: 7, height: 7)
                 Text(isRunning ? L10n.zh("运行中", en: "Running") : L10n.zh("已暂停", en: "Paused"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isRunning ? IOSTheme.bull : IOSTheme.textSecondary)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(IOSTheme.textSecondary)
                 Text("· \(deployment.timeframeLabel) · \(deployment.symbols.joined(separator: ", "))")
                     .font(.system(size: 13))
                     .foregroundStyle(IOSTheme.textSecondary)
@@ -215,17 +212,27 @@ struct IOSStrategyDetailView: View {
     // MARK: - Sticky Bottom Thumb-Zone Control Dock
 
     private var stickyThumbControlDock: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 18) {
+            Button {
+                showStopConfirm = true
+            } label: {
+                Text(L10n.IOS.stopBot)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(IOSTheme.riskDanger)
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+
+            Spacer(minLength: 8)
+
             Button {
                 Task { await sendControl("run-now") }
             } label: {
-                Text(L10n.zh("立即评估", en: "Evaluate"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(IOSTheme.text)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(IOSTheme.surface, in: Capsule())
+                Text(L10n.zh("评估", en: "Evaluate"))
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(IOSTheme.textSecondary)
             }
-            .buttonStyle(.iosCardPress)
+            .buttonStyle(.plain)
             .disabled(isBusy)
 
             Button {
@@ -233,32 +240,21 @@ struct IOSStrategyDetailView: View {
             } label: {
                 HStack(spacing: 6) {
                     if isBusy { ProgressView().controlSize(.small) }
-                    Text(isRunning ? L10n.zh("暂停策略", en: "Pause") : L10n.zh("启动策略", en: "Start"))
-                        .font(.system(size: 15, weight: .semibold))
+                    Text(isRunning ? L10n.zh("暂停", en: "Pause") : L10n.zh("启动", en: "Start"))
+                        .font(.system(size: 16, weight: .semibold))
                 }
                 .foregroundStyle(IOSTheme.primaryActionFg)
-                .frame(maxWidth: .infinity, minHeight: 46)
+                .padding(.horizontal, 22)
+                .frame(minHeight: 44)
                 .background(IOSTheme.primaryActionBg, in: Capsule())
-            }
-            .buttonStyle(.iosCardPress)
-            .disabled(isBusy)
-
-            Button {
-                showStopConfirm = true
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(IOSTheme.riskDanger)
-                    .frame(width: 46, height: 46)
-                    .background(IOSTheme.riskDanger.opacity(0.14), in: Circle())
             }
             .buttonStyle(.iosCardPress)
             .disabled(isBusy)
         }
         .padding(.horizontal, IOSSpacing.md)
         .padding(.top, 10)
-        .padding(.bottom, 10)
-        .background(.ultraThinMaterial)
+        .padding(.bottom, 12)
+        .background(IOSTheme.background)
         .overlay(alignment: .top) { IOSHairlineDivider() }
     }
 

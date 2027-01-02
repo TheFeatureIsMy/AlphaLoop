@@ -122,7 +122,7 @@ struct IOSGuardBarRow: View {
                     Capsule()
                         .fill(IOSTheme.surfaceElevated)
                     Capsule()
-                        .fill(isWarningOrDanger ? statusColor : IOSTheme.text)
+                        .fill(isWarningOrDanger ? statusColor : IOSTheme.textSecondary)
                         .frame(width: max(4, geo.size.width * clamped))
                 }
             }

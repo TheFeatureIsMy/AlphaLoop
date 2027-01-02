@@ -37,7 +37,7 @@ struct IOSStrategyArenaView: View {
                 }
             }
             .padding(.horizontal, IOSSpacing.md)
-            .padding(.bottom, 36)
+            .padding(.bottom, 120)
         }
         .background(IOSTheme.background)
         .iosGlassNavigationChrome()
@@ -164,7 +164,7 @@ struct IOSStrategyArenaView: View {
                 Text("\(vm.runningBotsCount)/\(vm.modeDeployments.count) \(L10n.zh("运行中", en: "Active"))")
                     .font(.system(size: 12, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(vm.runningBotsCount > 0 ? IOSTheme.bull : IOSTheme.textMuted)
+                    .foregroundStyle(IOSTheme.textSecondary)
             }
         }
         .padding(.bottom, 16)
@@ -195,7 +195,7 @@ struct IOSStrategyArenaView: View {
 
     private var deploymentsSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            IOSSectionLabel(text: L10n.zh("运行引擎", en: "Engines"))
+            IOSSectionLabel(text: L10n.zh("策略", en: "Strategies"))
                 .padding(.top, 20)
                 .padding(.bottom, 4)
 
@@ -210,31 +210,30 @@ struct IOSStrategyArenaView: View {
 
     private func deploymentRow(_ dep: IOSDeploymentItem) -> some View {
         let running = vm.isRunning(dep.status)
-        let primarySymbol = dep.symbols.first ?? dep.brokerProvider
+        let statusText = localizedBotStatus(dep.status, running: running)
+        let statusIsError = ["error", "failed"].contains(dep.status.lowercased())
         let pnl = dep.realizedPnl ?? 0
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 4) {
             NavigationLink(value: IOSRoute.strategyDetail(dep)) {
-                HStack(spacing: 11) {
-                    IOSAssetGlyph(symbol: primarySymbol, size: 36)
-
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(dep.name)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(IOSTheme.text)
                             .lineLimit(1)
 
                         HStack(spacing: 4) {
-                            Text(localizedBotStatus(dep.status, running: running))
-                                .foregroundStyle(running ? IOSTheme.bull : IOSTheme.textSecondary)
+                            Text(statusText)
+                                .foregroundStyle(statusIsError ? IOSTheme.riskDanger : IOSTheme.textSecondary)
                             Text("· \(dep.totalOrders) \(L10n.zh("笔", en: "ord"))")
                                 .foregroundStyle(IOSTheme.textSecondary)
                             if let budget = dep.capitalBudget {
-                                Text("· \(IOSTheme.formatCompactUSD(budget))")
+                                Text("· \(IOSTheme.formatUSD(budget))")
                                     .foregroundStyle(IOSTheme.textMuted)
                             }
                         }
-                        .font(.system(size: 12))
+                        .font(.system(size: 13))
                         .monospacedDigit()
                         .lineLimit(1)
                     }
@@ -256,63 +255,33 @@ struct IOSStrategyArenaView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("strategy-link-\(dep.id)")
-
-            if let lastError = dep.lastError, !lastError.isEmpty {
-                Text(lastError)
-                    .font(.system(size: 12))
-                    .foregroundStyle(IOSTheme.riskDanger)
-                    .lineLimit(2)
-            }
-
-            HStack(spacing: 8) {
+            .contextMenu {
                 Button {
                     runControl(dep: dep, action: running ? "pause" : "resume")
                 } label: {
-                    HStack(spacing: 5) {
-                        if vm.busyDeploymentId == dep.id {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(running ? L10n.IOS.pause : L10n.zh("启动", en: "Start"))
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(running ? IOSTheme.text : IOSTheme.primaryActionFg)
-                    .padding(.horizontal, 16)
-                    .frame(height: 32)
-                    .background(running ? IOSTheme.surface : IOSTheme.primaryActionBg, in: Capsule())
+                    Label(
+                        running ? L10n.IOS.pause : L10n.zh("启动", en: "Start"),
+                        systemImage: running ? "pause.circle" : "play.circle"
+                    )
                 }
-                .buttonStyle(.iosCardPress)
-                .disabled(vm.busyDeploymentId != nil)
-
                 Button {
                     runControl(dep: dep, action: "run-now")
                 } label: {
-                    Text(L10n.zh("立即评估", en: "Evaluate"))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(IOSTheme.textSecondary)
-                        .padding(.horizontal, 13)
-                        .frame(height: 32)
-                        .background(IOSTheme.surface, in: Capsule())
+                    Label(L10n.zh("立即评估", en: "Evaluate"), systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.iosCardPress)
-                .disabled(vm.busyDeploymentId != nil)
-
-                Spacer()
-
-                Menu {
-                    Button(role: .destructive) {
-                        stopConfirmDeployment = dep
-                    } label: {
-                        Label(L10n.IOS.stopBot, systemImage: "stop.circle")
-                    }
+                Button(role: .destructive) {
+                    stopConfirmDeployment = dep
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(IOSTheme.textMuted)
-                        .frame(width: 32, height: 32)
+                    Label(L10n.IOS.stopBot, systemImage: "stop.circle")
                 }
-                .disabled(vm.busyDeploymentId != nil)
             }
-            .padding(.leading, 47)
+
+            if let lastError = dep.lastError, !lastError.isEmpty {
+                Text(lastError)
+                    .font(.system(size: 13))
+                    .foregroundStyle(IOSTheme.riskDanger)
+                    .lineLimit(2)
+            }
         }
         .padding(.vertical, 14)
     }
@@ -367,9 +336,8 @@ struct IOSStrategyArenaView: View {
                     }
                 }
                 .tint(IOSTheme.textMuted)
-                .padding(.horizontal, IOSSpacing.md)
-                .padding(.vertical, 13)
-                .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+                .padding(.vertical, 14)
+                .overlay(alignment: .top) { IOSHairlineDivider() }
             }
 
             VStack(spacing: 0) {
@@ -378,7 +346,7 @@ struct IOSStrategyArenaView: View {
                     env.openOpportunities(segment: .signals)
                 } label: {
                     HStack {
-                        Text(L10n.zh("AI 信号与市场机会", en: "AI Signals & Opportunities"))
+                        Text(L10n.zh("信号", en: "Signals"))
                             .font(IOSTheme.bodyText)
                             .foregroundStyle(IOSTheme.text)
                         Spacer()
@@ -386,20 +354,19 @@ struct IOSStrategyArenaView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(IOSTheme.textMuted)
                     }
-                    .padding(.horizontal, IOSSpacing.md)
                     .padding(.vertical, 14)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
-                IOSHairlineDivider().padding(.leading, IOSSpacing.md)
+                IOSHairlineDivider()
 
                 Button {
                     IOSHaptics.selection()
                     env.selectedTab = .shield
                 } label: {
                     HStack {
-                        Text(L10n.zh("交易复盘与 21 日热力图", en: "Trade Journal & 21-Day Heatmap"))
+                        Text(L10n.zh("复盘", en: "Review"))
                             .font(IOSTheme.bodyText)
                             .foregroundStyle(IOSTheme.text)
                         Spacer()
@@ -407,13 +374,12 @@ struct IOSStrategyArenaView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(IOSTheme.textMuted)
                     }
-                    .padding(.horizontal, IOSSpacing.md)
                     .padding(.vertical, 14)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+            .overlay(alignment: .top) { IOSHairlineDivider() }
         }
         .padding(.top, 20)
     }

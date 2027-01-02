@@ -133,8 +133,9 @@ enum IOSTheme {
         let absVal = abs(value)
         let prefix = signed ? (value > 0 ? "+$" : (value < 0 ? "-$" : "$")) : (value < 0 ? "-$" : "$")
         if absVal >= 1_000_000 { return String(format: "%@%.2fM", prefix, absVal / 1_000_000) }
-        if absVal >= 10_000 { return String(format: "%@%.0f", prefix, absVal) }
-        return formatUSD(value, signed: signed)
+        let fraction: Int = absVal >= 10_000 ? 0 : 2
+        let numStr = absVal.formatted(.number.grouping(.automatic).precision(.fractionLength(fraction)))
+        return "\(prefix)\(numStr)"
     }
 
     static func formatPct(_ value: Double, signed: Bool = true) -> String {

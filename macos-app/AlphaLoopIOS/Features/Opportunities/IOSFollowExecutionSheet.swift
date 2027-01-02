@@ -35,9 +35,15 @@ struct IOSFollowExecutionSheet: View {
 
     private var isLiveChannel: Bool { env.accountMode == .live }
     private var isAShare: Bool { draft.market == "a_share" || IOSMarketInference.market(for: draft.symbol) == "a_share" }
-    private var entryPrice: Double { Double(priceText) ?? 0 }
-    private var parsedSL: Double? { Double(stopLossText).flatMap { $0 > 0 ? $0 : nil } }
-    private var parsedTP: Double? { Double(takeProfitText).flatMap { $0 > 0 ? $0 : nil } }
+    private var entryPrice: Double { Self.parseDecimal(priceText) }
+    private var parsedSL: Double? {
+        let value = Self.parseDecimal(stopLossText)
+        return value > 0 ? value : nil
+    }
+    private var parsedTP: Double? {
+        let value = Self.parseDecimal(takeProfitText)
+        return value > 0 ? value : nil
+    }
     private var effectiveSL: Double {
         parsedSL ?? (entryPrice > 0 ? entryPrice * (isShort ? 1.03 : 0.97) : 0)
     }
@@ -92,6 +98,7 @@ struct IOSFollowExecutionSheet: View {
             .background(IOSTheme.background)
             .navigationTitle(draft.symbol)
             .navigationBarTitleDisplayMode(.inline)
+            .presentationDetents([.medium, .large])
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(L10n.IOS.close) { env.dismissSheet() }
@@ -185,7 +192,7 @@ struct IOSFollowExecutionSheet: View {
             IOSHairlineDivider()
 
             ticketInputRow(
-                label: "\(L10n.IOS.stopLoss) (SL)",
+                label: L10n.IOS.stopLoss,
                 placeholder: "0.00",
                 text: $stopLossText,
                 valueColor: IOSTheme.riskDanger,
@@ -194,7 +201,7 @@ struct IOSFollowExecutionSheet: View {
             IOSHairlineDivider()
 
             ticketInputRow(
-                label: "\(L10n.IOS.takeProfit) (TP)",
+                label: L10n.IOS.takeProfit,
                 placeholder: L10n.zh("可选", en: "Optional"),
                 text: $takeProfitText,
                 valueColor: env.gainUpColor,
@@ -241,16 +248,12 @@ struct IOSFollowExecutionSheet: View {
                     .monospacedDigit()
                     .foregroundStyle(IOSTheme.text)
             }
-            HStack(spacing: 6) {
+            Picker(L10n.zh("单笔风险预算", en: "Risk Budget"), selection: $riskPct) {
                 ForEach([0.5, 1.0, 1.5, 2.0], id: \.self) { pct in
-                    monochromePill(
-                        title: String(format: "%.1f%%", pct),
-                        active: abs(riskPct - pct) < 0.01
-                    ) {
-                        riskPct = pct
-                    }
+                    Text(String(format: "%.1f%%", pct)).tag(pct)
                 }
             }
+            .pickerStyle(.segmented)
         }
         .padding(.top, 2)
     }
@@ -281,36 +284,17 @@ struct IOSFollowExecutionSheet: View {
                         .monospacedDigit()
                         .foregroundStyle(IOSTheme.text)
                 }
-                HStack(spacing: 6) {
+                Picker(L10n.IOS.leverage, selection: $leverage) {
                     ForEach([1.0, 2.0, 3.0, 5.0, 10.0], id: \.self) { lev in
-                        monochromePill(
-                            title: String(format: "%.0f×", lev),
-                            active: abs(leverage - lev) < 0.01
-                        ) {
-                            leverage = lev
-                        }
+                        Text(String(format: "%.0f×", lev)).tag(lev)
                     }
                 }
+                .pickerStyle(.segmented)
             }
         }
     }
 
-    private func monochromePill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            IOSHaptics.selection()
-            action()
-        } label: {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .monospacedDigit()
-                .frame(maxWidth: .infinity, minHeight: 34)
-                .background(active ? IOSTheme.primaryActionBg : IOSTheme.card, in: Capsule())
-                .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Apple Pay Style Sizing Summary Card
+    // MARK: - Sizing summary
 
     private var sizingSummaryCard: some View {
         VStack(spacing: 8) {
@@ -322,9 +306,7 @@ struct IOSFollowExecutionSheet: View {
                 summaryRow(L10n.zh("预期盈亏比", en: "Reward / Risk"), String(format: "%.2f×", rr), valueColor: env.gainUpColor)
             }
         }
-        .padding(.horizontal, IOSSpacing.md)
-        .padding(.vertical, 14)
-        .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+        .padding(.vertical, 8)
     }
 
     private func summaryRow(_ label: String, _ value: String, valueColor: Color = IOSTheme.text) -> some View {
@@ -522,9 +504,11 @@ struct IOSFollowExecutionSheet: View {
     }
 
     private static func inputString(_ value: Double) -> String {
-        if value >= 1000 { return String(format: "%.2f", value) }
-        if value >= 1 { return String(format: "%.4f", value) }
-        return String(format: "%.6f", value)
+        IOSTheme.formatPrice(value)
+    }
+
+    private static func parseDecimal(_ raw: String) -> Double {
+        Double(raw.replacingOccurrences(of: ",", with: "").replacingOccurrences(of: " ", with: "")) ?? 0
     }
 }
 

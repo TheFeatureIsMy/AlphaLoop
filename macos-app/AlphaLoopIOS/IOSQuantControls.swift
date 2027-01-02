@@ -175,29 +175,31 @@ struct IOSSlideToEmergencyStopView: View {
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(IOSTheme.riskDanger.opacity(isLocked ? 0.18 : 0.10))
+                    .fill(IOSTheme.surface)
+                Capsule()
+                    .strokeBorder(IOSTheme.hairline, lineWidth: 0.5)
 
                 Capsule()
-                    .fill(IOSTheme.riskDanger.opacity(0.14 + progress * 0.28))
-                    .frame(width: thumbSize + 8 + clamped)
+                    .fill(IOSTheme.riskDanger.opacity(0.18 + progress * 0.55))
+                    .frame(width: progress > 0.02 ? thumbSize + 8 + clamped : 0)
 
                 Text(
                     isLocked
-                        ? L10n.zh("全局熔断锁定中", en: "Emergency Stop Locked")
-                        : (isBusy ? L10n.zh("正在执行熔断…", en: "Stopping…") : L10n.zh("滑动触发紧急熔断与停机", en: "Slide for Emergency Stop"))
+                        ? L10n.zh("熔断已锁定", en: "Halted")
+                        : (isBusy ? L10n.zh("正在停机", en: "Stopping") : L10n.zh("滑动熔断", en: "Slide to halt"))
                 )
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(isLocked ? IOSTheme.riskDanger : IOSTheme.text.opacity(max(0.25, 1.0 - progress * 0.9)))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(isLocked || progress > 0.45 ? IOSTheme.riskDanger : IOSTheme.textSecondary)
                 .frame(maxWidth: .infinity)
-                .padding(.leading, thumbSize * 0.45)
+                .padding(.leading, thumbSize * 0.35)
 
                 Circle()
-                    .fill(isLocked ? IOSTheme.textMuted : IOSTheme.riskDanger)
+                    .fill(isLocked ? IOSTheme.surfaceElevated : IOSTheme.primaryActionBg)
                     .frame(width: thumbSize, height: thumbSize)
                     .overlay(
-                        Image(systemName: isBusy ? "hourglass" : (isLocked ? "lock.fill" : "chevron.right.2"))
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(Color.white)
+                        Image(systemName: isBusy ? "hourglass" : (isLocked ? "lock.fill" : "chevron.right"))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(isLocked ? IOSTheme.textMuted : IOSTheme.primaryActionFg)
                     )
                     .offset(x: 4 + clamped)
                     .gesture(

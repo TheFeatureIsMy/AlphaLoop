@@ -42,7 +42,7 @@ struct IOSOpportunitiesView: View {
             }
             .padding(.horizontal, IOSSpacing.md)
             .padding(.top, IOSSpacing.xs)
-            .padding(.bottom, 36)
+            .padding(.bottom, 120)
         }
         .background(IOSTheme.background)
         .iosGlassNavigationChrome()
@@ -175,9 +175,9 @@ struct IOSOpportunitiesView: View {
                     HStack(spacing: 6) {
                         Text("\(L10n.zh("入场", en: "Entry")) \(signal.entryPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
                         Text("·")
-                        Text("SL \(signal.stopLoss.map { IOSTheme.formatPrice($0) } ?? "—")")
+                        Text("\(L10n.IOS.stopLoss) \(signal.stopLoss.map { IOSTheme.formatPrice($0) } ?? "—")")
                         Text("·")
-                        Text("TP \(signal.takeProfit.map { IOSTheme.formatPrice($0) } ?? "—")")
+                        Text("\(L10n.IOS.takeProfit) \(signal.takeProfit.map { IOSTheme.formatPrice($0) } ?? "—")")
                         if let rrText {
                             Text("·")
                             Text(rrText).foregroundStyle(env.gainUpColor)
@@ -194,39 +194,33 @@ struct IOSOpportunitiesView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("signal-link-\(signal.id)")
 
-            HStack(spacing: 8) {
+            HStack(spacing: 20) {
                 Button {
                     IOSHaptics.selection()
                     env.present(.follow(IOSFollowDraft.fromSignal(signal)))
                 } label: {
                     Text(L10n.IOS.follow)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(IOSTheme.primaryActionFg)
-                        .padding(.horizontal, 18)
-                        .frame(height: 34)
-                        .background(IOSTheme.primaryActionBg, in: Capsule())
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
                 }
-                .buttonStyle(.iosCardPress)
+                .buttonStyle(.plain)
                 .disabled(vm.actionBusy)
 
                 Button {
                     Task {
                         if await vm.observePaper(signal) {
                             env.portfolioRevision += 1
-                            env.showToast(L10n.zh("已加入模拟观察仓", en: "Added to paper watch"))
+                            env.showToast(L10n.zh("已加入模拟观察", en: "Added to paper watch"))
                         } else {
                             IOSHaptics.warning()
                         }
                     }
                 } label: {
                     Text(L10n.IOS.observePaper)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(IOSTheme.text)
-                        .padding(.horizontal, 13)
-                        .frame(height: 34)
-                        .background(IOSTheme.surface, in: Capsule())
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
-                .buttonStyle(.iosCardPress)
+                .buttonStyle(.plain)
                 .disabled(vm.actionBusy)
 
                 Spacer()
