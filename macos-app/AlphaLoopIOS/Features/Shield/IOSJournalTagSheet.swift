@@ -199,8 +199,8 @@ struct IOSJournalTagSheet: View {
 
         do {
             let trimmedSetup = setupTag.trimmingCharacters(in: .whitespacesAndNewlines)
-            try await IOSJournalAPI(client: env.client).updateTradeTags(
-                tradeId: trade.id,
+            _ = try await IOSJournalAPI(client: env.client).upsertTag(
+                trade: trade,
                 setupTag: trimmedSetup.isEmpty ? nil : trimmedSetup,
                 mistakeTags: Array(selectedMistakes).sorted(),
                 notes: notesText.trimmingCharacters(in: .whitespacesAndNewlines)
