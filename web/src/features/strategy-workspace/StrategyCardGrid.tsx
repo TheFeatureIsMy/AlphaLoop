@@ -4,6 +4,8 @@ import { Cpu, History, PlayCircle, Rocket, Trash2 } from "lucide-react";
 import SpotlightCard from "@/components/SpotlightCard";
 import { CyberDepthCard } from "@/components/shell/CyberDepthCard";
 import { useStrategyWorkspace } from "@/lib/hooks";
+import { formatDrawdownPct, formatSignedPct, numOrNull, signedTone } from "@/lib/format";
+import { countPassedReadinessSummary, readinessLadderLabel } from "@/lib/readinessStatus";
 import { statusTone } from "@/lib/statusTone";
 import { useTheme } from "@/theme/ThemeProvider";
 import { cn } from "@/lib/utils";
@@ -17,14 +19,6 @@ export interface StrategyCardBrief {
 
 export type WorkspaceTab = "studio" | "canvas" | "validation" | "backtest" | "dryrun" | "versions" | "publish";
 export type StrategyViewMode = "table" | "cards";
-
-const GRAND_LABEL: Record<string, string> = {
-  not_live: "未就绪",
-  needs_config: "待配置",
-  needs_validation: "待验证",
-  paper_passed: "模拟通过",
-  ready_for_live: "可实盘",
-};
 
 const TYPE_LABEL: Record<string, string> = {
   rule_dsl: "可视化规则",
@@ -62,14 +56,24 @@ function useStrategyMetrics(strategyId: string) {
   const latest = versions[0];
   const dsl = (latest?.rule_dsl as Record<string, unknown> | undefined) ?? undefined;
   const readiness = w?.readiness as Record<string, unknown> | undefined;
-  const passed = Number(readiness?.passed_count ?? 0);
-  const total = Number(readiness?.total ?? 11);
+  const counts = countPassedReadinessSummary(readiness);
   const grand = String(readiness?.grand_status ?? "");
   const backtests = (w?.recent_backtests as Record<string, unknown>[] | undefined) ?? [];
-  const bt = backtests[0];
+  // The newest run is often still pending or failed, and such a run carries no metrics at all;
+  // the headline figures must come from the newest run that actually measured a return.
+  const bt = backtests.find((b) => numOrNull(b.total_return) != null);
   const versionNo = latest ? String(latest.version_no ?? "1") : "1";
-  const pct = total > 0 ? Math.round((passed / total) * 100) : 0;
-  return { versionNo, passed, total, grand, pct, bt, backtests, dsl };
+  return {
+    versionNo,
+    passed: counts.passed,
+    total: counts.total,
+    readinessKnown: counts.known,
+    grand,
+    pct: counts.pct,
+    bt,
+    backtests,
+    dsl,
+  };
 }
 
 function MiniReturnSpark({
@@ -83,8 +87,8 @@ function MiniReturnSpark({
   const vals = [...backtests]
     .slice(0, 10)
     .reverse()
-    .map((b) => Number(b.total_return ?? 0))
-    .filter((n) => Number.isFinite(n));
+    .map((b) => numOrNull(b.total_return))
+    .filter((n): n is number => n != null);
   if (vals.length === 0) {
     return (
       <div className={cn("flex items-center text-[11.5px] text-text-3", wide ? "h-11" : "h-6")}>
@@ -131,7 +135,7 @@ function StrategyTableRow({
   onOpen: (id: string, tab: WorkspaceTab) => void;
   onDelete?: (strategy: StrategyCardBrief) => void;
 }) {
-  const { versionNo, passed, total, grand, pct, bt, backtests } = useStrategyMetrics(strategy.id);
+  const { versionNo, passed, total, readinessKnown, grand, pct, bt, backtests } = useStrategyMetrics(strategy.id);
   const open = (tab: WorkspaceTab) => (e: MouseEvent) => {
     e.stopPropagation();
     onOpen(strategy.id, tab);
@@ -183,17 +187,17 @@ function StrategyTableRow({
             <div
               className="h-full rounded-full transition-[width] duration-500"
               style={{
-                width: `${pct}%`,
+                width: `${readinessKnown ? pct : 0}%`,
                 background: pct >= 80 ? "var(--bull)" : "var(--accent)",
               }}
             />
           </div>
           <span className="tnum font-mono text-[12px] font-medium text-text-2">
-            {passed}/{total}
+            {readinessKnown ? `${passed}/${total}` : "—/—"}
           </span>
           {grand && (
             <span className="hidden text-[12px] text-text-3 2xl:inline">
-              {GRAND_LABEL[grand] ?? grand}
+              {readinessLadderLabel(grand)}
             </span>
           )}
         </div>
@@ -205,9 +209,17 @@ function StrategyTableRow({
 
       <td className="whitespace-nowrap px-3 py-4 text-right font-display text-[14.5px] font-bold">
         {ret != null ? (
-          <span className={cn("tnum", ret >= 0 ? "text-bull" : "text-bear")}>
-            {ret >= 0 ? "+" : ""}
-            {ret.toFixed(2)}%
+          <span
+            className={cn(
+              "tnum",
+              signedTone(ret, 2) === "bull"
+                ? "text-bull"
+                : signedTone(ret, 2) === "bear"
+                  ? "text-bear"
+                  : "text-text-2"
+            )}
+          >
+            {formatSignedPct(ret, 2)}
           </span>
         ) : (
           <span className="text-[12.5px] font-medium text-accent-text">去回测</span>
@@ -224,7 +236,9 @@ function StrategyTableRow({
 
       <td className="whitespace-nowrap px-3 py-4 text-right font-mono text-[13px] font-medium">
         {mdd != null ? (
-          <span className="tnum text-bear">{mdd.toFixed(1)}%</span>
+          <span className={cn("tnum", signedTone(-Math.abs(mdd), 1) === "bear" ? "text-bear" : "text-text-2")}>
+            {formatDrawdownPct(mdd, 1)}
+          </span>
         ) : (
           <span className="text-text-3">—</span>
         )}
@@ -287,7 +301,7 @@ function StrategyCard({
   onDelete?: (strategy: StrategyCardBrief) => void;
 }) {
   const { isCyber } = useTheme();
-  const { versionNo, passed, total, grand, pct, bt, backtests, dsl } = useStrategyMetrics(strategy.id);
+  const { versionNo, passed, total, readinessKnown, grand, pct, bt, backtests, dsl } = useStrategyMetrics(strategy.id);
   const open = (tab: WorkspaceTab) => (e: MouseEvent) => {
     e.stopPropagation();
     onOpen(strategy.id, tab);
@@ -343,11 +357,14 @@ function StrategyCard({
               <div
                 className={cn(
                   "tnum mt-1.5 font-display text-[34px] font-extrabold leading-none tracking-[-0.04em]",
-                  ret >= 0 ? "text-bull" : "text-bear"
+                  signedTone(ret, 2) === "bull"
+                    ? "text-bull"
+                    : signedTone(ret, 2) === "bear"
+                      ? "text-bear"
+                      : "text-text-2"
                 )}
               >
-                {ret >= 0 ? "+" : ""}
-                {ret.toFixed(2)}%
+                {formatSignedPct(ret, 2)}
               </div>
             </div>
             <MiniReturnSpark backtests={backtests} wide />
@@ -362,8 +379,17 @@ function StrategyCard({
             </div>
             <div>
               <div className="volt-eyebrow">最大回撤</div>
-              <div className="tnum mt-1 font-display text-[15px] font-extrabold text-bear">
-                {mdd != null ? `${mdd.toFixed(1)}%` : "—"}
+              <div
+                className={cn(
+                  "tnum mt-1 font-display text-[15px] font-extrabold",
+                  mdd == null
+                    ? "text-text-3"
+                    : signedTone(-Math.abs(mdd), 1) === "bear"
+                      ? "text-bear"
+                      : "text-text-2"
+                )}
+              >
+                {formatDrawdownPct(mdd, 1)}
               </div>
             </div>
           </div>
@@ -389,11 +415,11 @@ function StrategyCard({
       {/* VOLT Electric Readiness Bar */}
       <div className="mt-4 flex items-center gap-3">
         <div className="volt-bar flex-1">
-          <i className="volt-bar-fill" style={{ width: `${Math.max(4, pct)}%` }} />
+          <i className="volt-bar-fill" style={{ width: `${readinessKnown ? Math.max(4, pct) : 0}%` }} />
         </div>
         <span className="tnum font-mono text-[11px] font-semibold text-text-2">
-          {passed}/{total}
-          {grand ? ` · ${GRAND_LABEL[grand] ?? grand}` : ""}
+          {readinessKnown ? `${passed}/${total}` : "—/—"}
+          {grand ? ` · ${readinessLadderLabel(grand)}` : ""}
         </span>
       </div>
 

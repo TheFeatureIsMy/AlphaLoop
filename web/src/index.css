@@ -31,10 +31,23 @@
   --popover: #16161c;
   --surface-hover: #1b1d25;
   --surface-active: #1f2312;
+  /* Opaque plates for pinned table columns/headers: they overlay cells scrolling beneath them. */
+  --pinned-plate: #111216;
+  --pinned-header: #171920;
+  /* Row tints repainted over the opaque plate, so the pin edge shows no seam against the row. */
+  --row-hover-tint: linear-gradient(
+    color-mix(in srgb, var(--surface-hover) 70%, transparent),
+    color-mix(in srgb, var(--surface-hover) 70%, transparent)
+  );
+  --row-selected-tint: linear-gradient(
+    color-mix(in srgb, var(--accent-soft) 45%, transparent),
+    color-mix(in srgb, var(--accent-soft) 45%, transparent)
+  );
 
   --text: #f4f4f5;
   --text-2: #a1a1aa;
-  --text-3: #71717a;
+  /* Muted labels must stay readable: 4.8:1 on --surface-2, 5.2:1 on --card (WCAG AA). */
+  --text-3: #86868f;
 
   --border: #23252e;
   --border-hover: #363a47;
@@ -67,7 +80,7 @@
   --info: #38bdf8;
   --violet: #8b7cff;
   --on-bull: #0a0a0c;
-  --on-bear: #ffffff;
+  --on-bear: #0a0a0c;
 
   /* Active Nav: Calm Elevated Slate Pill + Subtle Electric Lime Accent (Reserve Solid Volt for Primary CTAs) */
   --nav-sel: #22232b;
@@ -105,10 +118,23 @@
   --popover: #111318;
   --surface-hover: rgba(255, 255, 255, 0.075);
   --surface-active: rgba(0, 255, 157, 0.11);
+  /*
+   * The backdrop behind a glass card drifts by a few levels across its height, so the plate is tuned
+   * to the median of it: measured within 7 levels of the row at both ends, against 19 for a plate
+   * that merely matched the card token.
+   */
+  --pinned-plate: rgb(16, 16, 30);
+  --pinned-header: #11151b;
+  /* Mirrors the row hover tint over the plate: the cyber row rule replaces surface-hover. */
+  --row-hover-tint: linear-gradient(rgba(0, 255, 157, 0.025), rgba(0, 255, 157, 0.025));
+  --row-selected-tint: linear-gradient(
+    color-mix(in srgb, var(--accent-soft) 45%, transparent),
+    color-mix(in srgb, var(--accent-soft) 45%, transparent)
+  );
 
   --text: #fafafa;
   --text-2: #a1a1aa;
-  --text-3: #71717a;
+  --text-3: #86868f;
 
   --border: rgba(255, 255, 255, 0.11);
   --border-hover: rgba(0, 255, 157, 0.3);
@@ -141,7 +167,7 @@
   --info: #00c2ff;
   --violet: #a855f7;
   --on-bull: #0a0a0a;
-  --on-bear: #ffffff;
+  --on-bear: #0a0a0a;
 
   /* Nav Active: Translucent Emerald Glass Tint + Emerald Ink */
   --nav-sel: rgba(0, 255, 157, 0.1);
@@ -167,7 +193,7 @@
   --bull-soft: rgba(255, 77, 109, 0.14);
   --bear: #3df584;
   --bear-soft: rgba(61, 245, 132, 0.14);
-  --on-bull: #ffffff;
+  --on-bull: #0a0a0c;
   --on-bear: #0a0a0c;
 }
 [data-palette="cyber"][data-polarity="cn"] {
@@ -175,7 +201,7 @@
   --bull-soft: rgba(255, 59, 59, 0.1);
   --bear: #00ff9d;
   --bear-soft: rgba(0, 255, 157, 0.1);
-  --on-bull: #ffffff;
+  --on-bull: #0a0a0a;
   --on-bear: #0a0a0a;
 }
 
@@ -424,7 +450,9 @@ a {
 
 /* Glowing Status LED Dot (Radar Ping in Cyber, Breathing Pulse in Volt) */
 .volt-led,
-.volt-led-bull {
+.volt-led-bull,
+.volt-led-warn,
+.volt-led-bear {
   position: relative;
   display: inline-block;
   width: 6px;
@@ -444,16 +472,32 @@ a {
   box-shadow: 0 0 10px var(--bull);
   animation: volt-pulse 2.2s ease-in-out infinite;
 }
+.volt-led-warn {
+  background: var(--warn);
+  color: var(--warn);
+  box-shadow: 0 0 10px var(--warn);
+  animation: volt-pulse 2.2s ease-in-out infinite;
+}
+.volt-led-bear {
+  background: var(--bear);
+  color: var(--bear);
+  box-shadow: 0 0 10px var(--bear);
+  animation: volt-pulse 1.1s ease-in-out infinite;
+}
 @keyframes volt-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
 [data-palette="cyber"] .volt-led,
-[data-palette="cyber"] .volt-led-bull {
+[data-palette="cyber"] .volt-led-bull,
+[data-palette="cyber"] .volt-led-warn,
+[data-palette="cyber"] .volt-led-bear {
   animation: none;
 }
 [data-palette="cyber"] .volt-led::after,
-[data-palette="cyber"] .volt-led-bull::after {
+[data-palette="cyber"] .volt-led-bull::after,
+[data-palette="cyber"] .volt-led-warn::after,
+[data-palette="cyber"] .volt-led-bear::after {
   content: "";
   position: absolute;
   inset: -2px;
@@ -732,7 +776,8 @@ a {
   container-type: inline-size;
   overflow-x: auto;
   scrollbar-gutter: stable;
-  scroll-padding-top: 48px;
+  /* Keeps a keyboard-focused row clear of the pinned header row. */
+  scroll-padding-top: 44px;
 }
 main {
   scroll-padding-top: 56px;
@@ -741,6 +786,11 @@ main {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/*
+ * Every pinned plate overlays cells that scroll beneath it, so it must be opaque. The glass palette
+ * ships translucent surface tokens, hence the dedicated opaque plates plus an overlay layer for the
+ * row tints instead of a translucent background.
+ */
 .matrix-table thead th {
   position: sticky;
   top: 0;
@@ -750,37 +800,110 @@ main {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   white-space: nowrap;
-  background: var(--surface-elevated);
+  background: var(--pinned-header);
   border-bottom: 1px solid var(--border);
 }
 .matrix-table .sticky-col {
   position: sticky;
   left: 0;
   z-index: 3;
-  background: var(--card);
-}
-[data-palette="cyber"] .matrix-table .sticky-col {
-  background: var(--surface-elevated);
+  background: var(--pinned-plate);
 }
 .matrix-table thead th.sticky-col {
   z-index: 5;
-  background: var(--surface-elevated);
+  background: var(--pinned-header);
 }
 .matrix-table tr:hover .sticky-col {
-  background: var(--surface-hover);
-}
-[data-palette="cyber"] .matrix-table tr:hover .sticky-col {
-  background: #171c1b;
+  background-color: var(--pinned-plate);
+  background-image: var(--row-hover-tint);
 }
 [data-palette="cyber"] .matrix-table tbody tr:hover {
   background: rgba(0, 255, 157, 0.025);
 }
 .matrix-table tr[data-selected="true"] .sticky-col {
-  background: color-mix(in srgb, var(--accent-soft) 65%, var(--card));
+  background-color: var(--pinned-plate);
+  background-image: var(--row-selected-tint);
+}
+/*
+ * The row focus ring has to sit above the opaque pinned plates and above the collapsed row border,
+ * and an outline on the row cannot: both paint over it. So the ring is drawn on the cells instead.
+ */
+.matrix-table tbody tr:focus-visible {
+  --row-ring: color-mix(in srgb, var(--accent) 65%, transparent);
+  outline: none;
+}
+.matrix-table tbody tr:focus-visible > td {
+  box-shadow: inset 0 2px 0 0 var(--row-ring), inset 0 -2px 0 0 var(--row-ring);
+}
+.matrix-table tbody tr:focus-visible > td:first-child {
+  box-shadow: inset 2px 0 0 0 var(--row-ring), inset 0 2px 0 0 var(--row-ring),
+    inset 0 -2px 0 0 var(--row-ring);
+}
+.matrix-table tbody tr:focus-visible > td:last-child {
+  box-shadow: inset -2px 0 0 0 var(--row-ring), inset 0 2px 0 0 var(--row-ring),
+    inset 0 -2px 0 0 var(--row-ring);
+}
+/*
+ * The row actions pin to the right edge so the primary action stays reachable without a horizontal
+ * scroll. The plate hides the columns scrolled under it; the hairline separates it and the soft
+ * shadow signals that content continues beneath it, without shifting the layout.
+ */
+@container (min-width: 640px) {
+  .matrix-table .sticky-actions {
+    position: sticky;
+    right: 0;
+    z-index: 3;
+    background: var(--pinned-plate);
+    box-shadow: -1px 0 0 var(--border), -12px 0 14px -10px rgba(0, 0, 0, 0.45);
+  }
+  .matrix-table thead th.sticky-actions {
+    z-index: 5;
+    background: var(--pinned-header);
+  }
+  .matrix-table tr:hover .sticky-actions {
+    background-color: var(--pinned-plate);
+    background-image: var(--row-hover-tint);
+  }
+  .matrix-table tr[data-selected="true"] .sticky-actions {
+    background-color: var(--pinned-plate);
+    background-image: var(--row-selected-tint);
+  }
+  .matrix-table tbody tr:focus-visible .sticky-actions {
+    box-shadow: inset -2px 0 0 0 var(--row-ring), inset 0 2px 0 0 var(--row-ring),
+      inset 0 -2px 0 0 var(--row-ring), -1px 0 0 var(--border),
+      -12px 0 14px -10px rgba(0, 0, 0, 0.45);
+  }
 }
 @container (max-width: 560px) {
   .matrix-table .col-optional {
     display: none;
+  }
+}
+/*
+ * The sector column is the widest and the least load-bearing, so it only earns a slot once the
+ * table can hold every column without a horizontal scroll; below that it would sit half-covered
+ * behind the pinned action plate.
+ */
+@container (max-width: 1000px) {
+  .matrix-table .col-wide {
+    display: none;
+  }
+}
+/*
+ * The allocation tiles only earn a 3-up row once the card can hold the longest value (a seven-figure
+ * cash balance) without clipping it; a narrower rail pairs them, and the narrowest stacks them.
+ */
+.risk-tiles {
+  container-type: inline-size;
+}
+@container (min-width: 260px) {
+  .risk-tiles-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (min-width: 340px) {
+  .risk-tiles-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -838,6 +961,8 @@ textarea.bg-transparent:focus-visible {
   .volt-tape-track,
   .volt-led,
   .volt-led-bull,
+  .volt-led-warn,
+  .volt-led-bear,
   .cyber-blink,
   [data-theme-transition] * {
     transition-duration: 0.01ms !important;
@@ -846,6 +971,15 @@ textarea.bg-transparent:focus-visible {
   }
   .cyber-noise-overlay,
   .cyber-grid-overlay {
+    display: none !important;
+  }
+  /* A stopped marquee must not hide telemetry: drop the seamless-loop duplicate and let the
+     remaining pass scroll, so every segment stays reachable without motion. */
+  .volt-tape {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .volt-tape-dup {
     display: none !important;
   }
   button:active:not(:disabled),

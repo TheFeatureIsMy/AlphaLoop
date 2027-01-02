@@ -230,19 +230,51 @@ def filter_items_by_sector(items: list[dict[str, Any]], sector_id: str | None) -
     ]
 
 
+def _figure_known(row: dict[str, Any], key: str) -> bool:
+    """Whether a snapshot figure was actually published.
+
+    An absent flag means a producer that never flagged the figure, so it counts as known;
+    only an explicit ``False`` marks a placeholder.
+    """
+    return row.get(key) is not False
+
+
+def _volume_ratio_known(row: dict[str, Any]) -> bool:
+    """Whether a row's ``volume_ratio`` was derived from published inputs.
+
+    Producers estimate the ratio from the 24h change and range, so it is a placeholder whenever
+    either input was never published.
+    """
+    if row.get("volume_ratio") is None:
+        return False
+    return _figure_known(row, "change_24h_known") and _figure_known(row, "range_24h_pct_known")
+
+
 def compute_breadth_and_heatmap(items: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Compute cross-market breadth statistics and sector rotation heatmap."""
     enriched = enrich_items_with_sector(items)
     total = len(enriched)
-    adv = sum(1 for it in enriched if float(it.get("change_24h_pct") or 0.0) > 0.05)
-    dec = sum(1 for it in enriched if float(it.get("change_24h_pct") or 0.0) < -0.05)
-    flat = max(0, total - adv - dec)
+    # A ticker that published no 24h change is not "unchanged": counting its placeholder 0.0
+    # would claim a flat market and drag the average toward zero.
+    known_change = [it for it in enriched if _figure_known(it, "change_24h_known")]
+    unknown_change = total - len(known_change)
+    adv = sum(1 for it in known_change if float(it.get("change_24h_pct") or 0.0) > 0.05)
+    dec = sum(1 for it in known_change if float(it.get("change_24h_pct") or 0.0) < -0.05)
+    unchanged = max(0, len(known_change) - adv - dec)
+    # An empty universe has no ratio / average / volume to report: null means
+    # "unknown", while 0.0 would read as "no advancers" / "no volume".
     avg_chg = (
-        round(sum(float(it.get("change_24h_pct") or 0.0) for it in enriched) / total, 2)
-        if total
-        else 0.0
+        round(sum(float(it.get("change_24h_pct") or 0.0) for it in known_change) / len(known_change), 2)
+        if known_change
+        else None
     )
-    total_vol = round(sum(float(it.get("quote_volume_24h") or 0.0) for it in enriched), 2)
+    known_volume = [it for it in enriched if _figure_known(it, "quote_volume_24h_known")]
+    unknown_volume = total - len(known_volume)
+    total_vol = (
+        round(sum(float(it.get("quote_volume_24h") or 0.0) for it in known_volume), 2)
+        if known_volume
+        else None
+    )
 
     groups: dict[str, dict[str, Any]] = {}
     for it in enriched:
@@ -266,11 +298,26 @@ def compute_breadth_and_heatmap(items: list[dict[str, Any]]) -> tuple[dict[str, 
         n = len(rows)
         if n == 0:
             continue
-        sec_adv = sum(1 for r in rows if float(r.get("change_24h_pct") or 0.0) > 0.05)
-        sec_dec = sum(1 for r in rows if float(r.get("change_24h_pct") or 0.0) < -0.05)
-        sec_avg = round(sum(float(r.get("change_24h_pct") or 0.0) for r in rows) / n, 2)
-        sec_vol = round(sum(float(r.get("quote_volume_24h") or 0.0) for r in rows), 2)
-        sec_vr = round(sum(float(r.get("volume_ratio") or 1.0) for r in rows) / n, 2)
+        rows_known = [r for r in rows if _figure_known(r, "change_24h_known")]
+        sec_adv = sum(1 for r in rows_known if float(r.get("change_24h_pct") or 0.0) > 0.05)
+        sec_dec = sum(1 for r in rows_known if float(r.get("change_24h_pct") or 0.0) < -0.05)
+        # Stays numeric for strict clients and for the sort below; `avg_change_known` says
+        # whether it is a measurement or a placeholder.
+        sec_avg = (
+            round(sum(float(r.get("change_24h_pct") or 0.0) for r in rows_known) / len(rows_known), 2)
+            if rows_known
+            else 0.0
+        )
+        rows_vol_known = [r for r in rows if _figure_known(r, "quote_volume_24h_known")]
+        sec_vol = round(sum(float(r.get("quote_volume_24h") or 0.0) for r in rows_vol_known), 2)
+        # A member whose 24h change or range was never published contributes a placeholder ratio;
+        # averaging it in would present an estimate nobody measured as a sector reading.
+        rows_vr_known = [r for r in rows if _volume_ratio_known(r)]
+        sec_vr = (
+            round(sum(float(r.get("volume_ratio") or 0.0) for r in rows_vr_known) / len(rows_vr_known), 2)
+            if rows_vr_known
+            else 0.0
+        )
         sorted_leaders = sorted(
             rows,
             key=lambda x: float(x.get("score") if x.get("score") is not None else x.get("change_24h_pct") or 0.0),
@@ -284,14 +331,22 @@ def compute_breadth_and_heatmap(items: list[dict[str, Any]]) -> tuple[dict[str, 
                 "count": n,
                 "advancers": sec_adv,
                 "decliners": sec_dec,
+                "unknown": n - len(rows_known),
                 "avg_change_pct": sec_avg,
+                "avg_change_known": bool(rows_known),
                 "total_volume_24h": sec_vol,
+                "volume_unknown": n - len(rows_vol_known),
                 "avg_volume_ratio": sec_vr,
+                # Same contract as `avg_change_known`: the number stays numeric for strict clients
+                # and for the sort, the flag says whether it is a measurement or a placeholder.
+                "avg_volume_ratio_known": bool(rows_vr_known),
+                "volume_ratio_unknown": n - len(rows_vr_known),
                 "leaders": [
                     {
                         "symbol": str(r.get("symbol") or ""),
                         "price": float(r.get("price") or 0.0),
                         "change_24h_pct": float(r.get("change_24h_pct") or 0.0),
+                        "change_24h_known": _figure_known(r, "change_24h_known"),
                         "volume_ratio": float(r.get("volume_ratio") or 1.0),
                     }
                     for r in sorted_leaders[:4]
@@ -305,10 +360,16 @@ def compute_breadth_and_heatmap(items: list[dict[str, Any]]) -> tuple[dict[str, 
         "total": total,
         "advancers": adv,
         "decliners": dec,
-        "flat": flat,
-        "adv_ratio_pct": round((adv / total) * 100.0, 1) if total else 0.0,
+        # Canonical key names: the client contract decodes `unchanged` /
+        # `advance_ratio_pct` (no duplicate aliases are emitted).
+        "unchanged": unchanged,
+        "unknown": unknown_change,
+        # The denominator is the measured universe: a ticker that never published a 24h change is
+        # not a non-advancer, so counting it would understate the ratio.
+        "advance_ratio_pct": round((adv / len(known_change)) * 100.0, 1) if known_change else None,
         "avg_change_pct": avg_chg,
         "total_volume_24h": total_vol,
+        "volume_unknown": unknown_volume,
         "top_sector": top_sec,
     }
     return breadth, heatmap

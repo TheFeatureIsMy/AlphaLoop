@@ -97,6 +97,8 @@ def test_batch2_news_adapters_registered_and_feeds():
     assert cls_feed is not None
     assert cls_feed["post_count"] == 1
     assert "央行" in cls_feed["items"][0]["title"]
+    # The row published `ctime`; the item must carry that instant rather than the fetch time.
+    assert cls_feed["items"][0]["published_at"] == "2024-11-30T20:53:20+00:00"
 
     # 2. finnhub
     with patch(

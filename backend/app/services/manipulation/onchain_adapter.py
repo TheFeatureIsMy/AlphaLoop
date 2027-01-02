@@ -20,6 +20,9 @@ class OnchainSnapshot:
     dex_volume_24h: float = 0.0           # DEX trading volume in USD
     contract_interactions: int = 0        # smart contract calls (transfers, approvals)
     data_quality: float = 0.60
+    # Metrics no upstream published for this snapshot. The numeric defaults above stay in place so
+    # the shape does not change, but a consumer must not read a placeholder as a measurement.
+    unmeasured: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()

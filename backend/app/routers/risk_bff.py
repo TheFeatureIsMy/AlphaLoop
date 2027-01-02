@@ -4,7 +4,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic import BaseModel as BaseModel
 from fastapi.responses import JSONResponse
 
@@ -12,7 +12,7 @@ from app.schemas.risk_bff import (
     RiskOverviewResponse, RiskGuard,
     StopProtectionResponse, PositionStop, StopLevel,
     CircuitBreakersResponse, CircuitBreakerRecord,
-    RiskRulesResponse, ResolveResponse,
+    EnforcedRiskLimits, RiskRulesResponse, ResolveResponse,
 )
 from app.schemas.common import AvailableAction
 from sqlalchemy import select
@@ -26,12 +26,27 @@ from app.security.deps import (
     require_trader_role,
 )
 
-from app.services.account_risk_firewall import AccountRiskFirewall
+from app.services.account_risk_firewall import AccountRiskFirewall, policy_from_rules
 from app.services.risk_rules_service import RiskRulesService
 from app.utils import hash_string
 
 router = APIRouter(prefix="/api/risk", tags=["risk-bff"])
 logger = logging.getLogger(__name__)
+
+
+async def _emergency_locked(tenant_id: int | None) -> bool | None:
+    """Genuine entry-blocking lock state (manual block / emergency stop / kill switch).
+
+    Returns None when it cannot be determined — "unknown" is never reported as
+    "not locked".  Note this is *not* the live-readiness status: a strategy that
+    is merely not live-ready is not emergency locked.
+    """
+    try:
+        account_id = f"tenant:{tenant_id}" if tenant_id is not None else "default"
+        return await AccountRiskFirewall().emergency_locked(account_id, tenant_id=tenant_id)
+    except Exception:
+        logger.warning("[risk-overview] emergency lock state unavailable", exc_info=True)
+        return None
 
 
 @router.get("/overview", response_model=RiskOverviewResponse)
@@ -77,7 +92,9 @@ async def get_risk_overview(
                 reason_codes=[r for g in failed for r in g.reason_codes],
                 available_actions=[],
                 account_state=account_state,
-                emergency_locked=readiness.grand_status == "not_live",
+                # `not_live` means "not ready for live trading", not "entries are
+                # locked"; only a real lock (manual block / kill switch) is reported.
+                emergency_locked=await _emergency_locked(tenant_id),
                 guards=guards,
                 active_locks=AccountRiskFirewall.current_locks(tenant_id=tenant_id),
             ).model_dump()
@@ -88,7 +105,7 @@ async def get_risk_overview(
                 reason_codes=["data_source_unavailable", type(e).__name__],
                 available_actions=[],
                 account_state="unknown",
-                emergency_locked=False,
+                emergency_locked=await _emergency_locked(tenant_id),
                 guards=[],
                 active_locks=AccountRiskFirewall.current_locks(tenant_id=tenant_id),
             ).model_dump()
@@ -96,7 +113,8 @@ async def get_risk_overview(
     try:
         from app.services.bff.risk_aggregator import RiskAggregator
         agg = RiskAggregator()
-        data = await agg.overview()
+        account_id = f"tenant:{tenant_id}" if tenant_id is not None else "default"
+        data = await agg.overview(account_id=account_id, db=db, tenant_id=tenant_id)
         if isinstance(data, dict):
             data["active_locks"] = AccountRiskFirewall.current_locks(tenant_id=tenant_id)
         return data
@@ -107,7 +125,7 @@ async def get_risk_overview(
             reason_codes=["data_source_unavailable", type(e).__name__],
             available_actions=[],
             account_state="unknown",
-            emergency_locked=False,
+            emergency_locked=await _emergency_locked(tenant_id),
             guards=[],
             active_locks=AccountRiskFirewall.current_locks(tenant_id=tenant_id),
         ).model_dump()
@@ -152,7 +170,13 @@ async def get_stop_protection():
 
             # Detect discrepancy between computed stop and actual exchange stop
             if ft_stop is not None and p.stops.exchange_protective_stop is not None:
-                diff_pct = abs(ft_stop - p.stops.exchange_protective_stop) / p.entry_price * 100
+                if p.entry_price and p.entry_price > 0:
+                    diff_pct = abs(ft_stop - p.stops.exchange_protective_stop) / p.entry_price * 100
+                else:
+                    # entry_price=0 would raise ZeroDivisionError and degrade the whole
+                    # endpoint to data_source_unavailable; report the discrepancy instead.
+                    diff_pct = 0.0
+                    reason_codes.append("entry_price_unavailable")
                 if diff_pct > 0.5:  # More than 0.5% discrepancy
                     reason_codes.append("exchange_stop_discrepancy")
                     if "stop_discrepancy_detected" not in overall_reason_codes:
@@ -488,13 +512,14 @@ async def unblock(
         return {"status": "failed", "active_locks": [], "reason_codes": [type(e).__name__]}
 
 
-@router.get("/rules", response_model=RiskRulesResponse)
-def get_risk_rules(
-    db: Session = Depends(get_db),
-    tenant_raw: str | None = Depends(get_current_tenant_id),
-):
-    svc = RiskRulesService()
-    r = svc.get_effective(db, tenant_id=parse_tenant_int(tenant_raw))
+def _rules_response(r) -> RiskRulesResponse:
+    """Serialise stored thresholds together with what the firewall enforces.
+
+    A stored threshold of 0 or less is not enforceable, so the firewall substitutes
+    the DSL default; reporting only the stored value would display a limit that is
+    not in force.
+    """
+    policy = policy_from_rules(r)
     return RiskRulesResponse(
         daily_loss_limit=r.daily_loss_limit,
         weekly_loss_limit=r.weekly_loss_limit,
@@ -502,7 +527,22 @@ def get_risk_rules(
         max_drawdown=r.max_drawdown,
         correlation_threshold=r.correlation_threshold,
         kill_switch={"threshold": r.kill_switch_threshold, "active": r.kill_switch_active},
+        enforced=EnforcedRiskLimits(
+            daily_loss_limit=round(policy.max_daily_loss * 100, 6),
+            weekly_loss_limit=round(policy.max_weekly_loss * 100, 6),
+            consecutive_losses_limit=policy.max_consecutive_losses,
+        ),
     )
+
+
+@router.get("/rules", response_model=RiskRulesResponse)
+def get_risk_rules(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    svc = RiskRulesService()
+    r = svc.get_effective(db, tenant_id=parse_tenant_int(tenant_raw))
+    return _rules_response(r)
 
 
 @router.post("/circuit-breakers/{event_id}/resolve", response_model=ResolveResponse)
@@ -530,11 +570,18 @@ def resolve_circuit_breaker(event_id: str, db: Session = Depends(get_db)):
 # --- Risk Rules Update ---
 
 class RiskRulesUpdateRequest(BaseModel):
-    daily_loss_limit: float | None = None
-    weekly_loss_limit: float | None = None
-    consecutive_losses_limit: int | None = None
-    max_drawdown: float | None = None
-    correlation_threshold: float | None = None
+    # A threshold of 0 or less is not enforceable: the firewall substitutes the DSL
+    # default for it, so accepting one would store a limit that is never in force.
+    # The upper bound is a unit constraint, not a policy choice: a percentage is stored
+    # as a fraction, and a fraction above 1 reads back as a percentage — a saved 150%
+    # would be displayed and enforced as 1.5%.
+    daily_loss_limit: float | None = Field(default=None, gt=0, le=100.0, allow_inf_nan=False)
+    weekly_loss_limit: float | None = Field(default=None, gt=0, le=100.0, allow_inf_nan=False)
+    consecutive_losses_limit: int | None = Field(default=None, ge=1)
+    max_drawdown: float | None = Field(default=None, gt=0, le=100.0, allow_inf_nan=False)
+    # |ρ| never exceeds 1, so a threshold above 1 would flag nothing at all — the matrix
+    # falls back to the default for an out-of-range stored value.
+    correlation_threshold: float | None = Field(default=None, gt=0, le=1.0, allow_inf_nan=False)
     kill_switch_active: bool | None = None
 
 
@@ -609,13 +656,4 @@ def update_risk_rules(
     # Return updated rules (tenant-scoped)
     svc = RiskRulesService()
     rules = svc.get_effective(db, tenant_id=tenant_id)
-    return RiskRulesResponse(
-        state="healthy",
-        reason_codes=[],
-        daily_loss_limit=rules.daily_loss_limit,
-        weekly_loss_limit=rules.weekly_loss_limit,
-        consecutive_losses_limit=rules.consecutive_losses_limit,
-        max_drawdown=rules.max_drawdown,
-        correlation_threshold=rules.correlation_threshold,
-        kill_switch={"active": rules.kill_switch_active, "threshold": rules.kill_switch_threshold},
-    )
+    return _rules_response(rules)

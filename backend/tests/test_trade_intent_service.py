@@ -244,3 +244,44 @@ class TestTradeIntentService:
         assert len(snaps) == 1
         assert snaps[0].signal_id == sig_id
         assert float(snaps[0].confidence) == 0.85
+
+
+class TestOrderQuantityIsNotAPercentage:
+    """A percentage of equity is not a quantity and must not be stored as one."""
+
+    def _submit(self, session: Session):
+        _, version, run, _ft_run = _setup_strategy(session)
+        session.commit()
+        svc = TradeIntentService(session)
+        result = svc.submit_intent(
+            strategy_run_id=run.id,
+            strategy_version_id=version.id,
+            symbol="BTC/USDT",
+            side="buy",
+            requested_position_pct=0.02,
+            mode="dry_run",
+        )
+        session.commit()
+        return run, result
+
+    def test_order_amount_is_unmeasured(self, session: Session):
+        _run, result = self._submit(session)
+
+        assert result.order is not None
+        assert result.order.amount is None
+        assert float(result.decision.final_position_pct) == 0.02
+
+    def test_ledger_payload_keeps_the_percentage_under_its_own_key(self, session: Session):
+        from sqlalchemy import select
+
+        run, _result = self._submit(session)
+
+        event = session.scalars(
+            select(ExecutionLedgerEvent).where(
+                ExecutionLedgerEvent.strategy_run_id == run.id,
+                ExecutionLedgerEvent.event_type == "ALPHALOOP_ORDER_CREATED",
+            )
+        ).one()
+        payload = event.normalized_payload
+        assert payload["final_position_pct"] == pytest.approx(0.02)
+        assert "amount" not in payload

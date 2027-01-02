@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -22,7 +22,14 @@ from app.database import get_db
 from app.models.v3_execution import PriceAlertRule, StrategyDeployment, TradeJournalEntry
 from app.security.deps import get_current_tenant_id, parse_tenant_int, require_trader_role
 from app.services.alert_engine_service import AlertEngineService
-from app.services.backtest_robustness_service import export_dsl_to_python, run_robustness_suite
+from app.repositories.overfitting_gate_repository import OverfittingGateRepository
+from app.services.backtest_robustness_service import (
+    compute_nautilus_artifact_hash,
+    evaluate_nautilus_backtest_gate,
+    export_dsl_to_python,
+    run_robustness_suite,
+)
+from app.services.dsl_hasher import compute_dsl_hash
 from app.services.execution_drivers import (
     NautilusSidecarDriver,
     execution_driver_registry,
@@ -30,8 +37,12 @@ from app.services.execution_drivers import (
     verify_sidecar_signature,
 )
 from app.services.live_dsl_runner import LiveDSLStrategyRunner
+from app.services.opinion_sizing_service import (
+    size_from_research_opinion,
+    size_polymarket_event_opinion,
+)
 from app.services.order_ticket_notifier import normalize_market_id
-from app.services.portfolio_journal_service import PortfolioJournalService
+from app.services.portfolio_journal_service import PortfolioJournalService, broker_component_unmeasured
 from app.services.position_sizer import compute_position_size
 from app.services.providers.categories.cex.paper import PaperBrokerService
 
@@ -45,9 +56,28 @@ class DeploymentCreateRequest(BaseModel):
     strategy_id: str | None = None
     strategy_version_id: str | None = None
     dsl: dict[str, Any] = Field(default_factory=dict)
+    nautilus_strategy_key: str | None = None
+    nautilus_strategy_code: str | None = None
+    nautilus_strategy_class: str | None = None
+    nautilus_strategy_filename: str | None = None
+    nautilus_config: dict[str, Any] | None = None
     symbols: list[str] = Field(default_factory=lambda: ["BTC/USDT"])
     timeframe: str = Field(default="1h", max_length=16)
-    broker_provider: Literal["paper", "okx", "alpaca", "futu", "longport", "qmt_bridge"] = "paper"
+    broker_provider: Literal[
+        "paper",
+        "okx",
+        "binance",
+        "bybit",
+        "dydx",
+        "hyperliquid",
+        "polymarket",
+        "ibkr",
+        "interactive_brokers",
+        "alpaca",
+        "futu",
+        "longport",
+        "qmt_bridge",
+    ] = "paper"
     execution_mode: Literal["paper", "broker_demo", "live"] = "paper"
     engine_driver: Literal["native_oms", "nautilus_sidecar"] = "native_oms"
     capital_budget: float = Field(default=10000.0, gt=0)
@@ -55,6 +85,20 @@ class DeploymentCreateRequest(BaseModel):
     max_open_positions: int = Field(default=3, ge=1, le=20)
     stop_loss_pct: float = Field(default=3.0, gt=0.1, le=50.0)
     take_profit_pct: float = Field(default=6.0, gt=0.2, le=200.0)
+
+    @model_validator(mode="after")
+    def _paper_provider_matches_paper_mode(self) -> "DeploymentCreateRequest":
+        # Order routing treats `broker_provider == "paper" or execution_mode == "paper"` as paper,
+        # while the risk gate only runs when `execution_mode != "paper"`. Any other combination
+        # silently misroutes: a "live" deployment on the paper broker is refused forever, because
+        # nothing publishes paper equity to the firewall, and an "okx" deployment in paper mode
+        # trades on the paper broker while claiming a real one.
+        if (self.broker_provider == "paper") != (self.execution_mode == "paper"):
+            raise ValueError(
+                "broker_provider='paper' requires execution_mode='paper', and a non-paper "
+                "broker_provider requires a non-paper execution_mode"
+            )
+        return self
 
 
 class PositionSizeRequest(BaseModel):
@@ -125,6 +169,13 @@ class RobustnessRequest(BaseModel):
     stoploss_grid: list[float] | None = None
     take_profit_grid: list[float] | None = None
     allow_offline_benchmark: bool = False
+    wf_folds: int = Field(default=4, ge=2, le=8)
+    monte_carlo_runs: int = Field(default=500, ge=0, le=5000)
+    cscv_subsets: int = Field(default=8, ge=4, le=12)
+    n_trials: int | None = Field(default=None, ge=1, le=10000)
+    strategy_id: str | None = None
+    strategy_version_id: str | None = None
+    persist_gate: bool = True
 
 
 class ExportPythonRequest(BaseModel):
@@ -249,6 +300,10 @@ def _serialize_deployment(
     )
     eff_unrealized = float(paper_stats["unrealized_pnl"]) if paper_stats is not None else 0.0
     eff_total_pnl = round(eff_realized + eff_unrealized, 2)
+    # Only the paper ledger is read above, so for a broker/live deployment the unrealized 0.0 is a
+    # placeholder rather than a measurement: its "total" silently drops floating P&L. The flags let
+    # clients label the number as realized-only instead of presenting it as a total return.
+    is_paper = (d.execution_mode or "paper") == "paper"
     return {
         "id": d.id,
         "name": d.name,
@@ -276,6 +331,8 @@ def _serialize_deployment(
         "realized_pnl": round(eff_realized, 2),
         "unrealized_pnl": round(eff_unrealized, 2),
         "total_pnl": eff_total_pnl,
+        "unrealized_pnl_known": is_paper,
+        "total_pnl_known": is_paper,
         "open_positions_count": int(paper_stats["open_positions_count"]) if paper_stats is not None else 0,
         "closed_trades_count": int(paper_stats["closed_trades_count"]) if paper_stats is not None else 0,
         "win_rate": paper_stats["win_rate"] if paper_stats is not None else None,
@@ -311,6 +368,144 @@ async def get_execution_drivers_status(
     return await execution_driver_registry.status_overview(tenant_id=tid)
 
 
+def _ensure_nautilus_strategies_on_path() -> None:
+    """Ensure ``nautilus_strategies`` is importable both in local dev (<repo>/) and Docker (/app/)."""
+    import os as _os
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    here = _Path(__file__).resolve()
+    candidates = [
+        _Path(_os.getenv("NAUTILUS_STRATEGIES_ROOT", "")),
+        here.parents[2],  # /app inside backend Docker container
+        here.parents[3],  # repository root in local dev / CI
+    ]
+    for base in candidates:
+        if not str(base):
+            continue
+        if (base / "nautilus_strategies" / "registry.py").exists():
+            s = str(base)
+            if s not in _sys.path:
+                _sys.path.insert(0, s)
+            return
+
+
+@router.get("/api/v2/execution/nautilus/strategies")
+def list_nautilus_native_strategies(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """List first-class native Python Nautilus strategies with live Overfitting Gate clearance."""
+    _ensure_nautilus_strategies_on_path()
+    from nautilus_strategies.registry import list_native_strategies
+
+    tid = parse_tenant_int(tenant_raw)
+    gate_repo = OverfittingGateRepository(db)
+    items = list_native_strategies()
+    for item in items:
+        clearance = gate_repo.check_gate_clearance(dsl_hash=item["artifact_hash"], tenant_id=tid)
+        item["gate_cleared"] = clearance.cleared
+        item["gate_reason"] = clearance.reason
+        item["gate_evaluation_id"] = str(clearance.evaluation.id) if clearance.evaluation else None
+    return {"strategies": items, "total": len(items)}
+
+
+class NautilusGateEvalRequest(BaseModel):
+    strategy_key: str | None = None
+    strategy_code: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    equity_curve: list[dict[str, Any]] = Field(default_factory=list)
+    trades: list[dict[str, Any]] = Field(default_factory=list)
+    variant_equity_curves: list[list[dict[str, Any]]] | None = None
+    plateau_positive_pct: float | None = None
+    timeframe: str = "1h"
+    market_id: str = "crypto"
+    initial_capital: float = Field(default=10000.0, gt=0)
+    max_open_trades: int = Field(default=1, ge=1)
+    data_source_mode: str = "nautilus_catalog"
+    wf_folds: int = Field(default=4, ge=2, le=8)
+    monte_carlo_runs: int = Field(default=500, ge=0, le=5000)
+    cscv_subsets: int = Field(default=8, ge=4, le=12)
+    n_trials: int | None = Field(default=None, ge=1, le=10000)
+    base_round_trip_cost_bps: float = Field(default=30.0, ge=0.0, le=500.0)
+    order_notional_usd: float | None = Field(default=None, gt=0)
+    top_book_depth_usd: float | None = Field(default=None, gt=0)
+    max_depth_utilization: float = Field(default=0.20, gt=0, le=1.0)
+    strategy_id: str | None = None
+    strategy_version_id: str | None = None
+    persist_gate: bool = True
+
+
+@router.post("/api/v2/execution/nautilus/evaluate-gate")
+def evaluate_nautilus_strategy_gate(
+    body: NautilusGateEvalRequest,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Run the 6-pillar Overfitting + Cost/Capacity Gate on Nautilus BacktestNode output and persist clearance."""
+    import uuid as _uuid
+
+    code = body.strategy_code or ""
+    cfg = dict(body.config or {})
+    if not code and body.strategy_key:
+        _ensure_nautilus_strategies_on_path()
+        from nautilus_strategies.registry import get_native_strategy
+
+        spec = get_native_strategy(body.strategy_key)
+        if spec is None:
+            raise HTTPException(status_code=404, detail=f"Unknown native Nautilus strategy: {body.strategy_key}")
+        code = spec.read_source()
+        merged = dict(spec.default_config)
+        merged.update(cfg)
+        cfg = merged
+
+    if not code.strip():
+        raise HTTPException(status_code=422, detail="Provide strategy_key or strategy_code")
+
+    result = evaluate_nautilus_backtest_gate(
+        strategy_code=code,
+        config=cfg,
+        equity_curve=body.equity_curve,
+        trades=body.trades,
+        timeframe=body.timeframe,
+        market_id=body.market_id,
+        initial_capital=body.initial_capital,
+        max_open_trades=body.max_open_trades,
+        data_source_mode=body.data_source_mode,
+        variant_equity_curves=body.variant_equity_curves,
+        plateau_positive_pct=body.plateau_positive_pct,
+        wf_folds=body.wf_folds,
+        monte_carlo_runs=body.monte_carlo_runs,
+        cscv_subsets=body.cscv_subsets,
+        n_trials=body.n_trials,
+        base_round_trip_cost_bps=body.base_round_trip_cost_bps,
+        order_notional_usd=body.order_notional_usd,
+        top_book_depth_usd=body.top_book_depth_usd,
+        max_depth_utilization=body.max_depth_utilization,
+    )
+
+    if body.persist_gate:
+        def _p_uuid(raw: str | None) -> _uuid.UUID | None:
+            if not raw:
+                return None
+            try:
+                return _uuid.UUID(raw)
+            except (ValueError, TypeError):
+                return None
+
+        tid = parse_tenant_int(tenant_raw)
+        row = OverfittingGateRepository(db).record_evaluation(
+            report=result,
+            strategy_id=_p_uuid(body.strategy_id),
+            strategy_version_id=_p_uuid(body.strategy_version_id),
+            tenant_id=tid,
+            store_full_report=True,
+        )
+        db.commit()
+        result["gate_evaluation_id"] = str(row.id)
+    return result
+
+
 @router.get("/api/v2/execution/deployments")
 def list_deployments(
     db: Session = Depends(get_db),
@@ -336,17 +531,74 @@ async def create_deployment(
 ):
     tid = parse_tenant_int(tenant_raw)
     dsl_data = dict(body.dsl or {})
+    ver_uuid = None
+    resolved_dsl_hash = ""
     # Auto-hydrate DSL from StrategyVersion if strategy_version_id is provided and dsl empty
-    if not dsl_data and body.strategy_version_id:
+    if body.strategy_version_id:
         try:
-            import uuid
+            import uuid as _uuid
             from app.domain.strategy import StrategyVersion
 
-            ver = db.get(StrategyVersion, uuid.UUID(body.strategy_version_id))
-            if ver is not None and isinstance(ver.rule_dsl, dict):
-                dsl_data = dict(ver.rule_dsl)
+            ver_uuid = _uuid.UUID(body.strategy_version_id)
+            ver = db.get(StrategyVersion, ver_uuid)
+            if ver is not None:
+                if not dsl_data and isinstance(ver.rule_dsl, dict):
+                    dsl_data = dict(ver.rule_dsl)
+                if not body.dsl and ver.dsl_hash:
+                    resolved_dsl_hash = ver.dsl_hash
         except Exception:
-            pass
+            ver_uuid = None
+
+    # Attach native Python Nautilus strategy fields into dsl_snapshot if supplied
+    if body.nautilus_strategy_key:
+        dsl_data["nautilus_strategy_key"] = body.nautilus_strategy_key.strip()
+    if body.nautilus_strategy_code:
+        dsl_data["nautilus_strategy_code"] = body.nautilus_strategy_code
+    if body.nautilus_strategy_class:
+        dsl_data["nautilus_strategy_class"] = body.nautilus_strategy_class.strip()
+    if body.nautilus_strategy_filename:
+        dsl_data["nautilus_strategy_filename"] = body.nautilus_strategy_filename.strip()
+    if body.nautilus_config is not None:
+        dsl_data["nautilus_config"] = dict(body.nautilus_config)
+
+    # Resolve native Python artifact hash when deploying a first-class Nautilus strategy
+    if not resolved_dsl_hash and (dsl_data.get("nautilus_strategy_code") or dsl_data.get("nautilus_strategy_key")):
+        n_code = str(dsl_data.get("nautilus_strategy_code") or "")
+        n_cfg = dict(dsl_data.get("nautilus_config") or {})
+        if not n_code and dsl_data.get("nautilus_strategy_key"):
+            try:
+                _ensure_nautilus_strategies_on_path()
+                from nautilus_strategies.registry import get_native_strategy
+
+                spec = get_native_strategy(str(dsl_data["nautilus_strategy_key"]))
+                if spec is not None:
+                    n_code = spec.read_source()
+                    merged = dict(spec.default_config)
+                    merged.update(n_cfg)
+                    n_cfg = merged
+            except Exception:
+                pass
+        if n_code:
+            resolved_dsl_hash = compute_nautilus_artifact_hash(n_code, n_cfg)
+
+    # Live execution modes must pass the fail-closed overfitting gate for this exact DSL / artifact hash.
+    if str(body.execution_mode or "paper").lower() not in ("paper", "dry_run", "broker_demo", "demo"):
+        effective_hash = resolved_dsl_hash or (compute_dsl_hash(dsl_data) if dsl_data else "")
+        clearance = OverfittingGateRepository(db).check_gate_clearance(
+            dsl_hash=effective_hash,
+            strategy_version_id=ver_uuid,
+            tenant_id=tid,
+        )
+        if not clearance.cleared:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "state": "blocked",
+                    "reason_codes": ["overfitting_gate_failed", clearance.reason],
+                    "message": "策略尚未通过防过拟合硬门禁（滚动 WF / 蒙特卡洛 / DSR / PBO / 参数高原），禁止创建实盘托管部署",
+                    "dsl_hash": effective_hash,
+                },
+            )
 
     syms = [s.strip().upper() for s in (body.symbols or dsl_data.get("symbols") or ["BTC/USDT"]) if str(s).strip()]
     dep = StrategyDeployment(
@@ -537,6 +789,92 @@ def calculate_position_size(body: PositionSizeRequest):
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+class OpinionSizeRequest(BaseModel):
+    opinion: dict[str, Any]
+    symbol: str = Field(min_length=1, max_length=32)
+    entry_price: float = Field(gt=0)
+    stop_loss: float = Field(gt=0)
+    account_equity: float = Field(gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
+    base_risk_pct: float = Field(default=1.0, gt=0, le=10.0)
+    max_risk_pct: float = Field(default=2.0, gt=0, le=15.0)
+    max_position_pct: float = Field(default=35.0, ge=1.0, le=100.0)
+    leverage: float = Field(default=1.0, ge=1.0, le=20.0)
+    realized_annual_vol: float | None = Field(default=None, gt=0)
+    target_annual_vol: float = Field(default=0.25, gt=0)
+
+
+class PolymarketEdgeSizeRequest(BaseModel):
+    opinion: dict[str, Any]
+    market_id: str = Field(min_length=1, max_length=128)
+    yes_bid: float = Field(gt=0.0, lt=1.0)
+    yes_ask: float = Field(gt=0.0, lt=1.0)
+    account_equity: float = Field(gt=0)
+    yes_depth_usd: float = Field(ge=0.0)
+    no_depth_usd: float | None = Field(default=None, ge=0.0)
+    fee_bps: float = Field(default=20.0, ge=0.0, le=500.0)
+    kelly_fraction: float = Field(default=0.25, gt=0.0, le=1.0)
+    min_edge_bps: float = Field(default=300.0, ge=0.0, le=5000.0)
+    max_event_exposure_pct: float = Field(default=5.0, gt=0.0, le=50.0)
+    max_book_depth_share: float = Field(default=0.20, gt=0.0, le=1.0)
+
+
+@router.post("/api/v2/sizing/from-opinion")
+def size_directional_from_opinion(
+    body: OpinionSizeRequest,
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Deterministically size a directional position from a sanitized LLM ResearchOpinion."""
+    tid = parse_tenant_int(tenant_raw)
+    try:
+        res = size_from_research_opinion(
+            body.opinion,
+            symbol=body.symbol,
+            entry_price=body.entry_price,
+            stop_loss=body.stop_loss,
+            account_equity=body.account_equity,
+            take_profit=body.take_profit,
+            base_risk_pct=body.base_risk_pct,
+            max_risk_pct=body.max_risk_pct,
+            max_position_pct=body.max_position_pct,
+            leverage=body.leverage,
+            realized_annual_vol=body.realized_annual_vol,
+            target_annual_vol=body.target_annual_vol,
+            tenant_id=tid,
+        )
+        return res.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/api/v2/sizing/polymarket-edge")
+def size_polymarket_from_opinion(
+    body: PolymarketEdgeSizeRequest,
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Deterministically size a Polymarket CLOB binary order from a sanitized EventProbabilityOpinion."""
+    tid = parse_tenant_int(tenant_raw)
+    try:
+        res = size_polymarket_event_opinion(
+            body.opinion,
+            market_id=body.market_id,
+            yes_bid=body.yes_bid,
+            yes_ask=body.yes_ask,
+            account_equity=body.account_equity,
+            yes_depth_usd=body.yes_depth_usd,
+            no_depth_usd=body.no_depth_usd,
+            fee_bps=body.fee_bps,
+            kelly_fraction=body.kelly_fraction,
+            min_edge_bps=body.min_edge_bps,
+            max_event_exposure_pct=body.max_event_exposure_pct,
+            max_book_depth_share=body.max_book_depth_share,
+            tenant_id=tid,
+        )
+        return res.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @router.get("/api/v2/brokers/paper/account")
 async def get_paper_broker_account(
     db: Session = Depends(get_db),
@@ -593,6 +931,7 @@ async def trigger_equity_snapshot(
     tid = parse_tenant_int(tenant_raw)
     snap = await PortfolioJournalService().capture_daily_snapshot(db, tenant_id=tid)
     db.commit()
+    unmeasured = broker_component_unmeasured(snap.breakdown_json)
     return {
         "date": snap.snapshot_date,
         "total_equity_usd": snap.total_equity_usd,
@@ -600,7 +939,11 @@ async def trigger_equity_snapshot(
         "paper_equity_usd": snap.paper_equity_usd,
         "daily_pnl_usd": snap.daily_pnl_usd,
         "drawdown_pct": round(max(0.0, -float(snap.drawdown_pct or 0.0)), 3),
-        "breakdown": snap.breakdown_json,
+        "breakdown": {
+            str(k): v for k, v in (snap.breakdown_json or {}).items()
+            if not str(k).startswith("_")
+        },
+        "broker_equity_known": not unmeasured,
     }
 
 
@@ -766,6 +1109,7 @@ def delete_price_alert(
 def run_backtest_robustness(
     body: RobustnessRequest,
     db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     result = run_robustness_suite(
         db,
@@ -780,10 +1124,94 @@ def run_backtest_robustness(
         stoploss_grid=body.stoploss_grid,
         take_profit_grid=body.take_profit_grid,
         allow_offline_benchmark=body.allow_offline_benchmark,
+        wf_folds=body.wf_folds,
+        monte_carlo_runs=body.monte_carlo_runs,
+        cscv_subsets=body.cscv_subsets,
+        n_trials=body.n_trials,
     )
     if not result.get("ok"):
         raise HTTPException(status_code=422, detail=result.get("error") or "Robustness suite failed")
+
+    if body.persist_gate or body.strategy_version_id:
+        import uuid as _uuid
+
+        def _parse_uuid(raw: str | None) -> _uuid.UUID | None:
+            if not raw:
+                return None
+            try:
+                return _uuid.UUID(raw)
+            except (ValueError, TypeError):
+                return None
+
+        tid = parse_tenant_int(tenant_raw)
+        gate_row = OverfittingGateRepository(db).record_evaluation(
+            report=result,
+            strategy_id=_parse_uuid(body.strategy_id),
+            strategy_version_id=_parse_uuid(body.strategy_version_id),
+            tenant_id=tid,
+            store_full_report=True,
+        )
+        db.commit()
+        result["gate_evaluation_id"] = str(gate_row.id)
     return result
+
+
+@router.get("/api/v2/backtest/robustness/gate-status")
+def get_overfitting_gate_status(
+    strategy_version_id: str | None = None,
+    dsl_hash: str | None = None,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Inspect latest persisted overfitting gate clearance by strategy_version_id or dsl_hash."""
+    import uuid as _uuid
+    from app.domain.strategy import StrategyVersion
+
+    tid = parse_tenant_int(tenant_raw)
+    ver_uuid: _uuid.UUID | None = None
+    eff_hash = (dsl_hash or "").strip()
+
+    if strategy_version_id:
+        try:
+            ver_uuid = _uuid.UUID(strategy_version_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid strategy_version_id")
+        ver = db.get(StrategyVersion, ver_uuid)
+        if ver is None or (tid is not None and ver.tenant_id not in (None, tid)):
+            raise HTTPException(status_code=404, detail="StrategyVersion not found")
+        if not eff_hash:
+            eff_hash = (ver.dsl_hash or "").strip() or compute_dsl_hash(ver.rule_dsl or {})
+
+    if not eff_hash:
+        raise HTTPException(status_code=422, detail="Provide strategy_version_id or dsl_hash")
+
+    clearance = OverfittingGateRepository(db).check_gate_clearance(
+        dsl_hash=eff_hash,
+        strategy_version_id=ver_uuid,
+        tenant_id=tid,
+    )
+    ev = clearance.evaluation
+    return {
+        "cleared": clearance.cleared,
+        "reason": clearance.reason,
+        "dsl_hash": eff_hash,
+        "evaluation": (
+            {
+                "id": str(ev.id),
+                "passed": ev.passed,
+                "status": ev.status,
+                "verdict": ev.verdict,
+                "data_source_mode": ev.data_source_mode,
+                "timeframe": ev.timeframe,
+                "n_trials": ev.n_trials,
+                "summary_metrics": ev.summary_metrics,
+                "blocking_reasons": ev.blocking_reasons,
+                "evaluated_at": ev.evaluated_at.isoformat() if ev.evaluated_at else None,
+            }
+            if ev is not None
+            else None
+        ),
+    }
 
 
 @router.post("/api/v2/backtest/export-python")

@@ -18,6 +18,7 @@ import type {
   ScannerHitItem,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { VOLUME_RATIO_LABEL, formatVolumeRatio, volumeRatioCap } from "@/lib/volumeRatio";
 import type { RadarViewMode } from "./RadarTopBar";
 import {
   formatActionCn,
@@ -34,7 +35,8 @@ export interface RadarVerdictTicketProps {
   viewMode: RadarViewMode;
   symbol: string;
   lead?: ManipulationScore;
-  leadScorePct: number;
+  /** null = no score row for this symbol; must render as "—", never as 0. */
+  leadScorePct: number | null;
   activeCase?: ManipulationCaseSummary;
   caseDetail?: ManipulationCaseDetail;
   activeHit?: ScannerHitItem;
@@ -85,8 +87,13 @@ export function RadarVerdictTicket({
     isCaseView && activeCase
       ? Math.round(normalizePct(caseDetail?.confidence ?? activeCase.confidence))
       : leadScorePct;
-  const isDanger = isCaseView ? Boolean(activeCase && !caseClosed) : leadScorePct >= 65;
-  const isWarn = isCaseView ? Boolean(activeCase && caseClosed) : !isDanger && leadScorePct >= 40;
+  // Live view without a score row: the verdict is unknown, so no threshold may fire and no
+  // "safe" copy may render — an unknown score must never read as low risk.
+  const isScoreUnknown = !isCaseView && leadScorePct === null;
+  const isDanger = isCaseView ? Boolean(activeCase && !caseClosed) : leadScorePct !== null && leadScorePct >= 65;
+  const isWarn = isCaseView
+    ? Boolean(activeCase && caseClosed)
+    : !isDanger && leadScorePct !== null && leadScorePct >= 40;
   const stageKey = caseDetail?.lifecycle_stage ?? activeCase?.lifecycle_stage ?? "standby";
   const caseTypeCn = activeCase ? formatManipulationTypeCn(activeCase.manipulation_type) : "";
 
@@ -95,6 +102,21 @@ export function RadarVerdictTicket({
     caseDetail?.trading_signal?.conservative?.rationale;
   const usableCaseRationale =
     rawCaseRationale && !isPlainAsciiSentence(rawCaseRationale) ? rawCaseRationale : null;
+
+  // An unmeasured 24h change has no number to report; the fragment is dropped rather than
+  // printing a measured-looking 0.00%.
+  const hit24hText =
+    activeHit && activeHit.change_24h_known !== false && Number.isFinite(activeHit.change_24h_pct)
+      ? `24h ${activeHit.change_24h_pct.toFixed(2)}%`
+      : "";
+  // Scanner tags already embed the volume-ratio reading, so the ratio is filtered out of the tag
+  // list and rendered once from the capped formatter — the same number must never appear twice.
+  const featureTags = (activeHit?.tags ?? []).filter((tag) => !tag.includes(VOLUME_RATIO_LABEL));
+  const hitRatioText =
+    activeHit && activeHit.volume_ratio != null && Number.isFinite(Number(activeHit.volume_ratio))
+      ? `${VOLUME_RATIO_LABEL} ${formatVolumeRatio(activeHit.volume_ratio, 1, volumeRatioCap(activeHit.market_id))}`
+      : "";
+  const hitTail = [hit24hText, hitRatioText].filter(Boolean).join("，");
 
   const intentText = isCaseView
     ? usableCaseRationale ??
@@ -105,14 +127,18 @@ export function RadarVerdictTicket({
         : "从左侧选择一笔历史或活跃操纵案例，即可查看对应复盘结论与风控联动建议。")
     : lead?.reasoning && !isPlainAsciiSentence(lead.reasoning)
     ? lead.reasoning
-    : activeHit?.tags?.length
-    ? `实时扫盘特征：${activeHit.tags.join(" · ")}（24h ${activeHit.change_24h_pct.toFixed(2)}%，量比 ${activeHit.volume_ratio.toFixed(2)}x）。`
+    : activeHit && (featureTags.length > 0 || hitTail)
+    ? featureTags.length > 0
+      ? `实时扫盘特征：${featureTags.join(" · ")}（${hitTail}）。`
+      : `实时盘面：${hitTail}。`
+    : isScoreUnknown
+    ? `${symbol} 暂无实时识庄评分，无法判定是否存在异常控盘；建议先发起实时体检或全市场扫盘。`
     : isDanger
     ? `${symbol} 实时异动分偏高，建议暂缓追高或加入策略工坊防骗炮黑名单。`
     : `${symbol} 当前未检出明显异常控盘或诱多特征，策略可按常规风控放行。`;
 
   return (
-    <aside className="quant-card flex min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-2xl xl:h-full xl:w-[344px] 2xl:w-[368px]">
+    <aside className="quant-card flex min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-2xl xl:h-full xl:w-[312px] 2xl:w-[368px]">
       <div className="border-b border-border px-4 py-3">
         <SpringPillTabs
           size="sm"
@@ -146,6 +172,8 @@ export function RadarVerdictTicket({
                       ? "bg-bear-soft text-bear"
                       : isWarn
                       ? "bg-warn/15 text-warn"
+                      : isScoreUnknown
+                      ? "bg-surface text-text-3"
                       : "bg-bull-soft text-bull"
                   )}
                 >
@@ -153,6 +181,8 @@ export function RadarVerdictTicket({
                     ? activeCase
                       ? `${displayScore}% · ${formatStageCn(stageKey)}`
                       : "未选定案件"
+                    : isScoreUnknown
+                    ? "— / 100 · 风险未知"
                     : `${leadScorePct} / 100 · ${formatRiskLevelCn(isDanger ? "high" : isWarn ? "medium" : "normal")}`}
                 </span>
               </div>
@@ -161,9 +191,9 @@ export function RadarVerdictTicket({
                 <div
                   className={cn(
                     "h-full rounded-full transition-all duration-500",
-                    isDanger ? "bg-bear" : isWarn ? "bg-warn" : "bg-bull"
+                    isDanger ? "bg-bear" : isWarn ? "bg-warn" : isScoreUnknown ? "bg-text-3/30" : "bg-bull"
                   )}
-                  style={{ width: `${Math.max(4, displayScore)}%` }}
+                  style={{ width: `${displayScore === null ? 0 : Math.max(4, displayScore)}%` }}
                 />
               </div>
 
@@ -172,6 +202,8 @@ export function RadarVerdictTicket({
                   ? activeCase
                     ? `手法分类：${caseTypeCn}`
                     : "请选择左侧案例或发起历史回溯建案"
+                  : isScoreUnknown
+                  ? "暂无实时评分，无法判定风险等级"
                   : isDanger
                   ? "建议限制追高开仓，必要时加入黑名单拦截"
                   : "当前盘面正常，未触发强拦截门槛"}
@@ -197,11 +229,13 @@ export function RadarVerdictTicket({
                   <span
                     className={cn(
                       "text-right font-mono text-[11.5px] font-semibold",
-                      isDanger ? "text-bear" : "text-bull"
+                      isDanger ? "text-bear" : isScoreUnknown ? "text-text-3" : "text-bull"
                     )}
                   >
                     {conservativeSignal?.action
                       ? `${formatActionCn(conservativeSignal.action)}（${formatSizingCn(conservativeSignal.sizing)}）`
+                      : isScoreUnknown
+                      ? "评分缺失 · 暂不判定"
                       : isDanger
                       ? "拦截新开多单"
                       : "1.0x 正常放行"}
@@ -212,11 +246,13 @@ export function RadarVerdictTicket({
                   <span
                     className={cn(
                       "text-right font-mono text-[11.5px] font-semibold",
-                      isDanger ? "text-warn" : "text-bull"
+                      isDanger ? "text-warn" : isScoreUnknown ? "text-text-3" : "text-bull"
                     )}
                   >
                     {aggressiveSignal?.action
                       ? `${formatActionCn(aggressiveSignal.action)}（${formatSizingCn(aggressiveSignal.sizing)}）`
+                      : isScoreUnknown
+                      ? "评分缺失 · 暂不判定"
                       : isDanger
                       ? "限仓 0.5x 防反抽"
                       : "允许追踪突破"}

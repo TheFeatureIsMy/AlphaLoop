@@ -16,16 +16,27 @@ function sideCn(side: string): string {
   return side;
 }
 
+const LOCK_TYPE_CN: Record<string, string> = {
+  atr_spike: "ATR 波动突增",
+  spread_spike: "点差突增",
+  depth_void: "深度真空",
+  orderbook_imbalance: "盘口失衡",
+};
+
 function StopCell({
   tier,
   label,
   value,
+  symbol,
+  hint,
   highlight,
   critical,
 }: {
   tier: string;
   label: string;
   value: number | null;
+  symbol?: string;
+  hint?: string;
   highlight?: boolean;
   critical?: boolean;
 }) {
@@ -46,10 +57,11 @@ function StopCell({
       <div
         className={cn(
           "tnum mt-0.5 font-mono text-[13px] font-bold",
-          critical ? "text-bear" : highlight ? "text-accent-text" : "text-text"
+          value == null ? "text-text-3" : critical ? "text-bear" : highlight ? "text-accent-text" : "text-text"
         )}
+        title={value == null ? hint : undefined}
       >
-        {value != null ? formatPrice(value) : "—"}
+        {value != null ? formatPrice(value, symbol) : "—"}
       </div>
     </div>
   );
@@ -63,6 +75,11 @@ export default function StopProtectionPage() {
   const stopAction = useStopAction();
 
   const positions = data?.positions ?? [];
+  const protectionUnavailable = data?.state === "data_source_unavailable";
+  const locks = volLocks?.locks ?? [];
+  const locksUnavailable = volLocks != null && volLocks.state !== "healthy" && volLocks.state !== "locked";
+  const stops = exStops?.stops ?? [];
+  const stopsUnavailable = exStops != null && exStops.state !== "healthy";
 
   const act = (positionId: string, action: "refresh" | "force-lock" | "release-lock", label: string) => {
     stopAction.mutate(
@@ -80,52 +97,100 @@ export default function StopProtectionPage() {
         <VoltCard className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/40 px-5 py-3">
             <span className="text-[13px] font-semibold text-text">
-              四级止损水位 ({positions.length} 个持仓)
+              {protectionUnavailable ? "四级止损水位 · 读取失败" : `四级止损水位 (${positions.length} 个持仓)`}
             </span>
             <span className="text-[11.5px] text-text-3">
               L1 结构 / L2 已知良好 / L3 运行时 / L4 交易所 Reduce-Only
             </span>
           </div>
-          {positions.length === 0 ? (
+          {protectionUnavailable ? (
+            <EmptyState compact icon={<OctagonX />} title="止损水位读取失败" description="交易数据库或 Freqtrade 不可用，无法确认当前持仓是否已被保护。" />
+          ) : positions.length === 0 ? (
             <EmptyState compact icon={<OctagonX />} title="暂无持仓需要止损保护" description="开放持仓后，四层止损水位与强锁/刷新操作会显示在这里。" />
           ) : (
             <div className="divide-y divide-border/50">
-              {positions.map((p) => (
-                <div key={p.position_id} className="flex flex-wrap items-center gap-4 px-5 py-4">
-                  <div className="flex w-44 items-center gap-2.5">
-                    <SymbolIcon symbol={p.symbol} size={24} />
-                    <div className="min-w-0">
-                      <div className="truncate font-semibold text-text">{p.symbol}</div>
-                      <div className="font-mono text-[11px] text-text-3">
-                        {sideCn(p.side)} · 入场 {formatPrice(p.entry_price, p.symbol)}
+              {positions.map((p) => {
+                const priceUnknown = p.reason_codes.includes("current_price_unavailable");
+                const sideUnverified = p.reason_codes.includes("side_unverified");
+                return (
+                  <div key={p.position_id} className="flex flex-wrap items-center gap-4 px-5 py-4">
+                    <div className="flex w-44 items-center gap-2.5">
+                      <SymbolIcon symbol={p.symbol} size={24} />
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-text">{p.symbol}</div>
+                        <div
+                          className="font-mono text-[11px] text-text-3"
+                          title={sideUnverified ? "Freqtrade 未返回该持仓方向，交易库也没有记录方向" : undefined}
+                        >
+                          {sideUnverified ? "方向未核实" : sideCn(p.side)} · 入场 {formatPrice(p.entry_price, p.symbol)}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="grid flex-1 grid-cols-2 gap-2.5 lg:grid-cols-4">
-                    <StopCell tier="L1 RAW" label="结构止损" value={p.stops.raw_structure_stop} />
-                    <StopCell tier="L2 LKG" label="已知良好" value={p.stops.last_known_good_stop} />
-                    <StopCell tier="L3 SECURE" label="运行时" value={p.stops.secure_runtime_stop} highlight />
-                    <StopCell tier="L4 CEX" label="交易所保护" value={p.stops.exchange_protective_stop} critical />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="tnum mr-2 font-mono text-[13px] font-semibold text-text">
-                      {formatPrice(p.current_price)}
-                    </span>
-                    <VoltButton size="sm" variant="secondary" icon={<RefreshCcw />} onClick={() => act(p.position_id, "refresh", "刷新保护单")}>
-                      刷新
-                    </VoltButton>
-                    {p.stops.volatility_locked ? (
-                      <VoltButton size="sm" variant="secondary" icon={<Unlock />} onClick={() => act(p.position_id, "release-lock", "解除锁定")}>
-                        解锁
+                    <div className="grid flex-1 grid-cols-2 gap-2.5 lg:grid-cols-4">
+                      <StopCell
+                        tier="L1 RAW"
+                        label="结构止损"
+                        value={p.stops.raw_structure_stop}
+                        symbol={p.symbol}
+                        hint="结构止损尚未计算：需要 OHLCV 结构引擎，当前未实现"
+                      />
+                      <StopCell
+                        tier="L2 LKG"
+                        label="已知良好"
+                        value={p.stops.last_known_good_stop}
+                        symbol={p.symbol}
+                        hint="尚无已知良好止损记录：该持仓还没有被确认过的止损水位"
+                      />
+                      <StopCell
+                        tier="L3 SECURE"
+                        label="运行时"
+                        value={p.stops.secure_runtime_stop}
+                        symbol={p.symbol}
+                        hint="运行时止损尚未确定：Freqtrade 未返回该持仓的止损价"
+                        highlight
+                      />
+                      <StopCell
+                        tier="L4 CEX"
+                        label="交易所保护"
+                        value={p.stops.exchange_protective_stop}
+                        symbol={p.symbol}
+                        hint="交易所保护单缺失：Freqtrade 未返回该持仓的交易所止损价"
+                        critical
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="mr-2">
+                        <div className="text-[10.5px] text-text-3">现价</div>
+                        <div
+                          className={cn(
+                            "tnum font-mono text-[13px] font-semibold",
+                            priceUnknown ? "text-text-3" : "text-text"
+                          )}
+                          title={
+                            priceUnknown
+                              ? "Freqtrade 未返回该持仓现价（/status 不可用或缺少 current_rate）"
+                              : undefined
+                          }
+                        >
+                          {priceUnknown ? "—" : formatPrice(p.current_price, p.symbol)}
+                        </div>
+                      </div>
+                      <VoltButton size="sm" variant="secondary" icon={<RefreshCcw />} onClick={() => act(p.position_id, "refresh", "刷新保护单")}>
+                        刷新
                       </VoltButton>
-                    ) : (
-                      <VoltButton size="sm" variant="danger" icon={<Lock />} onClick={() => act(p.position_id, "force-lock", "强制锁定")}>
-                        强锁
-                      </VoltButton>
-                    )}
+                      {p.stops.volatility_locked ? (
+                        <VoltButton size="sm" variant="secondary" icon={<Unlock />} onClick={() => act(p.position_id, "release-lock", "解除锁定")}>
+                          解锁
+                        </VoltButton>
+                      ) : (
+                        <VoltButton size="sm" variant="danger" icon={<Lock />} onClick={() => act(p.position_id, "force-lock", "强制锁定")}>
+                          强锁
+                        </VoltButton>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </VoltCard>
@@ -135,22 +200,24 @@ export default function StopProtectionPage() {
         <FadeIn index={1}>
           <VoltCard className="p-5">
             <div className="mb-3 text-[12.5px] font-semibold text-text">
-              波动率保护锁定 ({(volLocks ?? []).length})
+              波动率保护锁定 ({locksUnavailable ? "—" : locks.length})
             </div>
-            {(volLocks ?? []).length === 0 ? (
+            {locksUnavailable ? (
+              <div className="text-[12px] text-warn">波动率锁定读取失败，无法确认当前是否有锁定。</div>
+            ) : locks.length === 0 ? (
               <div className="text-[12px] text-text-3">当前无异常波动率锁定持仓。</div>
             ) : (
               <div className="space-y-2 text-[12px]">
-                {volLocks!.map((l, i) => {
-                  const codes = Array.isArray(l.reason_codes) ? (l.reason_codes as unknown[]).map(String).join(", ") : "";
-                  const label = String(l.lock_type ?? l.reason ?? (codes || (l.locked ? "波动率已锁定" : l.status ?? "已锁定")));
+                {locks.map((l, i) => {
+                  const type = typeof l.lock_type === "string" ? l.lock_type : "";
+                  const label = `${LOCK_TYPE_CN[type] ?? (type || "波动率锁定")}${l.locked === false ? " · 已解除" : ""}`;
                   return (
                     <div key={i} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 font-mono">
                       <span className="inline-flex min-w-0 items-center gap-2 text-text">
                         {l.symbol ? <SymbolIcon symbol={String(l.symbol)} size={18} /> : null}
                         <span className="truncate">{String(l.symbol ?? l.position_id ?? "—")}</span>
                       </span>
-                      <span className="shrink-0 text-warn">{label}</span>
+                      <span className={cn("shrink-0", l.locked === false ? "text-text-3" : "text-warn")}>{label}</span>
                     </div>
                   );
                 })}
@@ -162,13 +229,15 @@ export default function StopProtectionPage() {
         <FadeIn index={2}>
           <VoltCard className="p-5">
             <div className="mb-3 text-[12.5px] font-semibold text-text">
-              交易所原生 L4 保护委托 ({(exStops ?? []).length})
+              交易所原生 L4 保护委托 ({stopsUnavailable ? "—" : stops.length})
             </div>
-            {(exStops ?? []).length === 0 ? (
+            {stopsUnavailable ? (
+              <div className="text-[12px] text-warn">Freqtrade 未连通，无法确认交易所保护单是否已布防。</div>
+            ) : stops.length === 0 ? (
               <div className="text-[12px] text-text-3">暂无交易所 Reduce-Only 保护单记录。</div>
             ) : (
               <div className="space-y-2 text-[12px]">
-                {exStops!.map((s, i) => {
+                {stops.map((s, i) => {
                   const stopVal = s.exchange_protective_stop ?? s.stop_price;
                   const curVal = s.current_rate ?? s.current_price;
                   return (
@@ -177,8 +246,8 @@ export default function StopProtectionPage() {
                         {s.symbol ? <SymbolIcon symbol={String(s.symbol)} size={18} /> : null}
                         <span className="truncate">{String(s.symbol ?? "—")}</span>
                       </span>
-                      <span className="tnum shrink-0 text-bull">
-                        {stopVal != null ? `止损 ${formatPrice(Number(stopVal))}` : String(s.status ?? "已布防")}
+                      <span className={cn("tnum shrink-0", stopVal != null ? "text-bull" : "text-warn")}>
+                        {stopVal != null ? `止损 ${formatPrice(Number(stopVal))}` : "止损未获取"}
                         {curVal != null ? ` · 现价 ${formatPrice(Number(curVal))}` : ""}
                       </span>
                     </div>

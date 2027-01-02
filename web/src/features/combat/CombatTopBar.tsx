@@ -89,6 +89,10 @@ export function CombatTopBar({
 
   const isDemo = activeSourceMode === "offline_benchmark" || demoMode;
   const isLive = activeSourceMode === "live_exchange";
+  // Measured rows sit next to deterministic seed rows: neither a live feed nor pure drill data.
+  const isMixed = !isDemo && activeSourceMode === "mixed";
+  // Every row is an equity quote fetched outside the exchange's regular session window.
+  const isOffSession = !isDemo && !isMixed && activeSourceMode === "off_session";
   const enabledProfiles = profiles.filter((p) => p.enabled);
   const patrolActive = enabledProfiles.length > 0;
 
@@ -141,7 +145,7 @@ export function CombatTopBar({
           value={market}
           onChange={(e) => setMarket(e.target.value as typeof market)}
           aria-label="切换市场"
-          className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent md:hidden"
+          className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent xl:hidden"
         >
           {MARKET_LIST.map((m) => (
             <option key={m.id} value={m.id}>
@@ -152,7 +156,7 @@ export function CombatTopBar({
 
         {/* VOLT Sharp Market Scope Switcher */}
         <div
-          className="hidden items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 md:inline-flex"
+          className="hidden shrink-0 items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 xl:inline-flex"
           role="group"
           aria-label="全球市场域切换"
         >
@@ -166,7 +170,7 @@ export function CombatTopBar({
                 onClick={() => setMarket(m.id)}
                 title={m.description}
                 className={cn(
-                  "rounded-[6px] px-2.5 py-1 font-display text-[11.5px] transition-colors",
+                  "whitespace-nowrap rounded-[6px] px-2.5 py-1 font-display text-[11.5px] transition-colors",
                   active
                     ? "volt-nav-active bg-nav-sel font-bold text-on-nav-sel"
                     : "font-semibold text-text-2 hover:bg-surface hover:text-text"
@@ -179,7 +183,7 @@ export function CombatTopBar({
         </div>
 
         {/* Minimal Live Feed Indicator with Safe Popover Confirmation (hidden on narrow mobile to prevent header collision) */}
-        <div ref={feedRef} className="relative hidden sm:block">
+        <div ref={feedRef} className="relative hidden shrink-0 sm:block">
           <button
             type="button"
             aria-expanded={feedMenuOpen}
@@ -194,13 +198,17 @@ export function CombatTopBar({
               <span
                 className={cn(
                   "relative inline-flex size-2 rounded-full",
-                  isDemo ? "bg-warn" : isLive ? "bg-bull" : "bg-text-3"
+                  isDemo || isMixed ? "bg-warn" : isLive ? "bg-bull" : "bg-text-3"
                 )}
               />
             </span>
-            <span className={cn("font-medium", isDemo ? "text-warn" : isLive ? "text-text-2" : "text-text-3")}>
+            <span className={cn("whitespace-nowrap font-medium", isDemo || isMixed ? "text-warn" : isLive ? "text-text-2" : "text-text-3")}>
               {isDemo
                 ? "演练数据"
+                : isMixed
+                ? "混合 · 含演练"
+                : isOffSession
+                ? "非交易时段"
                 : isLive
                 ? wsConnected
                   ? "实时 · 2.5s"
@@ -221,11 +229,21 @@ export function CombatTopBar({
           {feedMenuOpen && (
             <div className="absolute left-0 top-full z-50 mt-2 w-64 rounded-2xl border border-border-hover bg-popover p-3 shadow-modal">
               <div className="text-[12px] font-semibold text-text">
-                {isDemo ? "当前处于离线演练模式" : "当前处于实时行情模式"}
+                {isDemo
+                  ? "当前处于离线演练模式"
+                  : isMixed
+                  ? "当前为混合行情"
+                  : isOffSession
+                  ? "当前为非交易时段报价"
+                  : "当前处于实时行情模式"}
               </div>
               <p className="mt-1 text-[11.5px] leading-relaxed text-text-3">
                 {isDemo
                   ? "使用本地基准行情数据演练策略，不依赖交易所外网。"
+                  : isMixed
+                  ? "部分标的缺少实时报价，已用本地基准数据补位；这些行不是实测行情。"
+                  : isOffSession
+                  ? "交易所不在常规交易时段内，股票报价为收盘价或集合竞价价格，不是实时成交价。"
                   : "默认直连实时流（WS 2.5s / 快照 15s）。网络受限时可手动切换离线演练。"}
               </p>
               <div className="mt-2.5 flex items-center justify-end gap-1.5">

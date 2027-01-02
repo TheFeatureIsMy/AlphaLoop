@@ -84,10 +84,17 @@ class BacktestRunResponse(BaseModel):
     equity_curve: list[EquityPoint] = []
     trades: list[TradeRow] = []
     sharpe_ratio: float = 0
+    # measured | undefined_insufficient_samples | undefined_zero_variance | unreported; absent on runs stored before it existed.
+    sharpe_state: Optional[str] = None
     max_drawdown: float = 0
     win_rate: float = 0
+    # True when the stored win rate sits in (0, 1] and the run's own trades cannot decide
+    # whether it is a percent or a legacy fraction; such a value must not be printed.
+    win_rate_unit_ambiguous: bool = False
     total_return: float = 0
     profit_factor: Optional[float] = 0
+    # measured | undefined_no_losses | unreported; absent on runs stored before it existed.
+    profit_factor_state: Optional[str] = None
     total_trades: int = 0
     error_message: Optional[str] = None
     created_at: Optional[datetime] = None
@@ -103,6 +110,11 @@ class BacktestRunResponse(BaseModel):
         if self.result and not self.trades:
             raw_tr = self.result.get("trades", [])
             self.trades = [TradeRow(**t) for t in raw_tr if isinstance(t, dict)]
+        metrics = self.result.get("metrics") if isinstance(self.result, dict) else None
+        if isinstance(metrics, dict) and isinstance(metrics.get("profit_factor_state"), str):
+            self.profit_factor_state = metrics["profit_factor_state"]
+        if isinstance(metrics, dict) and isinstance(metrics.get("sharpe_state"), str):
+            self.sharpe_state = metrics["sharpe_state"]
         return self
 
 

@@ -18,6 +18,7 @@ from app.schemas.dryrun_v2 import (
     DryRunStatusResponse,
     DryRunSyncResponse,
 )
+from app.security.deps import get_current_tenant_id, parse_tenant_int
 from app.services.command_bus import CommandBusService
 from app.services.dsl_hasher import compute_dsl_hash
 from app.services.dryrun_sync import DryRunSyncService
@@ -86,8 +87,13 @@ def stop_dryrun(
     dryrun_id: int,
     req: StopDryRunRequest = StopDryRunRequest(),
     db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
-    run = db.query(DryRunRun).filter(DryRunRun.id == dryrun_id).first()
+    tenant_id = parse_tenant_int(tenant_raw)
+    run_query = db.query(DryRunRun).filter(DryRunRun.id == dryrun_id)
+    if tenant_id is not None:
+        run_query = run_query.filter(DryRunRun.tenant_id == tenant_id)
+    run = run_query.first()
     if not run:
         raise HTTPException(status_code=404, detail="DryRunRun not found")
 
@@ -119,13 +125,21 @@ def stop_dryrun(
 
 
 @router.get("/status/{command_id}", response_model=DryRunStatusResponse)
-def get_dryrun_status(command_id: uuid.UUID, db: Session = Depends(get_db)):
+def get_dryrun_status(
+    command_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tenant_id = parse_tenant_int(tenant_raw)
     svc = CommandBusService(db)
     cmd = svc.get_by_id(command_id)
-    if cmd is None:
+    if cmd is None or (tenant_id is not None and cmd.tenant_id != tenant_id):
         raise HTTPException(status_code=404, detail="Command not found")
 
-    run = db.query(DryRunRun).filter(DryRunRun.command_id == str(command_id)).first()
+    run_query = db.query(DryRunRun).filter(DryRunRun.command_id == str(command_id))
+    if tenant_id is not None:
+        run_query = run_query.filter(DryRunRun.tenant_id == tenant_id)
+    run = run_query.first()
 
     return DryRunStatusResponse(
         command_id=cmd.id,
@@ -144,8 +158,12 @@ def list_dryruns(
         None, description="Filter by strategy version UUID (DryRunRun.strategy_version_id as text)",
     ),
     db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
+    tenant_id = parse_tenant_int(tenant_raw)
     query = db.query(DryRunRun)
+    if tenant_id is not None:
+        query = query.filter(DryRunRun.tenant_id == tenant_id)
     if strategy_version_id is not None:
         query = query.filter(DryRunRun.strategy_version_id == str(strategy_version_id))
     runs = (
@@ -159,16 +177,32 @@ def list_dryruns(
 
 
 @router.get("/{dryrun_id}", response_model=DryRunRunResponse)
-def get_dryrun(dryrun_id: int, db: Session = Depends(get_db)):
-    run = db.query(DryRunRun).filter(DryRunRun.id == dryrun_id).first()
+def get_dryrun(
+    dryrun_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tenant_id = parse_tenant_int(tenant_raw)
+    query = db.query(DryRunRun).filter(DryRunRun.id == dryrun_id)
+    if tenant_id is not None:
+        query = query.filter(DryRunRun.tenant_id == tenant_id)
+    run = query.first()
     if not run:
         raise HTTPException(status_code=404, detail="DryRunRun not found")
     return DryRunRunResponse.model_validate(run)
 
 
 @router.post("/{dryrun_id}/sync", response_model=DryRunSyncResponse)
-async def sync_dryrun(dryrun_id: int, db: Session = Depends(get_db)):
-    run = db.query(DryRunRun).filter(DryRunRun.id == dryrun_id).first()
+async def sync_dryrun(
+    dryrun_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    tenant_id = parse_tenant_int(tenant_raw)
+    query = db.query(DryRunRun).filter(DryRunRun.id == dryrun_id)
+    if tenant_id is not None:
+        query = query.filter(DryRunRun.tenant_id == tenant_id)
+    run = query.first()
     if not run:
         raise HTTPException(status_code=404, detail="DryRunRun not found")
 

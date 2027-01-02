@@ -4,7 +4,7 @@ import { ObsidianDrawer } from "@/components/shell/ObsidianDrawer";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { formatStatusCn } from "@/lib/format";
 import { useLiveReadiness } from "@/lib/hooks";
-import { countPassedReadinessChecks, isReadinessCheckPassed } from "@/lib/readinessStatus";
+import { countPassedReadinessChecks, isReadinessCheckPassed, readableCheckValue, readinessBadge, readinessToneClass } from "@/lib/readinessStatus";
 import { cn } from "@/lib/utils";
 
 const GROUP_LABELS: Record<string, string> = {
@@ -51,8 +51,8 @@ export function ReadinessDrawer({
 
   const checks = data?.checks ?? [];
   const groups = [...new Set(checks.map((c) => c.group))];
-  const { passed, total } = countPassedReadinessChecks(checks);
-  const ready = data?.state === "READY";
+  const { passed, total, known } = countPassedReadinessChecks(checks);
+  const badge = readinessBadge(data);
 
   return (
     <ObsidianDrawer
@@ -62,7 +62,7 @@ export function ReadinessDrawer({
       eyebrow="策略体检与上线门禁"
       title={
         <div className="flex items-center gap-2">
-          <ShieldCheck className={cn("size-4 shrink-0", ready ? "text-bull" : "text-accent-text")} />
+          <ShieldCheck className={cn("size-4 shrink-0", badge.tone === "bull" ? "text-bull" : "text-accent-text")} />
           <span className="truncate">体检与实盘准入</span>
           <span className="ml-auto">
             <VoltButton
@@ -77,7 +77,7 @@ export function ReadinessDrawer({
           </span>
         </div>
       }
-      subtitle={strategyName ? `当前策略：${strategyName}` : "11 项硬风控准入门禁实时核验"}
+      subtitle={strategyName ? `当前策略：${strategyName}` : "硬风控准入门禁实时核验"}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <VoltButton
@@ -111,30 +111,33 @@ export function ReadinessDrawer({
           <div>
             <div className="text-[11.5px] text-text-3">门禁通过率</div>
             <div className="tnum mt-1 font-display text-[22px] font-bold text-text">
-              {passed} / {total}
+              {known ? `${passed} / ${total}` : "— / —"}
             </div>
           </div>
           <span
             className={cn(
               "rounded-full px-3 py-1 text-[11.5px] font-semibold",
-              ready ? "bg-bull-soft text-bull" : "bg-bear-soft text-bear",
+              readinessToneClass(badge.tone),
             )}
           >
-            {ready ? "满足实盘准入" : formatStatusCn(data?.grand_status || "未就绪")}
+            {badge.label}
           </span>
         </div>
 
         {/* Grouped Gate List */}
         <div className="space-y-4">
-          {groups.map((g) => (
-            <div key={g} className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-text-3">
-                {GROUP_LABELS[g] ?? g}
-              </div>
-              <div className="divide-y divide-border/50 rounded-xl border border-border bg-surface/40 px-3.5">
-                {checks
-                  .filter((c) => c.group === g)
-                  .map((c) => {
+          {groups.map((g) => {
+            const header = GROUP_LABELS[g] ?? g;
+            const groupChecks = checks.filter((c) => c.group === g);
+            // A group whose only row repeats the header name adds a line and no information.
+            const showHeader = groupChecks.some((c) => c.label !== header);
+            return (
+              <div key={g} className="space-y-1.5">
+                {showHeader && (
+                  <div className="text-[11px] font-semibold text-text-3">{header}</div>
+                )}
+                <div className="divide-y divide-border/50 rounded-xl border border-border bg-surface/40 px-3.5">
+                  {groupChecks.map((c) => {
                     const passedCheck = isReadinessCheckPassed(c.status);
                     const tone = statusDot(c.status);
                     const linkTo = CHECK_REDIRECTS[c.key] ?? "/trade?tab=readiness";
@@ -146,7 +149,7 @@ export function ReadinessDrawer({
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className={cn("tnum font-mono text-[11.5px] font-semibold", tone.text)}>
-                            {c.value || formatStatusCn(c.status)}
+                            {readableCheckValue(c.value) || formatStatusCn(c.status)}
                           </span>
                           {!passedCheck && (
                             <Link
@@ -161,9 +164,10 @@ export function ReadinessDrawer({
                       </div>
                     );
                   })}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </ObsidianDrawer>

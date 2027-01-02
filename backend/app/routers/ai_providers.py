@@ -163,6 +163,20 @@ def models_status():
     except Exception as exc:
         statuses["timesfm"] = {"loaded": False, "available": False, "error": str(exc)}
 
+    # Kronos (OHLCV-native financial time-series forecast)
+    try:
+        from app.services.forecast_adapters import KronosAdapter
+
+        kronos = KronosAdapter()
+        statuses["kronos"] = {
+            "loaded": bool(kronos.service_url),
+            "available": kronos.available,
+            "model_id": "kronos-ohlcv",
+            "mode": "http_sidecar" if kronos.service_url else ("local" if kronos.local_available else "unconfigured"),
+        }
+    except Exception as exc:
+        statuses["kronos"] = {"loaded": False, "available": False, "error": str(exc)}
+
     # SHAP / LightGBM
     try:
         from app.services.shap_service import shap_service

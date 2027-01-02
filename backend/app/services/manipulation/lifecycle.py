@@ -71,6 +71,14 @@ CONSERVATIVE_SIGNALS: dict[str, TradingSignal] = {
 }
 
 
+def _below(features: dict[str, float], key: str, threshold: float) -> bool:
+    """True only when the feature was measured and reads below the threshold.
+
+    An unmeasured feature is absent from the dict; it must not be read as a calm 0.
+    """
+    return key in features and features[key] < threshold
+
+
 class ManipulationLifecycleTracker:
     """State machine tracking manipulation events through their lifecycle."""
 
@@ -93,7 +101,7 @@ class ManipulationLifecycleTracker:
                     features.get("volume_zscore", 0) > 40):
                 return LifecycleStage.MARKUP
             # False alarm: consolidation weakens, no breakout after extended period
-            if features.get("consolidation_score", 0) < 20:
+            if _below(features, "consolidation_score", 20):
                 return LifecycleStage.FALSE_ALARM
 
         elif current_stage == LifecycleStage.MARKUP:
@@ -102,7 +110,7 @@ class ManipulationLifecycleTracker:
                     features.get("volume_price_divergence", 0) > 40):
                 return LifecycleStage.DISTRIBUTE
             # False alarm: price returns to pre-markup level
-            if features.get("dump_then_recover", 0) < 10 and features.get("breakout_velocity", 0) < 10:
+            if _below(features, "dump_then_recover", 10) and _below(features, "breakout_velocity", 10):
                 return LifecycleStage.FALSE_ALARM
 
         elif current_stage == LifecycleStage.DISTRIBUTE:
@@ -113,8 +121,8 @@ class ManipulationLifecycleTracker:
 
         elif current_stage == LifecycleStage.COLLAPSE:
             # Mark as completed when volatility subsides
-            if (features.get("volume_zscore", 0) < 20 and
-                    features.get("price_range_spike", 0) < 20):
+            if (_below(features, "volume_zscore", 20) and
+                    _below(features, "price_range_spike", 20)):
                 return LifecycleStage.COMPLETED
 
         return current_stage  # No transition

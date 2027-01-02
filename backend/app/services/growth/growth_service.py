@@ -31,6 +31,13 @@ from app.services.growth.report_builder import generate_findings, generate_sugge
 from app.services.growth.trade_analyzer import compute_metrics
 
 
+def _utc_naive(value: datetime | None) -> datetime | None:
+    """Naive UTC wall clock; an aware value is converted, never stripped of its offset."""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 class GrowthService:
     can_live_trade: Literal[False] = False
     auto_execute: Literal[False] = False
@@ -144,6 +151,14 @@ class GrowthService:
             raise ValueError(f"StrategyVersion {report.strategy_version_id} not found")
 
         metrics = TradeMetrics(**(report.metrics or {}))
+        if metrics.pct_unit != "percentage_points":
+            # A report persisted before the percentage-point conversion may still hold
+            # fractions, and the suggestion thresholds compare against percentage
+            # points — reading it would tighten or loosen a strategy on a false basis.
+            raise ValueError(
+                "Report metrics predate the percentage-point conversion; "
+                "regenerate the report before generating a candidate"
+            )
         findings = [Finding(**f) for f in (report.findings or [])]
 
         candidate_data = generate_candidate(
@@ -236,7 +251,14 @@ class GrowthService:
     # ── Internal helpers ──────────────────────────────────────────────
 
     def _version_for_daily_review(self, trades: list[ExecutionTrade]) -> uuid.UUID | None:
-        """A daily review must point at a real strategy version so a candidate can be built."""
+        """The strategy version a daily review can honestly be attributed to.
+
+        Only a trade that carries a run identifies a version. Falling back to the newest
+        version in the database attributed a review of unattributable trades to whatever
+        strategy happened to be created last — including another tenant's — and a candidate
+        built from it would inherit that false lineage. `None` keeps the report and makes
+        `generate_candidate` refuse it.
+        """
         for trade in trades:
             run_id = getattr(trade, "strategy_run_id", None)
             if not run_id:
@@ -244,10 +266,7 @@ class GrowthService:
             run = self._db.get(StrategyRun, run_id)
             if run is not None and run.strategy_version_id:
                 return run.strategy_version_id
-        latest = self._db.scalar(
-            select(StrategyVersion).order_by(StrategyVersion.created_at.desc()).limit(1)
-        )
-        return latest.id if latest is not None else None
+        return None
 
     def _get_trades_for_run(self, strategy_run_id: uuid.UUID) -> list[ExecutionTrade]:
         stmt = (
@@ -265,15 +284,16 @@ class GrowthService:
             .where(ExecutionTrade.status == "closed")
         )
         trades = list(self._db.scalars(stmt).all())
-        if trades:
-            return trades
 
-        # Fallback: include closed PaperSignalPosition records so Paper signals feed Growth Evolution
+        # Closed PaperSignalPosition rows are a second, disjoint ledger: the paper venue
+        # never writes ExecutionTrade. Reading them only when the first ledger came back
+        # empty dropped every paper trade from a day that also had one freqtrade trade, so
+        # the review under-reported the day it exists to explain.
         from types import SimpleNamespace
         from app.domain.paper_signal import PaperSignalPosition
 
-        start_naive = start.replace(tzinfo=None) if start.tzinfo else start
-        end_naive = end.replace(tzinfo=None) if end.tzinfo else end
+        start_naive = _utc_naive(start)
+        end_naive = _utc_naive(end)
         paper_rows = (
             self._db.query(PaperSignalPosition)
             .filter(
@@ -284,8 +304,8 @@ class GrowthService:
         )
         projected: list[Any] = []
         for p in paper_rows:
-            c_at = p.closed_at.replace(tzinfo=None) if p.closed_at and p.closed_at.tzinfo else p.closed_at
-            o_at = p.opened_at.replace(tzinfo=None) if p.opened_at and p.opened_at.tzinfo else p.opened_at
+            c_at = _utc_naive(p.closed_at)
+            o_at = _utc_naive(p.opened_at)
             if c_at is None or not (start_naive <= c_at <= end_naive):
                 continue
             projected.append(
@@ -299,4 +319,4 @@ class GrowthService:
                     strategy_run_id=None,
                 )
             )
-        return projected
+        return trades + projected

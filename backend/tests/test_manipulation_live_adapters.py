@@ -30,6 +30,37 @@ def test_orderbook_level_diff_detects_spoofing_and_liquidity_void():
     assert snap2.data_quality > 0
 
 
+def test_orderbook_without_a_previous_book_marks_cancellations_unmeasured():
+    bids = [[100.0, 5.0], [99.8, 50.0], [99.5, 4.0]]
+    asks = [[100.2, 5.0], [100.5, 4.0], [103.0, 3.0]]
+
+    snap, _, _ = _analyze_orderbook_levels(bids, asks)
+
+    assert "cancel_rate_5m" in snap.unmeasured
+    assert "spoof_pattern_count" in snap.unmeasured
+    assert "liquidity_void_depth" not in snap.unmeasured
+    assert snap.data_quality == round(1 - len(snap.unmeasured) / 8, 2)
+
+
+def test_orderbook_without_depth_marks_ratio_and_walls_unmeasured():
+    bids = [[100.0, 0.0], [99.5, 0.0]]
+    asks = [[100.2, 0.0], [100.5, 0.0]]
+
+    snap, _, _ = _analyze_orderbook_levels(bids, asks)
+
+    assert "bid_depth_ratio" in snap.unmeasured
+    assert "large_order_count" in snap.unmeasured
+    assert "bid_ask_spread" not in snap.unmeasured
+
+
+def test_empty_orderbook_reports_nothing():
+    snap, bid_walls, ask_walls = _analyze_orderbook_levels([], [])
+
+    assert snap.data_quality == 0.0
+    assert len(snap.unmeasured) == 8
+    assert bid_walls == {} and ask_walls == {}
+
+
 def test_bubblemaps_style_concentration_metrics():
     holders = [
         {"address": "0x1", "percent": "0.35"},
@@ -43,35 +74,82 @@ def test_bubblemaps_style_concentration_metrics():
     assert conc["hhi"] > 0.20
 
 
-def test_cross_market_adapter_parses_binance_futures_telemetry(monkeypatch):
+def test_cross_market_adapter_builds_a_union_time_grid_without_fabrication(monkeypatch):
+    base = 1_700_000_000_000
+    hour = 3_600_000
+    requested: list[str] = []
+
     async def fake_fetch_json(url: str, *, params=None, headers=None, timeout_s=10.0):
+        requested.append(url)
         if "ticker/price" in url:
             return 200, {"price": "60000.0"}
         if "premiumIndex" in url:
             return 200, {"markPrice": "60300.0", "lastFundingRate": "0.0025"}
         if "fundingRate" in url:
-            hist = [{"fundingRate": "0.0001"} for _ in range(34)] + [{"fundingRate": "0.005"}]
+            hist = [
+                {"fundingRate": "0.0001", "fundingTime": base + i * 8 * hour, "markPrice": "60000.0"}
+                for i in range(39)
+            ]
+            hist.append({"fundingRate": "0.005", "fundingTime": base + 39 * 8 * hour, "markPrice": "60100.0"})
             return 200, hist
         if "openInterestHist" in url:
-            hist = [{"sumOpenInterestValue": str(1_000_000 + i * 20_000)} for i in range(35)]
-            return 200, hist
+            return 200, [
+                {"sumOpenInterestValue": str(1_000_000 + i * 20_000), "timestamp": base + i * hour}
+                for i in range(35)
+            ]
         if "globalLongShortAccountRatio" in url:
-            hist = [{"longShortRatio": "1.1"} for _ in range(34)] + [{"longShortRatio": "2.4"}]
-            return 200, hist
-        if "takerlongshortRatio" in url:
-            hist = [{"buyVol": "500", "sellVol": "100"} for _ in range(35)]
+            hist = [{"longShortRatio": "1.1", "timestamp": base + i * hour} for i in range(34)]
+            hist.append({"longShortRatio": "2.4", "timestamp": base + 34 * hour})
             return 200, hist
         return 404, None
 
     monkeypatch.setattr("app.services.manipulation.live_adapters.fetch_json", fake_fetch_json)
     adapter = LiveCrossMarketAdapter()
     hist = asyncio.run(adapter._fetch_history_async("BTC/USDT", limit=35))
-    assert len(hist) == 35
-    assert hist[-1].spot_price == 60000.0
-    assert hist[-1].perpetual_price == 60300.0
+
+    # Taker buy/sell volume is not a liquidation feed, so it must not be fetched or relabelled.
+    assert not any("takerlongshortRatio" in url for url in requested)
+
+    stamps = [s.timestamp for s in hist]
+    assert stamps == sorted(stamps)
+    assert len(set(stamps)) == len(stamps)
+
+    # Now is the only instant both legs are published, so it is the only real basis.
+    latest = hist[-1]
+    assert latest.spot_price == 60000.0
+    assert latest.perpetual_price == 60300.0
+    assert latest.basis == 300.0
+    assert latest.basis_pct == 0.5
+    assert "basis_pct" not in latest.unmeasured
+    for snap in hist[:-1]:
+        assert "basis_pct" in snap.unmeasured
+        assert "spot_price" in snap.unmeasured
+
+    # Nothing was published for liquidations, top-trader positioning, predicted funding or 24h OI change.
+    for snap in hist:
+        for key in (
+            "liquidation_24h_long",
+            "liquidation_24h_short",
+            "top_trader_long_short",
+            "predicted_funding_rate",
+            "oi_change_24h_pct",
+        ):
+            assert key in snap.unmeasured
+        assert snap.data_quality == round(1 - len(snap.unmeasured) / 12, 2)
+
+    funding_only = [
+        s for s in hist if "funding_rate" not in s.unmeasured and "open_interest" in s.unmeasured
+    ]
+    assert funding_only
+    assert funding_only[-1].funding_rate == 0.005
+    assert funding_only[-1].perpetual_price == 60100.0
+
     cm_features = compute_cross_market_features([s.to_dict() for s in hist])
     assert cm_features["funding_rate_zscore"] > 50
     assert cm_features["oi_surge_score"] > 0
+    assert cm_features["long_short_extreme"] == 100.0
+    assert "basis_zscore" not in cm_features
+    assert "liquidation_imbalance" not in cm_features
     assert cm_features["cross_market_squeeze_score"] > 30
 
 

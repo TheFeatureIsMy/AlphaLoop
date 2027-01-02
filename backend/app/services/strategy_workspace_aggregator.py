@@ -327,6 +327,7 @@ class StrategyWorkspaceAggregator:
                     status=r.status,
                     total_return=r.total_return,
                     win_rate=r.win_rate,
+                    win_rate_unit_ambiguous=r.win_rate_unit_ambiguous,
                     max_drawdown=r.max_drawdown,
                     sharpe_ratio=r.sharpe_ratio,
                 )

@@ -7,6 +7,9 @@ import { WorkbenchEmbedProvider } from "@/components/shell/WorkbenchSection";
 import { PriceAlertsPanel } from "@/features/trade/PriceAlertsPanel";
 import { TradeReviewPanel } from "@/features/trade/TradeReviewPanel";
 import { useActiveContext } from "@/lib/activeContext";
+import { dailyLossRemainingPct } from "@/lib/dashboard";
+import { entryLockReasonLabel, entryLockState, guardConsumptionPct, isBudgetVerified } from "@/lib/guardState";
+import { useCopilotState } from "@/lib/copilotHooks";
 import {
   useBlockNewEntries,
   useCircuitBreakers,
@@ -76,22 +79,36 @@ function RiskCockpitRibbon({
   const unblockEntries = useUnblockNewEntries();
   const emergencyResume = useEmergencyResume();
 
-  const normal = data?.state?.toLowerCase() === "normal";
-  const blocked = Boolean(
-    data?.emergency_locked ||
-      (data?.account_state &&
-        data.account_state.toLowerCase() !== "allow" &&
-        data.account_state.toLowerCase() !== "normal") ||
-      (data?.reason_codes ?? []).some((c) => c.includes("block") || c.includes("kill_switch")) ||
-      (data?.active_locks ?? []).length > 0
-  );
+  const { data: copilotState } = useCopilotState();
+  const lockState = entryLockState({
+    emergencyLocked: data?.emergency_locked,
+    activeLockCount: data?.active_locks?.length,
+    externalBlocked: copilotState?.risk_summary.new_entries_blocked,
+    accountState: data?.account_state,
+    reasonCodes: data?.reason_codes,
+  });
+  const lockUnknown = lockState === "unknown";
+  // Entries are permitted while no guard can be evaluated: the configured loss limits are then
+  // not enforced at all, which the operator must be told on the trading surface itself.
+  const limitsUnenforced =
+    lockState === "clear" && (data?.guards?.length ?? 0) > 0 && !isBudgetVerified(data?.guards);
+  // POST /api/risk/unblock only clears the manual block; the emergency resume clears the kill
+  // switch. A guard that failed closed stays blocked until its data source recovers, so neither
+  // button may be offered for it.
+  const manualLocked = (data?.active_locks ?? []).length > 0;
+  const emergencyLocked = data?.emergency_locked === true;
+  const guardLocked = lockState === "blocked" && !manualLocked && !emergencyLocked;
+  const lockReason = data?.reason_codes?.length
+    ? entryLockReasonLabel(data.reason_codes[0])
+    : copilotState?.risk_summary.new_entries_blocked === true
+      ? "AI 副驾已禁止开新仓"
+      : "防火墙拒绝开仓";
 
-  const exposure =
-    Math.max(
-      0,
-      ...(data?.guards ?? []).map((g) => (g.limit_value > 0 ? g.current_value / g.limit_value : 0))
-    ) * 100;
-  const exposureTone = exposure >= 85 ? "text-bear" : exposure >= 50 ? "text-warn" : "text-bull";
+  const guards = data?.guards ?? [];
+  const exposure = guardConsumptionPct(guards);
+  const exposureTone =
+    exposure == null ? "text-text-3" : exposure >= 85 ? "text-bear" : exposure >= 50 ? "text-warn" : "text-bull";
+  const dailyLeft = dailyLossRemainingPct(dash);
 
   return (
     <div className="w-full px-5 pt-4 xl:px-7 2xl:px-8">
@@ -106,6 +123,7 @@ function RiskCockpitRibbon({
 
           <SpringPillTabs
             size="sm"
+            className="max-w-full flex-wrap"
             items={[
               { id: "firewall", label: "防线与相关性" },
               { id: "stops", label: "四级止损" },
@@ -130,42 +148,62 @@ function RiskCockpitRibbon({
           {riskSection !== "firewall" && (
             <div className="hidden items-center gap-3 rounded-full border border-border bg-surface px-3 py-1 font-mono text-[11px] xl:inline-flex">
               <span className="text-text-3">
-                风险水位 <strong className={cn("tnum", exposureTone)}>{Math.round(exposure)}%</strong>
+                风险水位{" "}
+                <strong
+                  className={cn("tnum", exposureTone)}
+                  title={exposure == null ? "风险水位未知：没有任何风控项同时具备当前值与上限" : undefined}
+                >
+                  {exposure == null ? "—" : `${Math.round(exposure)}%`}
+                </strong>
               </span>
               <span className="h-3 w-px bg-border" />
               <span className="text-text-3">
                 日损余量{" "}
-                <strong className="tnum text-text">
-                  {(dash?.risk.daily_loss_remaining_pct ?? 100).toFixed(1)}%
+                <strong
+                  className="tnum text-text"
+                  title={dailyLeft == null ? "日损余量未知：风控日损预算未配置或不可用" : undefined}
+                >
+                  {dailyLeft == null ? "—" : `${dailyLeft.toFixed(1)}%`}
                 </strong>
               </span>
               <span className="h-3 w-px bg-border" />
               <span className="text-text-3">
                 活跃拦截{" "}
-                <strong className={cn("tnum", (data?.active_locks.length ?? 0) > 0 ? "text-bear" : "text-bull")}>
+                <strong
+                  className={cn(
+                    "tnum",
+                    (data?.active_locks.length ?? 0) > 0
+                      ? "text-bear"
+                      : lockState === "clear"
+                        ? "text-bull"
+                        : "text-text-3"
+                  )}
+                >
                   {data?.active_locks.length ?? 0}
                 </strong>
               </span>
             </div>
           )}
 
-          {blocked ? (
+          {manualLocked || emergencyLocked ? (
             <div className="flex items-center gap-2">
-              <VoltButton
-                size="sm"
-                variant="secondary"
-                icon={<Unlock />}
-                disabled={unblockEntries.isPending}
-                onClick={() =>
-                  unblockEntries.mutate(undefined, {
-                    onSuccess: () => notify("已解除开仓封锁", "风控防火墙恢复正常", "bull"),
-                    onError: (e) => notify("解除失败", e instanceof Error ? e.message : "请重试", "bear"),
-                  })
-                }
-              >
-                解除禁止开仓
-              </VoltButton>
-              {data?.emergency_locked && (
+              {manualLocked && (
+                <VoltButton
+                  size="sm"
+                  variant="secondary"
+                  icon={<Unlock />}
+                  disabled={unblockEntries.isPending}
+                  onClick={() =>
+                    unblockEntries.mutate(undefined, {
+                      onSuccess: () => notify("已解除开仓封锁", "风控防火墙恢复正常", "bull"),
+                      onError: (e) => notify("解除失败", e instanceof Error ? e.message : "请重试", "bear"),
+                    })
+                  }
+                >
+                  解除禁止开仓
+                </VoltButton>
+              )}
+              {emergencyLocked && (
                 <VoltButton
                   size="sm"
                   variant="primary"
@@ -182,21 +220,47 @@ function RiskCockpitRibbon({
                 </VoltButton>
               )}
             </div>
-          ) : (
-            <VoltButton
-              size="sm"
-              variant="danger"
-              icon={<Lock />}
-              disabled={blockEntries.isPending}
-              onClick={() =>
-                blockEntries.mutate(undefined, {
-                  onSuccess: () => notify("已激活开仓防火墙", "所有新开仓指令将被拦截", "bear"),
-                  onError: (e) => notify("操作失败", e instanceof Error ? e.message : "请重试", "bear"),
-                })
-              }
+          ) : guardLocked ? (
+            <span
+              title="防火墙按「无法校验即拒绝」处理，新开仓会被拒绝；数据恢复同步后会自动重新校验。"
+              className="inline-flex items-center gap-1.5 rounded-full border border-bear/35 bg-bear-soft/45 px-3 py-1 text-[11.5px] font-medium text-bear"
             >
-              {normal ? "禁止新开仓" : "锁定开仓"}
-            </VoltButton>
+              <ShieldAlert className="size-3.5" />
+              防火墙拦截：{lockReason}
+            </span>
+          ) : (
+            <>
+              {lockUnknown && (
+                <span
+                  title="防火墙状态未能读取，无法确认是否允许新开仓。"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 bg-warn/10 px-3 py-1 text-[11.5px] font-medium text-warn"
+                >
+                  风控状态待确认
+                </span>
+              )}
+              {limitsUnenforced && (
+                <span
+                  title="该账户没有已实现盈亏数据源，防火墙无法校验日亏损、周亏损与连续亏损上限；新开仓不受这三项限额约束，仅受手动封锁与熔断开关约束。"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-warn/40 bg-warn/10 px-3 py-1 text-[11.5px] font-medium text-warn"
+                >
+                  亏损限额未生效
+                </span>
+              )}
+              <VoltButton
+                size="sm"
+                variant="danger"
+                icon={<Lock />}
+                disabled={blockEntries.isPending}
+                onClick={() =>
+                  blockEntries.mutate(undefined, {
+                    onSuccess: () => notify("已激活开仓防火墙", "所有新开仓指令将被拦截", "bear"),
+                    onError: (e) => notify("操作失败", e instanceof Error ? e.message : "请重试", "bear"),
+                  })
+                }
+              >
+                禁止新开仓
+              </VoltButton>
+            </>
           )}
         </div>
       </div>
@@ -277,7 +341,7 @@ export default function TradeRiskPage({ defaultTab = "execution" }: { defaultTab
     rawSub === "failures" ? "failures" : "journal"
   );
 
-  const { data: ordersData } = useOrdersPositions();
+  const { data: ordersData, error: ordersError } = useOrdersPositions();
   const { data: paperData } = usePaperSignalPositions();
   const { data: riskOverview } = useRiskOverview();
   const { data: breakersData } = useCircuitBreakers();
@@ -343,6 +407,9 @@ export default function TradeRiskPage({ defaultTab = "execution" }: { defaultTab
   const openPositionsCount =
     (ordersData?.positions.length ?? 0) +
     (paperData?.positions ?? []).filter((p) => p.status === "open").length;
+  // A refused read is not an empty book, so any failure leaves the live count unknown and the badge
+  // must not read as a total.
+  const openPositionsPartial = ordersData == null && ordersError != null;
   const unresolvedBreakers = (breakersData?.records ?? []).filter((r) => !r.resolved).length;
   const activeAlertsCount = (alertsData?.alerts ?? []).filter((a) => a.enabled).length;
   const riskAlertCount = (riskOverview?.active_locks.length ?? 0) + unresolvedBreakers;
@@ -358,11 +425,12 @@ export default function TradeRiskPage({ defaultTab = "execution" }: { defaultTab
         activeTab={activeTab}
         onChangeTab={(next) => setTab(next)}
         openPositionsCount={openPositionsCount}
+        openPositionsPartial={openPositionsPartial}
         riskAlertCount={riskAlertCount}
         readinessPassed={readinessPassed}
         readinessTotal={readinessTotal}
-        emergencyLocked={Boolean(riskOverview?.emergency_locked)}
-        firewallState={riskOverview?.state ?? "normal"}
+        emergencyLocked={riskOverview?.emergency_locked ?? null}
+        firewallState={riskOverview?.state ?? null}
       />
 
       <WorkbenchEmbedProvider>

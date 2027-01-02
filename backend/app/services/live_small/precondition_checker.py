@@ -1,4 +1,4 @@
-"""Precondition checker — 7 gates that must all pass before live_small."""
+"""Precondition checker — 8 gates that must all pass before live_small."""
 from __future__ import annotations
 
 from app.schemas.live_small import PreconditionItem, PreconditionReport, RunHistoryStats
@@ -11,6 +11,7 @@ def check_preconditions(stats: RunHistoryStats) -> PreconditionReport:
     items: list[PreconditionItem] = [
         _check_status(stats),
         _check_backtest(stats),
+        _check_overfitting_gate(stats),
         _check_dryrun_duration(stats),
         _check_dryrun_health(stats),
         _check_risk_binding(stats),
@@ -84,4 +85,13 @@ def _check_no_active_run(s: RunHistoryStats) -> PreconditionItem:
         name="no_active_live_small",
         passed=ok,
         reason="" if ok else "Another live_small run is already active for this strategy",
+    )
+
+
+def _check_overfitting_gate(s: RunHistoryStats) -> PreconditionItem:
+    ok = bool(s.overfitting_gate_passed)
+    return PreconditionItem(
+        name="overfitting_gate",
+        passed=ok,
+        reason="" if ok else (s.overfitting_gate_reason or "Strategy has not passed the 5-pillar overfitting gate"),
     )

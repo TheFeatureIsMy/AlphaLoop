@@ -1,0 +1,20 @@
+# Isolated TradingAgents Multi-Agent Bull/Bear Debate Sidecar
+# Usage:
+#   docker compose -f docker-compose.tradingagents.yml up -d --build
+# Then set in AlphaLoop backend .env:
+#   TRADINGAGENTS_SIDECAR_URL=http://127.0.0.1:8910
+
+services:
+  tradingagents-sidecar:
+    build:
+      context: ./sidecar/tradingagents
+      dockerfile: Dockerfile
+    container_name: alphaloop-tradingagents
+    restart: unless-stopped
+    environment:
+      TRADINGAGENTS_SIDECAR_TOKEN: "${TRADINGAGENTS_SIDECAR_TOKEN:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+    ports:
+      - "127.0.0.1:${TRADINGAGENTS_PORT:-8910}:8910"

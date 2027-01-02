@@ -44,11 +44,20 @@ const FadeContent: React.FC<FadeContentProps> = ({
     const el = ref.current;
     if (!el) return;
 
-    let scrollerTarget: Element | string | null = container || document.getElementById('snap-main-container') || null;
+    let scrollerTarget: Element | string | null = container || document.getElementById('main-content') || null;
 
     if (typeof scrollerTarget === 'string') {
       scrollerTarget = document.querySelector(scrollerTarget);
     }
+
+    const isInView = () => {
+      const rect = el.getBoundingClientRect();
+      const bounds =
+        scrollerTarget instanceof Element
+          ? scrollerTarget.getBoundingClientRect()
+          : { top: 0, bottom: window.innerHeight };
+      return rect.top < bounds.bottom && rect.bottom > bounds.top;
+    };
 
     const startPct = (1 - threshold) * 100;
     const getSeconds = (val: number) => (val > 10 ? val / 1000 : val);
@@ -92,9 +101,10 @@ const FadeContent: React.FC<FadeContentProps> = ({
       onEnter: () => tl.play()
     });
 
-    // 兜底:rAF 被系统节流/冻结时(后台标签页、低端设备),1.6s 后强制完成
+    // 兜底:rAF 被系统节流/冻结时(后台标签页、低端设备),1.6s 后揭示已在视口内的元素;
+    // 视口外的内容等真实滚动触发,不提前跳出。
     const failSafe = window.setTimeout(() => {
-      tl.progress(1);
+      if (isInView()) tl.progress(1);
     }, 1600);
 
     return () => {

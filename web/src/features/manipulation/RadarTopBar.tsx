@@ -30,8 +30,8 @@ export interface RadarTopBarProps {
   lastUpdatedAt: number;
   sweeping: boolean;
   training: boolean;
-  sampleCount: number;
-  minSamples: number;
+  sampleCount: number | null;
+  minSamples: number | null;
   blacklistCount: number;
   onRunSweep: () => void;
   onOpenCreate: (defaultMode?: "realtime" | "historical") => void;
@@ -87,9 +87,9 @@ export function RadarTopBar({
       : "巡检中";
 
   return (
-    <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:px-6">
+    <header className="quant-topbar @container sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 lg:px-6 @min-[720px]:grid @min-[720px]:h-[52px] @min-[720px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
       {/* Left: Mobile drawer + Title + Market Scope */}
-      <div className="flex min-w-0 items-center gap-2.5 justify-self-start">
+      <div className="flex shrink-0 items-center gap-2.5 justify-self-start">
         <button
           type="button"
           onClick={() => window.dispatchEvent(new CustomEvent("alphaloop:open-mobile-nav"))}
@@ -106,14 +106,14 @@ export function RadarTopBar({
           全景雷达
         </h1>
 
-        <span className="hidden h-4 w-px shrink-0 bg-border xl:block" aria-hidden="true" />
+        <span className="hidden h-4 w-px shrink-0 bg-border @min-[960px]:block" aria-hidden="true" />
 
-        {/* Compact Market Selector (<1280px so tablet/laptop never loses market switch) */}
+        {/* Compact Market Selector (so tablet/laptop never loses market switch) */}
         <select
           value={market}
           onChange={(e) => setMarket(e.target.value as typeof market)}
           aria-label="切换雷达监测市场"
-          className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent xl:hidden"
+          className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent @min-[960px]:hidden"
         >
           {MARKET_LIST.map((m) => (
             <option key={m.id} value={m.id}>
@@ -124,7 +124,7 @@ export function RadarTopBar({
 
         {/* Desktop Market Scope Switcher */}
         <div
-          className="hidden shrink-0 items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 xl:inline-flex"
+          className="hidden shrink-0 items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 @min-[960px]:inline-flex"
           role="group"
           aria-label="切换雷达监测市场"
         >
@@ -152,7 +152,7 @@ export function RadarTopBar({
       </div>
 
       {/* Center: Mathematically Pinned Mode Switcher */}
-      <div className="flex min-w-0 items-center overflow-x-auto justify-self-center">
+      <div className="order-3 flex w-full min-w-0 items-center overflow-x-auto justify-self-center @min-[720px]:order-none @min-[720px]:w-auto">
         <SpringPillTabs
           size="sm"
           value={viewMode}
@@ -294,7 +294,7 @@ export function RadarTopBar({
                 <Cpu className="size-3.5 text-accent-text" /> 训练案例识别模型
               </span>
               <span className="tnum font-mono text-[11px] text-text-3">
-                {sampleCount}/{minSamples}
+                {sampleCount == null || minSamples == null ? "—" : `${sampleCount}/${minSamples}`}
               </span>
             </button>
 

@@ -94,7 +94,16 @@ class CryptoQuantProvider:
         if not rows:
             return None
         latest = rows[-1] if isinstance(rows[-1], dict) else {}
+        raw = latest.get("inflow_total")
+        if raw is None:
+            raw = latest.get("value")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+            return None
+        try:
+            inflow = float(raw)
+        except (TypeError, ValueError):
+            return None
         return {
             "provider": self.provider_name,
-            "exchange_inflow_24h": float(latest.get("inflow_total") or latest.get("value") or 0.0),
+            "exchange_inflow_24h": inflow,
         }

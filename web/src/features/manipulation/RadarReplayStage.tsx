@@ -24,20 +24,23 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { api } from "@/lib/api";
-import { formatHotspotSourceCn, formatPrice, formatVolume } from "@/lib/format";
+import { feedTimeCn, formatHotspotSourceCn, formatPct, formatPrice, formatSignedPct, formatVolume, signedTone } from "@/lib/format";
 import { useHotspotsFeed, useManipulationSimilarCases, useManipulationStrategyImpact } from "@/lib/hooks";
-import { currencyPrefixForSymbol } from "@/lib/market";
+import { currencyPrefixForSymbol, isEquitySymbol, isEquityTimeframeSupported } from "@/lib/market";
+import { VOLUME_RATIO_HINT, VOLUME_RATIO_LABEL, formatVolumeRatio, volumeRatioCap } from "@/lib/volumeRatio";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/theme/ThemeProvider";
 import type {
   ManipulationCaseDetail,
   ManipulationCaseSummary,
+  ManipulationEvidenceLayer,
   ManipulationScore,
   ScannerHitItem,
   SectorHeatmapEntry,
 } from "@/lib/types";
 import type { RadarViewMode } from "./RadarTopBar";
 import {
+  componentScorePct,
   formatManipulationTypeCn,
   formatRiskLevelCn,
   formatStageCn,
@@ -51,6 +54,15 @@ import {
 } from "./radarHelpers";
 
 export { normalizeEvidenceFeatures };
+
+/** Reading bands per evidence layer. Keyed by layer key so the strip can never drift from LAYER_LABELS. */
+const LAYER_HINTS: Record<string, { danger: string; warn: string; calm: string }> = {
+  A_price: { danger: "插针高危", warn: "关注", calm: "平稳" },
+  B_orderbook: { danger: "撤单诱捕", warn: "偏薄", calm: "正常" },
+  C_onchain: { danger: "高度控盘", warn: "偏集中", calm: "分散" },
+  D_social: { danger: "舆情过热", warn: "热度升温", calm: "平静" },
+  E_cross_market: { danger: "极端挤压", warn: "升温", calm: "温和" },
+};
 
 interface RealCaseStep {
   step: number;
@@ -98,6 +110,25 @@ function nearestCandleTime(candles: DeskCandle[], tsSec: number | null, fallback
   return candles[idx].time;
 }
 
+/** Rounded 0..100 percent, or null when the source is absent — an unknown value never becomes 0. */
+function roundPct(val: number | null | undefined): number | null {
+  return val === null || val === undefined || !Number.isFinite(val) ? null : Math.round(val);
+}
+
+/** `evidence_layers[].score` is a 0..1 fraction (rescale to 0..100); null when the layer has no score. */
+function layerPct(score: number | null | undefined): number | null {
+  return score === null || score === undefined || !Number.isFinite(score) ? null : normalizePct(score);
+}
+
+/**
+ * A layer the engine marked unavailable still ships `score: 0.0` — that is the absence of a
+ * measurement, not a clean reading, so it must resolve to null instead of a rendered zero.
+ */
+function measuredLayerPct(layer?: ManipulationEvidenceLayer | null): number | null {
+  if (!layer || layer.available === false) return null;
+  return layerPct(layer.score);
+}
+
 /**
  * Center Elevated Forensic Stage with strict separation between:
  * - `live` (实时监控): calm normal-state UX, zero fake manipulation markers, zero lifecycle stepper
@@ -121,7 +152,8 @@ export function RadarReplayStage({
   viewMode: RadarViewMode;
   symbol: string;
   lead?: ManipulationScore;
-  leadScorePct: number;
+  /** null = no score row for this symbol; must render as "—", never as 0. */
+  leadScorePct: number | null;
   activeCase?: ManipulationCaseSummary;
   caseDetail?: ManipulationCaseDetail;
   activeHit?: ScannerHitItem;
@@ -132,15 +164,25 @@ export function RadarReplayStage({
   onJumpToCase?: (c: ManipulationCaseSummary) => void;
 }) {
   const { palette, isDark, isCnPolarity } = useTheme();
-  // Live surveillance uses a clean chart zoom (intraday 1h vs swing 4h); cases auto-adapt with zero manual picker
-  const [liveChartZoom, setLiveChartZoom] = useState<"1h" | "4h">("1h");
+  // Live surveillance uses a clean chart zoom (intraday 1h / swing 4h / daily 1d); cases auto-adapt with zero manual picker
+  const [liveChartZoom, setLiveChartZoom] = useState<"1h" | "4h" | "1d">("1h");
+  const [caseDaily, setCaseDaily] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
   const [autoReplay, setAutoReplay] = useState(false);
   const [liveTab, setLiveTab] = useState<"fingerprint" | "micro" | "sectors">("fingerprint");
   const [caseTab, setCaseTab] = useState<"fingerprint" | "micro" | "precedents">("fingerprint");
   const [selectedLayerKey, setSelectedLayerKey] = useState<string>("D_social");
 
-  const effectiveTimeframe = viewMode === "cases" ? "1h" : liveChartZoom;
+  useEffect(() => {
+    setCaseDaily(false);
+  }, [activeCase?.id]);
+
+  const isEquity = isEquitySymbol(symbol);
+  // The equity upstream publishes no 4h bars and the backend refuses them, so an equity
+  // symbol always charts at a bar size that can be served.
+  const liveZoom: "1h" | "4h" | "1d" =
+    isEquity && !isEquityTimeframeSupported(liveChartZoom) ? "1h" : liveChartZoom;
+  const effectiveTimeframe = viewMode === "cases" ? (caseDaily ? "1d" : "1h") : liveZoom;
   const effectiveLimit = viewMode === "cases" ? 500 : 240;
 
   const { data: hotspotsData } = useHotspotsFeed(symbol);
@@ -157,7 +199,7 @@ export function RadarReplayStage({
     placeholderData: keepPreviousData,
     queryKey: ["radar", "candles", symbol, effectiveTimeframe, effectiveLimit],
     queryFn: () =>
-      api.get<{ candles: DeskCandle[] }>(
+      api.get<{ candles: DeskCandle[]; effective_timeframe?: string }>(
         `/api/v2/trace/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(effectiveTimeframe)}&limit=${effectiveLimit}`
       ),
     staleTime: 30_000,
@@ -166,12 +208,24 @@ export function RadarReplayStage({
     refetchInterval: viewMode === "live" ? 15_000 : false,
   });
 
-  const candles = candlesQ.data?.candles ?? [];
+  // `keepPreviousData` keeps the previous key's bars while the new key loads; rendering them
+  // would attribute another symbol or timeframe's prices to this one.
+  const candles = candlesQ.isPlaceholderData ? [] : (candlesQ.data?.candles ?? []);
+  const candlesLoading = candlesQ.isLoading || candlesQ.isPlaceholderData;
+  const servedTimeframe = candlesQ.isPlaceholderData ? undefined : candlesQ.data?.effective_timeframe;
+  const timeframeMismatch =
+    servedTimeframe != null && servedTimeframe !== effectiveTimeframe ? servedTimeframe : null;
 
-  const isDanger = leadScorePct >= 65;
-  const isWarn = !isDanger && leadScorePct >= 40;
+  const isScoreUnknown = leadScorePct === null;
+  const isDanger = leadScorePct !== null && leadScorePct >= 65;
+  const isWarn = !isDanger && leadScorePct !== null && leadScorePct >= 40;
   const ccy = currencyPrefixForSymbol(symbol);
-  const chg24h = activeHit?.change_24h_pct;
+  // An unmeasured 24h change carries a placeholder 0 on the wire; it must not render as a
+  // measured +0.00%.
+  const chg24h =
+    activeHit && activeHit.change_24h_known !== false && Number.isFinite(activeHit.change_24h_pct)
+      ? activeHit.change_24h_pct
+      : null;
 
   // Real case timeline steps — ONLY populated in `cases` mode from REAL backend timeline / case record (zero fabrication)
   const realCaseSteps = useMemo<RealCaseStep[]>(() => {
@@ -292,34 +346,57 @@ export function RadarReplayStage({
     }));
   }, [candles, viewMode, realCaseSteps, stepIdx, chartColors]);
 
-  const stopHuntPct = Math.round(normalizePct(lead?.stop_hunt_score ?? caseDetail?.evidence_layers?.A_price?.score));
-  const pumpDumpPct = Math.round(normalizePct(lead?.pump_dump_score));
-  const liqTrapPct = Math.round(normalizePct(lead?.liquidity_trap_score ?? caseDetail?.evidence_layers?.B_orderbook?.score));
-  const holderPct = Math.round(normalizePct(lead?.holder_concentration_score ?? caseDetail?.evidence_layers?.C_onchain?.score));
-  const fundingSqPct = Math.round(normalizePct(lead?.funding_squeeze_score ?? caseDetail?.evidence_layers?.E_cross_market?.score));
+  // Lead sub-scores arrive persisted on 0..100 (`componentScorePct`); evidence-layer scores are 0..1
+  // (`layerPct`). Each side is resolved in its own unit BEFORE falling back — never mix the two inside
+  // one `??` chain. A component nobody could measure is persisted as 0, so it resolves to null.
+  const leadStopHunt = componentScorePct(lead?.stop_hunt_score, lead?.data_quality, "stop_hunt");
+  const leadPumpDump = componentScorePct(lead?.pump_dump_score, lead?.data_quality, "pump_dump");
+  const leadLiqTrap = componentScorePct(lead?.liquidity_trap_score, lead?.data_quality, "liquidity_trap");
+  const leadHolder = componentScorePct(
+    lead?.holder_concentration_score,
+    lead?.data_quality,
+    "holder_concentration",
+    "layer_c",
+  );
+  const leadFundingSq = componentScorePct(
+    lead?.funding_squeeze_score,
+    lead?.data_quality,
+    "funding_squeeze",
+    "layer_e",
+  );
+  const leadManipulation = componentScorePct(lead?.manipulation_score, lead?.data_quality, "assessed");
+
+  const stopHuntPct = roundPct(leadStopHunt ?? measuredLayerPct(caseDetail?.evidence_layers?.A_price));
+  const pumpDumpPct = roundPct(leadPumpDump);
+  const liqTrapPct = roundPct(leadLiqTrap ?? measuredLayerPct(caseDetail?.evidence_layers?.B_orderbook));
+  const holderPct = roundPct(leadHolder ?? measuredLayerPct(caseDetail?.evidence_layers?.C_onchain));
+  const fundingSqPct = roundPct(leadFundingSq ?? measuredLayerPct(caseDetail?.evidence_layers?.E_cross_market));
 
   const bFeatures = normalizeEvidenceFeatures(caseDetail?.evidence_layers?.B_orderbook?.features);
   const cFeatures = normalizeEvidenceFeatures(caseDetail?.evidence_layers?.C_onchain?.features);
 
   const layerFallbackScores: Record<string, number | null> = {
-    A_price: lead ? Math.max(normalizePct(lead.stop_hunt_score), normalizePct(lead.pump_dump_score)) : null,
-    B_orderbook: lead ? normalizePct(lead.liquidity_trap_score) : null,
-    C_onchain: lead ? normalizePct(lead.holder_concentration_score) : null,
-    D_social: lead ? normalizePct(lead.manipulation_score) : null,
-    E_cross_market: lead ? normalizePct(lead.funding_squeeze_score) : null,
+    A_price:
+      leadStopHunt === null
+        ? leadPumpDump
+        : leadPumpDump === null
+        ? leadStopHunt
+        : Math.max(leadStopHunt, leadPumpDump),
+    B_orderbook: leadLiqTrap,
+    C_onchain: leadHolder,
+    D_social: leadManipulation,
+    E_cross_market: leadFundingSq,
   };
   const selectedLayerDetail = caseDetail?.evidence_layers?.[selectedLayerKey];
-  const selectedLayerQuality = selectedLayerDetail?.quality ?? selectedLayerDetail?.data_quality ?? 0;
   const selectedLayerFeatures = normalizeEvidenceFeatures(selectedLayerDetail?.features);
 
   const layerEntries = Object.entries(LAYER_LABELS);
   const layerValues = layerEntries.map(([key, label]) => {
-    const layer = caseDetail?.evidence_layers?.[key];
-    const rawScore = layer?.score ?? layerFallbackScores[key];
-    const scorePct = rawScore !== null && rawScore !== undefined ? Math.round(normalizePct(rawScore)) : null;
-    return { key, label, scorePct };
+    // Precedence unchanged: measured evidence layer (0..1) first, then the lead sub-score fallback (0..100).
+    const resolved = measuredLayerPct(caseDetail?.evidence_layers?.[key]) ?? layerFallbackScores[key];
+    return { key, label, scorePct: roundPct(resolved) };
   });
-  const hasLayerDanger = layerValues.some((v) => (v.scorePct ?? 0) >= 65);
+  const hasLayerDanger = layerValues.some((v) => v.scorePct !== null && v.scorePct >= 65);
 
   /* ================= EMPTY STATE FOR HISTORICAL CASES MODE WHEN NO CASE EXISTS ================= */
   if (viewMode === "cases" && !activeCase) {
@@ -363,20 +440,25 @@ export function RadarReplayStage({
             {
               label: "A · 猎杀止损插针",
               pct: stopHuntPct,
-              note: stopHuntPct >= 65 ? "插针高危" : stopHuntPct >= 40 ? "需关注" : "平稳",
-              tone: stopHuntPct >= 65 ? "bear" : stopHuntPct >= 40 ? "warn" : "bull",
+              note:
+                stopHuntPct === null ? "未评分" : stopHuntPct >= 65 ? "插针高危" : stopHuntPct >= 40 ? "需关注" : "平稳",
+              tone:
+                stopHuntPct === null ? "unknown" : stopHuntPct >= 65 ? "bear" : stopHuntPct >= 40 ? "warn" : "bull",
             },
             {
               label: "A · 拉砸洗盘振幅",
               pct: pumpDumpPct,
-              note: pumpDumpPct >= 65 ? "洗盘剧烈" : pumpDumpPct >= 40 ? "波动放大" : "温和",
-              tone: pumpDumpPct >= 65 ? "warn" : "bull",
+              note:
+                pumpDumpPct === null ? "未评分" : pumpDumpPct >= 65 ? "洗盘剧烈" : pumpDumpPct >= 40 ? "波动放大" : "温和",
+              tone: pumpDumpPct === null ? "unknown" : pumpDumpPct >= 65 ? "warn" : "bull",
             },
             {
               label: "B · 盘口假墙 / 流动性陷阱",
               pct: liqTrapPct,
-              note: liqTrapPct >= 65 ? "疑似撤单诱捕" : liqTrapPct >= 40 ? "挂单偏薄" : "承接正常",
-              tone: liqTrapPct >= 65 ? "bear" : liqTrapPct >= 40 ? "warn" : "bull",
+              note:
+                liqTrapPct === null ? "未评分" : liqTrapPct >= 65 ? "疑似撤单诱捕" : liqTrapPct >= 40 ? "挂单偏薄" : "承接正常",
+              tone:
+                liqTrapPct === null ? "unknown" : liqTrapPct >= 65 ? "bear" : liqTrapPct >= 40 ? "warn" : "bull",
             },
           ].map((row) => (
             <div key={row.label} className="space-y-1">
@@ -385,31 +467,46 @@ export function RadarReplayStage({
                 <span
                   className={cn(
                     "tnum font-mono font-semibold",
-                    row.tone === "bear" ? "text-bear" : row.tone === "warn" ? "text-warn" : "text-bull"
+                    row.tone === "bear"
+                      ? "text-bear"
+                      : row.tone === "warn"
+                      ? "text-warn"
+                      : row.tone === "bull"
+                      ? "text-bull"
+                      : "text-text-3"
                   )}
                 >
-                  {row.pct}分 · {row.note}
+                  {row.pct === null ? "—" : `${row.pct}分`} · {row.note}
                 </span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-surface">
                 <div
                   className={cn(
                     "h-full rounded-full transition-all duration-500",
-                    row.tone === "bear" ? "bg-bear" : row.tone === "warn" ? "bg-warn" : "bg-bull"
+                    row.tone === "bear"
+                      ? "bg-bear"
+                      : row.tone === "warn"
+                      ? "bg-warn"
+                      : row.tone === "bull"
+                      ? "bg-bull"
+                      : "bg-text-3/30"
                   )}
-                  style={{ width: `${Math.max(3, row.pct)}%` }}
+                  style={{ width: `${row.pct === null ? 0 : Math.max(3, row.pct)}%` }}
                 />
               </div>
             </div>
           ))}
         </div>
         {bFeatures.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-[11px] text-text-2">
-            {bFeatures.slice(0, 4).map((f) => (
-              <span key={f.name} className="rounded-lg border border-border bg-surface px-2 py-0.5">
-                {f.name}: {f.value}
-              </span>
-            ))}
+          <div className="pt-1">
+            <div className="text-[10.5px] text-text-3">盘口特征评分（0–100，越高越异常）</div>
+            <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[11px] text-text-2">
+              {bFeatures.slice(0, 4).map((f) => (
+                <span key={f.name} className="rounded-lg border border-border bg-surface px-2 py-0.5">
+                  {f.name}: {f.value}
+                </span>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -429,30 +526,62 @@ export function RadarReplayStage({
 
         <div className="space-y-1.5">
           <div className="flex justify-between font-mono text-[11.5px]">
-            <span className="font-semibold text-bear">大资金集中度 {holderPct}%</span>
-            <span className="font-semibold text-bull">市场分散筹码 {100 - holderPct}%</span>
+            <span
+              className={cn("font-semibold", holderPct === null ? "text-text-3" : "text-bear")}
+              title={holderPct === null ? "链上筹码数据不可用，大资金集中度未知" : undefined}
+            >
+              大资金集中度 {holderPct === null ? "—" : `${holderPct}%`}
+            </span>
+            <span
+              className={cn("font-semibold", holderPct === null ? "text-text-3" : "text-bull")}
+              title={holderPct === null ? "链上筹码数据不可用，市场分散筹码未知" : undefined}
+            >
+              市场分散筹码 {holderPct === null ? "—" : `${100 - holderPct}%`}
+            </span>
           </div>
           <div className="flex h-3 w-full overflow-hidden rounded-full bg-surface">
-            <div className="h-full bg-bear/85 transition-all duration-500" style={{ width: `${holderPct}%` }} />
-            <div className="h-full bg-bull/70 transition-all duration-500" style={{ width: `${100 - holderPct}%` }} />
+            {holderPct === null ? (
+              // Unknown concentration: neutral track only — never fabricate a 0/100 split.
+              <div className="h-full w-full bg-text-3/20" />
+            ) : (
+              <>
+                <div className="h-full bg-bear/85 transition-all duration-500" style={{ width: `${holderPct}%` }} />
+                <div className="h-full bg-bull/70 transition-all duration-500" style={{ width: `${100 - holderPct}%` }} />
+              </>
+            )}
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3 border-t border-border pt-3.5 text-[12px]">
           <div>
             <div className="text-[11px] text-text-3">E · 费率 / 合约挤压指数</div>
-            <div className={cn("tnum mt-1 font-display text-[18px] font-bold", fundingSqPct >= 65 ? "text-bear" : "text-text")}>
-              {fundingSqPct} <span className="text-[12px] font-normal text-text-3">/ 100</span>
+            <div
+              className={cn(
+                "tnum mt-1 font-display text-[18px] font-bold",
+                fundingSqPct === null ? "text-text-3" : fundingSqPct >= 65 ? "text-bear" : "text-text"
+              )}
+              title={fundingSqPct === null ? "缺少资金费率与合约持仓数据，挤压指数未知" : undefined}
+            >
+              {fundingSqPct === null ? "—" : fundingSqPct} <span className="text-[12px] font-normal text-text-3">/ 100</span>
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-text-3">{cFeatures.length > 0 ? cFeatures[0].name : "24h 成交额"}</div>
-            <div className="tnum mt-1 font-display text-[18px] font-bold text-text">
-              {cFeatures.length > 0
-                ? cFeatures[0].value
-                : activeHit
-                ? formatVolume(activeHit.quote_volume_24h, ccy)
-                : "—"}
+            <div className="text-[11px] text-text-3">
+              {cFeatures.length > 0 ? `${cFeatures[0].name}（评分）` : "24h 成交额"}
+            </div>
+            <div
+              className="tnum mt-1 font-display text-[18px] font-bold text-text"
+              title={cFeatures.length === 0 && !activeHit ? "未选中标的，且案件卷宗未返回链上特征" : undefined}
+            >
+              {cFeatures.length > 0 ? (
+                <>
+                  {cFeatures[0].value} <span className="text-[12px] font-normal text-text-3">/ 100</span>
+                </>
+              ) : activeHit && activeHit.quote_volume_24h_known !== false ? (
+                formatVolume(activeHit.quote_volume_24h, ccy)
+              ) : (
+                "—"
+              )}
             </div>
           </div>
         </div>
@@ -466,80 +595,111 @@ export function RadarReplayStage({
     const maxR = 56;
     const pointAt = (idx: number, pct: number) => {
       const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / 5;
-      const r = (Math.max(12, pct) / 100) * maxR;
+      const r = (Math.max(0, pct) / 100) * maxR;
       return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)] as const;
     };
+    // An unscored dimension has no radius: drawing one — even a small placeholder — would
+    // show a level the backend never produced.
+    const scoredCount = layerValues.filter((v) => v.scorePct !== null).length;
+    const fullyScored = scoredCount === layerValues.length;
     const polygonPts = layerValues
-      .map((v, i) => pointAt(i, v.scorePct ?? 14).map((n) => n.toFixed(1)).join(","))
+      .map((v, i) => pointAt(i, v.scorePct ?? 0).map((n) => n.toFixed(1)).join(","))
       .join(" ");
     const rings = [33, 66, 100];
 
     return (
-      <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
-        <svg
-          viewBox="0 0 160 160"
-          className="mx-auto size-[168px] shrink-0 overflow-visible"
-          role="img"
-          aria-label={`${symbol} 五维特征雷达图`}
-        >
-          {rings.map((ring) => {
-            const rPts = layerEntries
-              .map((_, i) => pointAt(i, ring).map((n) => n.toFixed(1)).join(","))
-              .join(" ");
-            return (
+      <div className="grid grid-cols-1 items-center gap-6 @min-[580px]:grid-cols-[200px_minmax(0,1fr)]">
+        <div className="mx-auto w-[168px] shrink-0">
+          <svg
+            viewBox="0 0 160 160"
+            className="mx-auto size-[168px] overflow-visible"
+            role="img"
+            aria-label={`${symbol} 五维特征雷达图（${scoredCount}/${layerValues.length} 维已评分）`}
+          >
+            {rings.map((ring) => {
+              const rPts = layerEntries
+                .map((_, i) => pointAt(i, ring).map((n) => n.toFixed(1)).join(","))
+                .join(" ");
+              return (
+                <polygon
+                  key={ring}
+                  points={rPts}
+                  fill="none"
+                  stroke="var(--border)"
+                  strokeDasharray={ring < 100 ? "2 2" : undefined}
+                />
+              );
+            })}
+            {layerEntries.map((_, i) => {
+              const [px, py] = pointAt(i, 100);
+              const [lx, ly] = pointAt(i, 120);
+              return (
+                <g key={i}>
+                  <line x1={cx} y1={cy} x2={px} y2={py} stroke="var(--border)" />
+                  <text x={lx} y={ly + 4} textAnchor="middle" className="fill-text-2 font-mono text-[11px] font-bold">
+                    {["A", "B", "C", "D", "E"][i]}
+                  </text>
+                </g>
+              );
+            })}
+            {fullyScored && (
               <polygon
-                key={ring}
-                points={rPts}
-                fill="none"
-                stroke="var(--border)"
-                strokeDasharray={ring < 100 ? "2 2" : undefined}
-              />
-            );
-          })}
-          {layerEntries.map((_, i) => {
-            const [px, py] = pointAt(i, 100);
-            const [lx, ly] = pointAt(i, 120);
-            return (
-              <g key={i}>
-                <line x1={cx} y1={cy} x2={px} y2={py} stroke="var(--border)" />
-                <text x={lx} y={ly + 4} textAnchor="middle" className="fill-text-2 font-mono text-[11px] font-bold">
-                  {["A", "B", "C", "D", "E"][i]}
-                </text>
-              </g>
-            );
-          })}
-          <polygon
-            points={polygonPts}
-            fill={
-              hasLayerDanger
-                ? "color-mix(in srgb, var(--bear) 18%, transparent)"
-                : "color-mix(in srgb, var(--accent) 18%, transparent)"
-            }
-            stroke={hasLayerDanger ? "var(--bear)" : "var(--accent)"}
-            strokeWidth="2"
-          />
-          {layerValues.map((v, i) => {
-            const [vx, vy] = pointAt(i, v.scorePct ?? 14);
-            return (
-              <circle
-                key={v.key}
-                cx={vx}
-                cy={vy}
-                r={selectedLayerKey === v.key ? 4 : 2.6}
+                points={polygonPts}
                 fill={
-                  (v.scorePct ?? 0) >= 65
-                    ? "var(--bear)"
-                    : selectedLayerKey === v.key
-                    ? "var(--accent)"
-                    : "var(--text-2)"
+                  hasLayerDanger
+                    ? "color-mix(in srgb, var(--bear) 18%, transparent)"
+                    : "color-mix(in srgb, var(--accent) 18%, transparent)"
                 }
+                stroke={hasLayerDanger ? "var(--bear)" : "var(--accent)"}
+                strokeWidth="2"
               />
-            );
-          })}
-        </svg>
+            )}
+            {layerValues.map((v, i) => {
+              if (v.scorePct === null) return null;
+              const [vx, vy] = pointAt(i, v.scorePct);
+              return (
+                <g key={v.key}>
+                  {!fullyScored && (
+                    <line
+                      x1={cx}
+                      y1={cy}
+                      x2={vx}
+                      y2={vy}
+                      stroke={hasLayerDanger ? "var(--bear)" : "var(--accent)"}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  )}
+                  <circle
+                    cx={vx}
+                    cy={vy}
+                    r={selectedLayerKey === v.key ? 4 : 2.6}
+                    fill={
+                      v.scorePct >= 65
+                        ? "var(--bear)"
+                        : selectedLayerKey === v.key
+                        ? "var(--accent)"
+                        : "var(--text-2)"
+                    }
+                  />
+                </g>
+              );
+            })}
+            {scoredCount === 0 && (
+              <text x={cx} y={cy + 4} textAnchor="middle" className="fill-text-3 font-mono text-[10px]">
+                暂无评分
+              </text>
+            )}
+          </svg>
+          {!fullyScored && (
+            <p className="mt-1 text-center text-[11px] text-text-3">
+              {scoredCount === 0 ? "五维均未评分" : `已评分 ${scoredCount}/${layerValues.length} 维`} · 未评分维度不绘制
+            </p>
+          )}
+        </div>
 
         <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-1.5 @min-[460px]:grid-cols-2">
             {layerValues.map(({ key, label, scorePct }) => {
               const active = selectedLayerKey === key;
               const danger = scorePct !== null && scorePct >= 65;
@@ -556,8 +716,8 @@ export function RadarReplayStage({
                       : "border-border bg-surface/50 hover:border-border-hover hover:bg-surface"
                   )}
                 >
-                  <span className="text-[12px] font-semibold text-text">{label}</span>
-                  <div className="flex w-24 items-center gap-2">
+                  <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold text-text">{label}</span>
+                  <div className="flex w-24 min-w-0 items-center gap-2">
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-card">
                       <div
                         className="h-full rounded-full transition-all"
@@ -572,8 +732,9 @@ export function RadarReplayStage({
                         "tnum w-7 text-right font-mono text-[12px] font-bold",
                         scorePct === null ? "text-text-3" : danger ? "text-bear" : "text-accent-text"
                       )}
+                      title={scorePct === null ? `${label}：该维度当前没有可用评分` : undefined}
                     >
-                      {scorePct === null ? "--" : scorePct}
+                      {scorePct === null ? "—" : scorePct}
                     </span>
                   </div>
                 </button>
@@ -587,9 +748,11 @@ export function RadarReplayStage({
                 {LAYER_LABELS[selectedLayerKey] ?? selectedLayerKey} · 维度解读
               </span>
               <span className="text-text-3">
+                {/* `quality` is a measured coverage share on new cases but a constant on cases
+                    persisted before that change, so it is never shown as a percentage here. */}
                 {selectedLayerDetail
                   ? selectedLayerDetail.available
-                    ? `数据完整度 ${Math.round(normalizePct(selectedLayerQuality))}%`
+                    ? "数据源在线"
                     : "数据源待接入"
                   : lead
                   ? "实时采样"
@@ -599,24 +762,33 @@ export function RadarReplayStage({
             <p className="mt-1.5 leading-relaxed text-text-2">
               {selectedLayerDetail?.reason
                 ? selectedLayerDetail.reason
-                : lead
-                ? `${symbol} 当前 ${LAYER_LABELS[selectedLayerKey]} 读数为 ${
-                    layerFallbackScores[selectedLayerKey] !== null
-                      ? `${Math.round(layerFallbackScores[selectedLayerKey]!)} / 100`
-                      : "--"
-                  }，处于正常波动区间。`
+                : layerFallbackScores[selectedLayerKey] !== null
+                ? (() => {
+                    const reading = Math.round(layerFallbackScores[selectedLayerKey]!);
+                    // The band word must follow the reading — a 90/100 dimension is never "正常波动".
+                    const band =
+                      reading >= 65
+                        ? "读数偏高，需警惕异常"
+                        : reading >= 40
+                        ? "读数中等，建议持续观察"
+                        : "读数处于正常波动区间";
+                    return `${symbol} 当前 ${LAYER_LABELS[selectedLayerKey]} 读数为 ${reading} / 100，${band}。`;
+                  })()
                 : `发起扫盘或体检后，将在此展示 ${symbol} 该维度的异常明细与特征值。`}
             </p>
             {selectedLayerFeatures.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {selectedLayerFeatures.slice(0, 4).map((f) => (
-                  <span
-                    key={f.name}
-                    className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-text-2"
-                  >
-                    {f.name}: <span className="text-accent-text">{f.value}</span>
-                  </span>
-                ))}
+              <div className="mt-2">
+                <div className="text-[10.5px] text-text-3">已测特征评分（0–100，越高越异常）</div>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {selectedLayerFeatures.slice(0, 4).map((f) => (
+                    <span
+                      key={f.name}
+                      className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-text-2"
+                    >
+                      {f.name}: <span className="text-accent-text">{f.value}</span>
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
             {selectedLayerKey === "D_social" && socialFeedItems.length > 0 && (
@@ -627,7 +799,9 @@ export function RadarReplayStage({
                     查看全部情绪流 →
                   </Link>
                 </div>
-                {socialFeedItems.slice(0, 3).map((item) => (
+                {socialFeedItems.slice(0, 3).map((item) => {
+                  const time = feedTimeCn(item.published_at);
+                  return (
                   <div
                     key={item.id}
                     className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-[11.5px]"
@@ -637,18 +811,27 @@ export function RadarReplayStage({
                         href={item.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="line-clamp-1 flex-1 text-text transition hover:text-accent-text hover:underline"
+                        title={item.title}
+                        className="line-clamp-2 flex-1 text-text transition hover:text-accent-text hover:underline"
                       >
                         {item.title}
                       </a>
                     ) : (
-                      <span className="line-clamp-1 flex-1 text-text">{item.title}</span>
+                      <span className="line-clamp-2 flex-1 text-text" title={item.title}>
+                        {item.title}
+                      </span>
                     )}
-                    <span className="shrink-0 font-mono text-[11px] text-text-3">
-                      {formatHotspotSourceCn(item.source)}
+                    <span className="shrink-0 text-right font-mono text-[11px] text-text-3">
+                      <span className="block">{formatHotspotSourceCn(item.source)}</span>
+                      {time && (
+                        <span className="block" title={`发布于 ${time.full}`}>
+                          {time.short}
+                        </span>
+                      )}
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -679,11 +862,14 @@ export function RadarReplayStage({
                     <span
                       className={cn(
                         "tnum rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold",
-                        chg24h >= 0 ? "bg-bull-soft text-bull" : "bg-bear-soft text-bear"
+                        signedTone(chg24h, 2) === "bull"
+                          ? "bg-bull-soft text-bull"
+                          : signedTone(chg24h, 2) === "bear"
+                            ? "bg-bear-soft text-bear"
+                            : "bg-surface text-text-2"
                       )}
                     >
-                      24h {chg24h >= 0 ? "+" : ""}
-                      {chg24h.toFixed(2)}%
+                      24h {formatSignedPct(chg24h, 2)}
                     </span>
                   )}
                   <span>· 实时盘面监控</span>
@@ -691,14 +877,23 @@ export function RadarReplayStage({
 
                 <div className="mt-2 flex flex-wrap items-baseline gap-3">
                   <div className="flex items-baseline gap-1">
-                    <AnimatedNumber
-                      value={leadScorePct}
-                      decimals={0}
-                      className={cn(
-                        "font-display text-[44px] font-bold leading-none tracking-[-0.035em]",
-                        isDanger ? "text-bear" : isWarn ? "text-warn" : "text-bull"
-                      )}
-                    />
+                    {leadScorePct === null ? (
+                      <span
+                        className="font-display text-[44px] font-bold leading-none tracking-[-0.035em] text-text-3"
+                        title="该标的当前没有操纵评分：扫描评分榜未覆盖该标的，或评分数据缺失"
+                      >
+                        —
+                      </span>
+                    ) : (
+                      <AnimatedNumber
+                        value={leadScorePct}
+                        decimals={0}
+                        className={cn(
+                          "font-display text-[44px] font-bold leading-none tracking-[-0.035em]",
+                          isDanger ? "text-bear" : isWarn ? "text-warn" : "text-bull"
+                        )}
+                      />
+                    )}
                     <span className="font-display text-[16px] font-semibold text-text-3">/ 100</span>
                   </div>
 
@@ -709,11 +904,15 @@ export function RadarReplayStage({
                         ? "bg-bear-soft text-bear"
                         : isWarn
                         ? "bg-warn/15 text-warn"
+                        : isScoreUnknown
+                        ? "bg-surface text-text-3"
                         : "bg-bull-soft text-bull"
                     )}
                   >
                     {isDanger ? (
                       <ShieldAlert className="size-3.5" />
+                    ) : isScoreUnknown ? (
+                      <RadarIcon className="size-3.5" />
                     ) : (
                       <ShieldCheck className="size-3.5" />
                     )}
@@ -721,6 +920,8 @@ export function RadarReplayStage({
                       ? `实时高危预警 · ${formatRiskLevelCn(lead?.risk_level)}`
                       : isWarn
                       ? "轻度异动 · 持续观察"
+                      : isScoreUnknown
+                      ? "暂无实时评分 · 风险未知"
                       : "当前盘面平稳 · 未检出明显操纵"}
                   </span>
                 </div>
@@ -730,11 +931,18 @@ export function RadarReplayStage({
               <div className="flex items-center gap-2">
                 <SpringPillTabs
                   size="sm"
-                  value={liveChartZoom}
+                  value={liveZoom}
                   onChange={(z) => setLiveChartZoom(z)}
                   items={[
                     { id: "1h" as const, label: "日内走势" },
-                    { id: "4h" as const, label: "波段走势" },
+                    {
+                      id: "4h" as const,
+                      label: "波段走势",
+                      disabled: isEquity,
+                      disabledReason:
+                        "股票行情源不提供 4h K 线（仅 1m/5m/15m/30m/1h/1d），该标的只展示 1h 与日线走势",
+                    },
+                    { id: "1d" as const, label: "日线走势" },
                   ]}
                 />
               </div>
@@ -870,9 +1078,9 @@ export function RadarReplayStage({
 
         {/* Full-Bleed K-Line Chart (Clean in Live Mode; Real Case Markers in Cases Mode) */}
         <div className="mt-4 h-[clamp(270px,36vh,400px)] overflow-hidden rounded-xl border border-border bg-card">
-          {candles.length > 0 ? (
+          {candles.length >= 2 ? (
             <DeskChart candles={candles} priceLines={priceLines} markers={markers} volume />
-          ) : candlesQ.isLoading ? (
+          ) : candlesLoading ? (
             <div
               role="status"
               aria-busy="true"
@@ -916,15 +1124,17 @@ export function RadarReplayStage({
                 compact
                 icon={<RadarIcon />}
                 title={
-                  candlesQ.isLoading
-                    ? `正在拉取 ${symbol} 行情 K 线…`
-                    : candlesQ.isError
-                    ? `${symbol} 实时行情通道暂不可用`
-                    : `暂无 ${symbol} 行情 K 线`
+                  candlesQ.isError
+                    ? `${symbol} ${effectiveTimeframe} 行情暂不可用`
+                    : candles.length === 1
+                    ? `${symbol} ${effectiveTimeframe} 仅返回 1 根 K 线`
+                    : `暂无 ${symbol} ${effectiveTimeframe} 行情 K 线`
                 }
                 description={
                   candlesQ.isError
-                    ? "当前公开行情未返回该标的 K 线，可重试拉取、切换左侧标的或配置行情源。"
+                    ? `公开行情源未返回该标的的 ${effectiveTimeframe} K 线，可能是该周期不被支持或数据源暂时不可用；可重试或切换左侧标的。`
+                    : candles.length === 1
+                    ? "单根 K 线无法绘制走势，请稍后重试或切换周期。"
                     : "可点击下方按钮发起实时体检或历史 K 线回溯建案。"
                 }
               />
@@ -937,6 +1147,18 @@ export function RadarReplayStage({
                     onClick={() => candlesQ.refetch()}
                   >
                     <RefreshCw className="size-3.5" /> 重新拉取
+                  </VoltButton>
+                )}
+                {effectiveTimeframe !== "1d" && (
+                  <VoltButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      if (viewMode === "cases") setCaseDaily(true);
+                      else setLiveChartZoom("1d");
+                    }}
+                  >
+                    改用日线查看
                   </VoltButton>
                 )}
                 <VoltButton
@@ -956,6 +1178,12 @@ export function RadarReplayStage({
             </div>
           )}
         </div>
+
+        {timeframeMismatch && (
+          <p className="mt-2 text-[11.5px] text-text-3">
+            数据源未提供 {effectiveTimeframe} 周期，已按实际 {timeframeMismatch} 周期绘制。
+          </p>
+        )}
 
         {/* Real Case Timeline Scrubber — ONLY shown in Historical/Active Case Mode! */}
         {viewMode === "cases" && realCaseSteps.length > 0 && (
@@ -1026,67 +1254,105 @@ export function RadarReplayStage({
       </section>
 
       {/* ================= Section 2: Mode-Specific Hairline 4-Metric Strip ================= */}
-      <section className="grid grid-cols-2 divide-y divide-border border-b border-border bg-surface/25 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      <section
+        className={cn(
+          "grid grid-cols-2 divide-y divide-border border-b border-border bg-surface/25 sm:divide-x sm:divide-y-0",
+          hasCaseOutcome ? "sm:grid-cols-4" : "sm:grid-cols-5"
+        )}
+      >
         {hasCaseOutcome ? (
           <>
             <div className="px-5 py-3.5">
               <div className="text-[11.5px] font-medium text-text-3">拉升峰值涨幅</div>
-              <div className="tnum mt-1 font-display text-[22px] font-bold leading-none text-bull">
-                +{Number(outcome!.peak_price_change_pct ?? 0).toFixed(1)}%
+              <div
+                className={cn(
+                  "tnum mt-1 font-display text-[22px] font-bold leading-none",
+                  outcome!.peak_price_change_pct == null ? "text-text-3" : "text-bull"
+                )}
+                title={outcome!.peak_price_change_pct == null ? "案件结案数据未返回拉升峰值涨幅" : undefined}
+              >
+                {outcome!.peak_price_change_pct == null
+                  ? "—"
+                  : formatSignedPct(Number(outcome!.peak_price_change_pct), 1)}
               </div>
             </div>
             <div className="px-5 py-3.5">
               <div className="text-[11.5px] font-medium text-text-3">砸盘崩盘深度</div>
-              <div className="tnum mt-1 font-display text-[22px] font-bold leading-none text-bear">
-                {Number(outcome!.collapse_depth_pct ?? 0).toFixed(1)}%
+              <div
+                className={cn(
+                  "tnum mt-1 font-display text-[22px] font-bold leading-none",
+                  outcome!.collapse_depth_pct == null ? "text-text-3" : "text-bear"
+                )}
+                title={outcome!.collapse_depth_pct == null ? "案件结案数据未返回砸盘崩盘深度" : undefined}
+              >
+                {outcome!.collapse_depth_pct == null ? "—" : formatPct(Number(outcome!.collapse_depth_pct), 1)}
               </div>
             </div>
             <div className="px-5 py-3.5">
               <div className="text-[11.5px] font-medium text-text-3">起涨 → 峰值价</div>
               <div className="tnum mt-1 font-mono text-[14px] font-bold leading-snug text-text">
-                {outcome!.start_price != null ? formatPrice(outcome!.start_price, symbol) : "—"} →{" "}
-                {outcome!.peak_price != null ? formatPrice(outcome!.peak_price, symbol) : "—"}
+                <span title={outcome!.start_price == null ? "案件结案数据未返回起涨价" : undefined}>
+                  {outcome!.start_price != null ? formatPrice(outcome!.start_price, symbol) : "—"}
+                </span>{" "}
+                →{" "}
+                <span title={outcome!.peak_price == null ? "案件结案数据未返回峰值价" : undefined}>
+                  {outcome!.peak_price != null ? formatPrice(outcome!.peak_price, symbol) : "—"}
+                </span>
               </div>
             </div>
             <div className="px-5 py-3.5">
               <div className="text-[11.5px] font-medium text-text-3">
                 {outcome!.event_start_at ? "事件窗口起止" : "五层证据完整度"}
               </div>
-              <div className="tnum mt-1 font-mono text-[13px] font-semibold leading-snug text-text-2">
+              <div
+                className="tnum mt-1 font-mono text-[13px] font-semibold leading-snug text-text-2"
+                title={
+                  !outcome!.event_start_at && caseDetail?.completeness == null
+                    ? "案件卷宗尚未返回五层证据完整度"
+                    : undefined
+                }
+              >
                 {outcome!.event_start_at
                   ? `${fmtDateTime(outcome!.event_start_at)} ~ ${fmtDateTime(outcome!.event_end_at)}`
-                  : `${Math.round(normalizePct(caseDetail?.completeness))}%`}
+                  : caseDetail?.completeness == null
+                  ? "—"
+                  : `${Math.round(normalizePct(caseDetail.completeness))}%`}
               </div>
             </div>
           </>
         ) : (
-          [
-            { label: "A · 量价扫损", val: stopHuntPct, hint: stopHuntPct >= 65 ? "插针高危" : stopHuntPct >= 40 ? "关注" : "平稳" },
-            { label: "B · 盘口假墙", val: liqTrapPct, hint: liqTrapPct >= 65 ? "撤单诱捕" : liqTrapPct >= 40 ? "偏薄" : "正常" },
-            { label: "C · 筹码集中", val: holderPct, hint: holderPct >= 65 ? "高度控盘" : holderPct >= 40 ? "偏集中" : "分散" },
-            { label: "E · 费率挤压", val: fundingSqPct, hint: fundingSqPct >= 65 ? "极端挤压" : fundingSqPct >= 40 ? "升温" : "温和" },
-          ].map((m) => {
-            const danger = m.val >= 65;
-            const warn = !danger && m.val >= 40;
+          // The strip and the pentagon must never disagree, so both read the same resolved layer values.
+          layerValues.map(({ key, label, scorePct }) => {
+            const unknown = scorePct === null;
+            const danger = !unknown && scorePct >= 65;
+            const warn = !danger && !unknown && scorePct >= 40;
+            const hint = unknown
+              ? "未评分"
+              : danger
+              ? LAYER_HINTS[key].danger
+              : warn
+              ? LAYER_HINTS[key].warn
+              : LAYER_HINTS[key].calm;
             return (
-              <div key={m.label} className="px-5 py-3.5">
-                <div className="text-[11.5px] font-medium text-text-3">{m.label}</div>
+              <div key={key} className="px-4 py-3.5">
+                <div className="truncate text-[11.5px] font-medium text-text-3">{label}</div>
                 <div className="mt-1 flex items-baseline justify-between gap-2">
                   <span
                     className={cn(
                       "tnum font-display text-[22px] font-bold leading-none",
-                      danger ? "text-bear" : warn ? "text-warn" : "text-text"
+                      danger ? "text-bear" : warn ? "text-warn" : unknown ? "text-text-3" : "text-text"
                     )}
+                    title={unknown ? `${label}：该维度当前没有可用评分` : undefined}
                   >
-                    {m.val}
+                    {unknown ? "—" : scorePct}
                   </span>
                   <span
                     className={cn(
-                      "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                      "shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium",
                       danger ? "bg-bear-soft text-bear" : warn ? "bg-warn/12 text-warn" : "bg-surface text-text-3"
                     )}
                   >
-                    {m.hint}
+                    {hint}
                   </span>
                 </div>
               </div>
@@ -1135,9 +1401,14 @@ export function RadarReplayStage({
 
           {viewMode === "live" && activeHit && (
             <span className="tnum font-mono text-[11.5px] text-text-3">
-              {activeHit.spread_bps != null ? `点差 ${Number(activeHit.spread_bps).toFixed(1)} bps · ` : ""}
-              量比 {Number(activeHit.volume_ratio ?? 0).toFixed(2)}x · 24h{" "}
-              {formatVolume(activeHit.quote_volume_24h, ccy)}
+              {activeHit.spread_bps != null && activeHit.spread_bps_known !== false
+                ? `点差 ${Number(activeHit.spread_bps).toFixed(1)} bps · `
+                : ""}
+              <span title={VOLUME_RATIO_HINT}>
+                {VOLUME_RATIO_LABEL} {formatVolumeRatio(activeHit.volume_ratio, 2, volumeRatioCap(activeHit.market_id))}
+              </span>{" "}
+              · 24h{" "}
+              {activeHit.quote_volume_24h_known === false ? "—" : formatVolume(activeHit.quote_volume_24h, ccy)}
             </span>
           )}
         </div>
@@ -1145,7 +1416,7 @@ export function RadarReplayStage({
         {viewMode === "live" ? (
           <>
             {liveTab === "micro" && renderMicrostructure()}
-            {liveTab === "fingerprint" && renderFingerprint()}
+            {liveTab === "fingerprint" && <div className="@container">{renderFingerprint()}</div>}
             {liveTab === "sectors" && (
               <div>
                 {sectorHeatmap.length === 0 ? (
@@ -1153,13 +1424,20 @@ export function RadarReplayStage({
                     compact
                     icon={<Layers />}
                     title="暂无行业异动热力数据"
-                    description="点击右上「全市场扫盘」即可按行业赛道聚合量比与异动聚集区。"
+                    description="点击右上「全市场扫盘」即可按行业赛道聚合估算量比与异动聚集区。"
                   />
                 ) : (
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                     {sectorHeatmap.map((sec) => {
                       const activeSec = radarSector === sec.sector_id;
-                      const highBeta = sec.avg_volume_ratio >= 2.5 || Math.abs(sec.avg_change_pct) >= 5.0;
+                      // A sector whose members never published a 24h change carries a placeholder
+                      // `avg_change_pct`, so it can neither be coloured nor flagged as high-beta.
+                      const avgKnown = sec.avg_change_known !== false;
+                      // The ratio is derived from the 24h change and range, so a sector whose members
+                      // never published them carries a placeholder that must not raise a high-beta flag.
+                      const vrKnown = sec.avg_volume_ratio_known !== false;
+                      const highBeta =
+                        (vrKnown && sec.avg_volume_ratio >= 2.5) || (avgKnown && Math.abs(sec.avg_change_pct) >= 5.0);
                       return (
                         <button
                           key={sec.sector_id}
@@ -1175,30 +1453,48 @@ export function RadarReplayStage({
                               : "border-border bg-surface/50 hover:border-border-hover hover:bg-surface"
                           )}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-[13px] font-semibold text-text">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="line-clamp-2 text-[13px] font-semibold leading-tight text-text">
                               {sec.sector_name}
                             </span>
                             <span
                               className={cn(
                                 "tnum shrink-0 font-mono text-[12px] font-bold",
-                                sec.avg_change_pct >= 0 ? "text-bull" : "text-bear"
+                                !avgKnown
+                                  ? "text-text-3"
+                                  : sec.avg_change_pct >= 0
+                                  ? "text-bull"
+                                  : "text-bear"
                               )}
+                              title={avgKnown ? undefined : "该赛道成分股均未发布 24h 涨跌，均值未知"}
                             >
-                              {sec.avg_change_pct >= 0 ? "+" : ""}
-                              {Number(sec.avg_change_pct ?? 0).toFixed(1)}%
+                              {avgKnown ? formatSignedPct(sec.avg_change_pct, 1) : "—"}
                             </span>
                           </div>
                           <div className="flex items-center justify-between text-[11px] text-text-3">
-                            <span>平均量比</span>
-                            <span className={cn("tnum font-mono font-semibold", highBeta ? "text-warn" : "text-text-2")}>
-                              {Number(sec.avg_volume_ratio ?? 0).toFixed(2)}x
+                            <span title={VOLUME_RATIO_HINT}>平均{VOLUME_RATIO_LABEL}</span>
+                            <span
+                              className={cn(
+                                "tnum font-mono font-semibold",
+                                !vrKnown ? "text-text-3" : highBeta ? "text-warn" : "text-text-2"
+                              )}
+                              title={
+                                !vrKnown
+                                  ? "该赛道成分均未公布量比所需输入，平均量比未知"
+                                  : sec.volume_ratio_unknown
+                                    ? `另有 ${sec.volume_ratio_unknown} 只成分未公布量比所需输入，未计入均值`
+                                    : undefined
+                              }
+                            >
+                              {vrKnown ? formatVolumeRatio(sec.avg_volume_ratio, 2) : "—"}
                             </span>
                           </div>
                           <div className="h-1.5 overflow-hidden rounded-full bg-card">
                             <div
                               className={cn("h-full rounded-full", highBeta ? "bg-warn" : "bg-accent")}
-                              style={{ width: `${Math.min(100, Math.round((Number(sec.avg_volume_ratio ?? 0) / 4) * 100))}%` }}
+                              style={{
+                                width: `${vrKnown ? Math.min(100, Math.round((sec.avg_volume_ratio / 8) * 100)) : 0}%`,
+                              }}
                             />
                           </div>
                         </button>
@@ -1211,7 +1507,7 @@ export function RadarReplayStage({
           </>
         ) : (
           <>
-            {caseTab === "fingerprint" && renderFingerprint()}
+            {caseTab === "fingerprint" && <div className="@container">{renderFingerprint()}</div>}
             {caseTab === "micro" && renderMicrostructure()}
             {caseTab === "precedents" && (
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

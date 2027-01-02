@@ -15,14 +15,14 @@ const STATE_STYLES: Record<GuardState, { stroke: string; strokeDasharray?: strin
 }
 
 const STATE_LABELS: Record<GuardState, string> = {
-  confirmed: 'Confirmed',
-  watching: 'Watching',
-  pending_htf_close: 'Pending HTF Close',
-  temporary_violation: 'Temp Violation',
-  reclaim_pending: 'Reclaim Pending',
-  invalidated: 'Invalidated',
-  expired: 'Expired',
-  inactive: 'Inactive',
+  confirmed: '已确认',
+  watching: '观察中',
+  pending_htf_close: '待高周期收盘',
+  temporary_violation: '临时违规',
+  reclaim_pending: '待收复',
+  invalidated: '已失效',
+  expired: '已过期',
+  inactive: '未启用',
 }
 
 export default function MTFGuardEdge({

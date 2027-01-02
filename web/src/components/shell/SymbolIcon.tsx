@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import { parseSymbolMeta } from "./symbolIconUtils";
+import { MONOGRAM_PLATE_MIX, parseSymbolMeta, readableMonogramColor } from "./symbolIconUtils";
 
 /**
  * Multi-Asset Official Symbol Icon (Crypto · US · HK · A-Share)
@@ -18,6 +18,26 @@ import { parseSymbolMeta } from "./symbolIconUtils";
 
 const resolvedUrlCache = new Map<string, string>();
 const failedUrlCache = new Set<string>();
+const probeCache = new Map<string, Promise<boolean>>();
+
+/**
+ * One network request per candidate URL, no matter how many icons mount at once.
+ * A radar list renders the same ticker in several rows and every row used to fire its own
+ * copy of the fallback chain, so a symbol with no logo anywhere produced a burst of 404s.
+ */
+function probeUrl(url: string): Promise<boolean> {
+  const inflight = probeCache.get(url);
+  if (inflight) return inflight;
+  const probe = new Promise<boolean>((resolve) => {
+    const img = new Image();
+    img.referrerPolicy = "no-referrer";
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
+    img.src = url;
+  });
+  probeCache.set(url, probe);
+  return probe;
+}
 
 export type SymbolIconSize = "xs" | "sm" | "md" | "lg" | number;
 
@@ -57,50 +77,44 @@ export function SymbolIcon({ symbol, size = "sm", className }: SymbolIconProps) 
   const meta = useMemo(() => parseSymbolMeta(symbol), [symbol]);
   const cacheKey = `${meta.market}:${meta.baseCode}`;
 
-  const [candidateIdx, setCandidateIdx] = useState<number>(() => {
+  const [activeUrl, setActiveUrl] = useState<string | null>(() => {
     const cached = resolvedUrlCache.get(cacheKey);
-    if (cached) {
-      const found = meta.urls.indexOf(cached);
-      if (found >= 0) return found;
-    }
-    const firstValid = meta.urls.findIndex((u) => !failedUrlCache.has(u));
-    return firstValid >= 0 ? firstValid : meta.urls.length;
+    return cached && meta.urls.includes(cached) ? cached : null;
   });
   const [loaded, setLoaded] = useState<boolean>(() => resolvedUrlCache.has(cacheKey));
 
   useEffect(() => {
     const cached = resolvedUrlCache.get(cacheKey);
-    if (cached) {
-      const found = meta.urls.indexOf(cached);
-      if (found >= 0) {
-        setCandidateIdx(found);
-        setLoaded(true);
-        return;
-      }
+    if (cached && meta.urls.includes(cached)) {
+      setActiveUrl(cached);
+      setLoaded(true);
+      return;
     }
-    const firstValid = meta.urls.findIndex((u) => !failedUrlCache.has(u));
-    setCandidateIdx(firstValid >= 0 ? firstValid : meta.urls.length);
+    let cancelled = false;
+    setActiveUrl(null);
     setLoaded(false);
+    void (async () => {
+      for (const url of meta.urls) {
+        if (failedUrlCache.has(url)) continue;
+        const ok = await probeUrl(url);
+        if (cancelled) return;
+        if (ok) {
+          resolvedUrlCache.set(cacheKey, url);
+          setActiveUrl(url);
+          setLoaded(true);
+          return;
+        }
+        failedUrlCache.add(url);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [cacheKey, meta.urls]);
 
-  const activeUrl = candidateIdx < meta.urls.length ? meta.urls[candidateIdx] : null;
   const isEquity = meta.market !== "crypto";
   const sz = resolveSize(size);
-
-  const handleError = () => {
-    if (activeUrl) failedUrlCache.add(activeUrl);
-    setLoaded(false);
-    let next = candidateIdx + 1;
-    while (next < meta.urls.length && failedUrlCache.has(meta.urls[next])) {
-      next++;
-    }
-    setCandidateIdx(next);
-  };
-
-  const handleLoad = () => {
-    if (activeUrl) resolvedUrlCache.set(cacheKey, activeUrl);
-    setLoaded(true);
-  };
+  const monogramColor = useMemo(() => readableMonogramColor(meta.brandColor), [meta.brandColor]);
 
   return (
     <span
@@ -117,14 +131,14 @@ export function SymbolIcon({ symbol, size = "sm", className }: SymbolIconProps) 
             ? isEquity
               ? "rgba(241, 243, 247, 0.94)"
               : "transparent"
-            : `color-mix(in srgb, ${meta.brandColor} 22%, var(--surface))`,
+            : `color-mix(in srgb, ${meta.brandColor} ${Math.round(MONOGRAM_PLATE_MIX * 100)}%, var(--surface))`,
       }}
     >
       {/* Deterministic monogram shown while loading or when no logo is available */}
       {(!activeUrl || !loaded) && (
         <span
           className={cn("font-mono font-bold leading-none tracking-tighter", sz.text)}
-          style={{ color: meta.brandColor }}
+          style={{ color: monogramColor }}
         >
           {meta.monogram}
         </span>
@@ -134,11 +148,14 @@ export function SymbolIcon({ symbol, size = "sm", className }: SymbolIconProps) 
         <img
           src={activeUrl}
           alt=""
-          loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          onLoad={handleLoad}
-          onError={handleError}
+          onError={() => {
+            failedUrlCache.add(activeUrl);
+            resolvedUrlCache.delete(cacheKey);
+            setActiveUrl(null);
+            setLoaded(false);
+          }}
           className={cn(
             "absolute inset-0 h-full w-full rounded-full transition-opacity duration-150",
             isEquity ? "object-contain p-[1.5px]" : "object-cover",

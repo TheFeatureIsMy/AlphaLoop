@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain.ledger import ExecutionLedgerEvent
@@ -15,8 +16,43 @@ from app.services.freqtrade_client import FreqtradeClient
 logger = logging.getLogger(__name__)
 
 
+def _tenant_for_run(db: Session, strategy_run_id: uuid.UUID) -> int | None:
+    from app.domain.execution import StrategyRun
+    from app.domain.strategy import StrategyVersion
+
+    return db.scalar(
+        select(StrategyVersion.tenant_id)
+        .select_from(StrategyRun)
+        .join(StrategyVersion, StrategyVersion.id == StrategyRun.strategy_version_id)
+        .where(StrategyRun.id == strategy_run_id)
+    )
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _venue_event_time(event_type: str, trade_data: dict[str, Any]) -> datetime | None:
+    """The venue's own timestamp for the event, or None when it carries none.
+
+    Sync time says when this process looked, not when the trade happened; daily and
+    weekly loss windows must be measured against the venue's clock.
+    """
+    raw = trade_data.get(
+        "close_date" if event_type == "FREQTRADE_TRADE_CLOSED" else "open_date"
+    )
+    if isinstance(raw, datetime):
+        parsed = raw
+    elif isinstance(raw, str) and raw:
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
 
 class SyncResult:
@@ -39,9 +75,18 @@ class DryRunSyncService:
 
     async def sync_trades(
         self,
-        dryrun_run_id: int,
+        dryrun_run_id: int | uuid.UUID,
         correlation_id: uuid.UUID | None = None,
+        *,
+        strategy_run_id: uuid.UUID | None = None,
+        freqtrade_run_id: uuid.UUID | None = None,
     ) -> SyncResult:
+        """Sync the venue's trades into the ledger.
+
+        ``strategy_run_id`` / ``freqtrade_run_id`` name the run these trades belong to.
+        Without them the events are unreadable by the materializer, the loss windows and
+        the circuit breaker, which all select on those columns.
+        """
         result = SyncResult()
 
         status_data = await self._client.get_status()
@@ -75,6 +120,8 @@ class DryRunSyncService:
                 trade_data=trade,
                 dryrun_run_id=dryrun_run_id,
                 correlation_id=correlation_id,
+                strategy_run_id=strategy_run_id,
+                freqtrade_run_id=freqtrade_run_id,
             )
             if created:
                 result.new_events += 1
@@ -95,6 +142,8 @@ class DryRunSyncService:
                             trade_data=trade,
                             dryrun_run_id=dryrun_run_id,
                             correlation_id=correlation_id,
+                            strategy_run_id=strategy_run_id,
+                            freqtrade_run_id=freqtrade_run_id,
                         )
                         if created:
                             result.new_events += 1
@@ -102,17 +151,66 @@ class DryRunSyncService:
 
         return result
 
+    def _event_exists(
+        self,
+        source_event_id: str,
+        event_type: str,
+        *,
+        strategy_run_id: uuid.UUID | None = None,
+        freqtrade_run_id: uuid.UUID | None = None,
+    ) -> bool:
+        """Whether this venue event is already in the ledger, whatever time it carries.
+
+        ``LedgerRepository.append`` only dedups within one ``event_time``, so re-stamping
+        an already-synced trade with its venue time would append a second copy and
+        double-count its PnL.
+
+        An event written before the run correlation existed cannot be read by the
+        materializer, the loss windows or the circuit breaker. The ``source_event_id`` this
+        call was built from already names this run, so the missing correlation is filled in
+        here; the event's own facts and hash are untouched.
+        """
+        stmt = select(ExecutionLedgerEvent).where(
+            ExecutionLedgerEvent.source_system == "freqtrade",
+            ExecutionLedgerEvent.source_event_id == source_event_id,
+            ExecutionLedgerEvent.event_type == event_type,
+        ).limit(1)
+        existing = self._session.scalar(stmt)
+        if existing is None:
+            return False
+        if strategy_run_id is not None and existing.strategy_run_id is None:
+            existing.strategy_run_id = strategy_run_id
+            existing.freqtrade_run_id = freqtrade_run_id
+            existing.tenant_id = _tenant_for_run(self._session, strategy_run_id)
+            logger.info(
+                "Correlated orphaned %s event %s with strategy run %s",
+                event_type, source_event_id, strategy_run_id,
+            )
+        return True
+
     def _write_trade_event(
         self,
         event_type: str,
         source_event_id: str,
         trade_data: dict[str, Any],
-        dryrun_run_id: int,
+        dryrun_run_id: int | uuid.UUID,
         correlation_id: uuid.UUID | None = None,
+        *,
+        strategy_run_id: uuid.UUID | None = None,
+        freqtrade_run_id: uuid.UUID | None = None,
     ) -> bool:
+        if self._event_exists(
+            source_event_id, event_type,
+            strategy_run_id=strategy_run_id, freqtrade_run_id=freqtrade_run_id,
+        ):
+            return False
+
         now = _utcnow()
+        event_time = _venue_event_time(event_type, trade_data) or now
         payload = {
-            "dryrun_run_id": dryrun_run_id,
+            # str(): the loop identifies the run by FreqtradeRun.id, a UUID, and this
+            # column is JSONB — a bare UUID made every insert raise TypeError.
+            "dryrun_run_id": str(dryrun_run_id),
             "trade_id": trade_data.get("trade_id") or trade_data.get("id"),
             "pair": trade_data.get("pair"),
             "is_open": trade_data.get("is_open"),
@@ -122,22 +220,26 @@ class DryRunSyncService:
             "profit_abs": trade_data.get("profit_abs"),
             "stake_amount": trade_data.get("stake_amount"),
             "amount": trade_data.get("amount"),
+            # Futures trades carry the direction; a payload without it leaves the side unknown.
+            "is_short": trade_data.get("is_short"),
             "open_date": trade_data.get("open_date"),
             "close_date": trade_data.get("close_date"),
             "stoploss_current_dist_ratio": trade_data.get("stoploss_current_dist_ratio"),
         }
         event_hash = LedgerRepository.compute_event_hash(
-            "freqtrade", source_event_id, event_type, payload, now,
+            "freqtrade", source_event_id, event_type, payload, event_time,
         )
         evt = ExecutionLedgerEvent(
             id=uuid.uuid4(),
-            event_time=now,
+            event_time=event_time,
             event_type=event_type,
             source_system="freqtrade",
             source_event_id=source_event_id,
             event_hash=event_hash,
             symbol=trade_data.get("pair"),
             correlation_id=correlation_id,
+            strategy_run_id=strategy_run_id,
+            freqtrade_run_id=freqtrade_run_id,
             normalized_payload=payload,
         )
         _, created = self._ledger.append(evt)

@@ -73,5 +73,4 @@ class DefiLlamaOnchainProvider:
             "provider": self.provider_name,
             "total_defi_tvl_usd": round(total_tvl, 2),
             "btc_fastest_fee_sat_vb": fastest_fee,
-            "contract_interactions": fastest_fee,
         }

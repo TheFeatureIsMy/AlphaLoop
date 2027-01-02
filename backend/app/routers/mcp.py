@@ -21,6 +21,8 @@ from app.services.copilot_mcp_tools import (
     is_control_mcp_tool,
 )
 from app.services.mcp_service import McpService
+from app.services.mcp_tool_catalog import build_two_plane_mcp_catalog
+from app.services.openbb_client import openbb_client
 from app.services.research.tool_registry import ResearchToolRegistry, mcp_tools_list
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
@@ -41,6 +43,38 @@ class McpJsonRpcRequest(BaseModel):
 def list_mcp_tools():
     """List all AlphaLoop research, radar, factor, RAG, and Control Plane tools exposed over MCP."""
     return {"tools": _all_mcp_tools()}
+
+
+@router.get("/tool-catalog")
+async def get_two_plane_mcp_tool_catalog():
+    """Return the split Data Plane (OpenBB MCP) vs Control Plane (AlphaLoop native) MCP catalog."""
+    return await build_two_plane_mcp_catalog()
+
+
+@router.get("/openbb/fundamentals")
+async def openbb_fundamentals(symbol: str = Query(..., min_length=1, max_length=24)):
+    return await openbb_client.get_fundamentals(symbol)
+
+
+@router.get("/openbb/macro-calendar")
+async def openbb_macro_calendar(
+    start_date: str | None = None,
+    end_date: str | None = None,
+):
+    return await openbb_client.get_macro_calendar(start_date=start_date, end_date=end_date)
+
+
+@router.get("/openbb/options-iv")
+async def openbb_options_iv(symbol: str = Query(..., min_length=1, max_length=24)):
+    return await openbb_client.get_options_iv(symbol)
+
+
+@router.get("/openbb/news")
+async def openbb_news(
+    symbol: str = Query(..., min_length=1, max_length=24),
+    limit: int = Query(default=10, ge=1, le=50),
+):
+    return await openbb_client.get_news(symbol, limit=limit)
 
 
 @router.post("/rpc")

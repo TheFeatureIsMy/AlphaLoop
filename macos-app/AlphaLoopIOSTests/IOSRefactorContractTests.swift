@@ -349,18 +349,18 @@ final class IOSRefactorContractTests: XCTestCase {
         XCTAssertEqual(snap.selectedTab, .pulse)
         snap.activeSheet = .profile
         snap.apply(.signal(signalUUID))
-        XCTAssertEqual(snap.selectedTab, .opportunities)
+        XCTAssertEqual(snap.selectedTab, .pulse)
         XCTAssertEqual(snap.opportunitySegment, .signals)
-        XCTAssertEqual(snap.navigationPaths[.opportunities], [.signalDetail(signalUUID)])
+        XCTAssertEqual(snap.navigationPaths[.pulse], [.signalDetail(signalUUID)])
         XCTAssertNil(snap.activeSheet)
 
         snap.apply(.alertEditor(symbol: "BTC/USDT", referencePrice: 60000))
         XCTAssertEqual(snap.opportunitySegment, .alerts)
+        XCTAssertEqual(snap.navigationPaths[.pulse], [.opportunities(.alerts)])
         XCTAssertEqual(snap.activeSheet, .alertEditor(symbol: "BTC/USDT", referencePrice: 60000))
 
         snap.apply(.follow(symbol: "ETH/USDT", side: "sell"))
-        XCTAssertEqual(snap.selectedTab, .opportunities)
-        XCTAssertEqual(snap.opportunitySegment, .signals)
+        XCTAssertEqual(snap.selectedTab, .pulse)
         guard case .follow(let draft) = snap.activeSheet else {
             return XCTFail("Expected follow sheet")
         }
@@ -374,7 +374,7 @@ final class IOSRefactorContractTests: XCTestCase {
         stackSnap.apply(.symbol("BTC/USDT"))
         XCTAssertEqual(stackSnap.navigationPaths[.pulse]?.count, 2)
         stackSnap.apply(.opportunities(.radar))
-        XCTAssertEqual(stackSnap.navigationPaths[.opportunities], [])
+        XCTAssertEqual(stackSnap.navigationPaths[.pulse], [.opportunities(.radar)])
         XCTAssertEqual(stackSnap.opportunitySegment, .radar)
         stackSnap.resetAllStacksToRoot()
         XCTAssertEqual(stackSnap.navigationPaths[.pulse], [])

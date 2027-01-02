@@ -6,7 +6,6 @@ import {
   useManipulationAlerts,
   useManipulationCaseDetail,
   useManipulationCases,
-  useManipulationRadar,
   useManipulationScores,
   useManipulationSignals,
   useManipulationTrainingStats,
@@ -28,7 +27,7 @@ import type {
 } from "@/lib/types";
 import { useZenMode } from "@/lib/zen";
 import { apiUrl } from "@/shared/config";
-import { normalizePct, normalizeStageKey } from "./radarHelpers";
+import { componentScorePct, isHighRiskLevel, mergeLiveRows, normalizeStageKey } from "./radarHelpers";
 import { RadarCaseDrawer, RadarCreateModal, RadarWatchlistModal } from "./RadarModalsAndDrawers";
 import { RadarReplayStage } from "./RadarReplayStage";
 import { RadarSuspectMatrix } from "./RadarSuspectMatrix";
@@ -94,10 +93,11 @@ export default function ManipulationRadarPage() {
   const { data: scores, isLoading: scoresLoading } = useManipulationScores();
   // Always load ALL cases (active + historical) so Case Archive mode shows full historical forensics
   const { data: allCases, isLoading: casesLoading } = useManipulationCases(false);
-  const { data: radarOverview } = useManipulationRadar();
   const { data: alerts } = useManipulationAlerts();
   const { data: signalsData } = useManipulationSignals("conservative");
   const { data: trainingStats } = useManipulationTrainingStats();
+  // The endpoint answers `data_source_unavailable` with placeholder zeros; those are not a count.
+  const trainingStatsKnown = trainingStats?.state === "healthy";
   const { data: marketHitsResp } = useScannerHits(undefined, 20, market, radarSector);
 
   // Share the cached market snapshot with Homepage / so navigating / -> /radar is instant!
@@ -185,13 +185,12 @@ export default function ManipulationRadarPage() {
 
   const radarSectorHeatmap = snapshotQ.data?.sector_heatmap ?? [];
 
-  const highRiskBlacklist = useMemo(() => {
-    const fromScores = scoreList.filter((s) => normalizePct(s.manipulation_score) >= 65).map((s) => s.symbol);
-    const fromVolatility = marketHits
-      .filter((h) => (h.volume_ratio ?? 1) >= 2.8 && Math.abs(h.change_24h_pct) >= 6.5)
-      .map((h) => h.symbol);
-    return Array.from(new Set([...fromScores, ...fromVolatility])).slice(0, 8);
-  }, [scoreList, marketHits]);
+  // Blacklist comes from the backend risk verdict only; a client-side score or volatility
+  // heuristic here would fabricate a "high risk" label the backend never issued.
+  const highRiskBlacklist = useMemo(
+    () => scoreList.filter((s) => isHighRiskLevel(s.risk_level)).map((s) => s.symbol).slice(0, 8),
+    [scoreList]
+  );
 
   const scopedCases = useMemo(
     () => (allCases ?? []).filter((c) => market === "all" || symbolMatchesMarket(c.symbol, market)),
@@ -221,8 +220,10 @@ export default function ManipulationRadarPage() {
       const k = (c.lifecycle_stage ?? "").toLowerCase();
       counts[k] = (counts[k] ?? 0) + 1;
     }
-    return Object.keys(counts).length > 0 ? counts : (radarOverview?.by_stage ?? {});
-  }, [scopedCases, radarOverview?.by_stage]);
+    // Scoped counts only: the overview's by_stage is unfiltered, so falling back to it would
+    // show global stage totals next to a market-scoped list that holds none of them.
+    return counts;
+  }, [scopedCases]);
 
   // Active case in Cases mode vs linked case in Live mode
   const selectedCase: ManipulationCaseSummary | undefined = useMemo(() => {
@@ -236,11 +237,12 @@ export default function ManipulationRadarPage() {
     return undefined;
   }, [viewMode, selectedCaseId, filteredCases]);
 
-  const liveTargetSymbol =
-    lockedMarketSymbol ??
-    marketHits[0]?.symbol ??
-    scoreList[0]?.symbol ??
-    meta.defaultSymbol;
+  // The default target is the first row of the list the user can actually see. `marketHits[0]` was
+  // the first *snapshot* row in insertion order — unscored, so it sorted below every scored row and
+  // the panel opened on a symbol the list never rendered.
+  const liveUniverse = useMemo(() => mergeLiveRows(marketHits, scoreList), [marketHits, scoreList]);
+
+  const liveTargetSymbol = lockedMarketSymbol ?? liveUniverse[0]?.symbol ?? meta.defaultSymbol;
 
   const activeTargetSymbol =
     viewMode === "cases" ? (selectedCase?.symbol ?? liveTargetSymbol) : liveTargetSymbol;
@@ -260,11 +262,14 @@ export default function ManipulationRadarPage() {
   const { data: stageCaseDetail } = useManipulationCaseDetail(effectiveCase?.id ?? null);
 
   const lead = scoreList.find((s) => s.symbol === activeTargetSymbol);
-  const leadScorePct = lead ? Math.round(normalizePct(lead.manipulation_score)) : 0;
+  // null = unknown: children must render "—" and a neutral verdict, never a fabricated 0. A scan
+  // nobody could measure persists 0 with `assessed: false`, which is unknown, not a calm reading.
+  const rawLeadPct = componentScorePct(lead?.manipulation_score, lead?.data_quality, "assessed");
+  const leadScorePct = rawLeadPct === null ? null : Math.round(rawLeadPct);
   const activeMarketHit = marketHits.find((h) => h.symbol === activeTargetSymbol);
 
   const liveAnomalyCount = useMemo(
-    () => scoreList.filter((s) => normalizePct(s.manipulation_score) >= 65).length,
+    () => scoreList.filter((s) => isHighRiskLevel(s.risk_level)).length,
     [scoreList]
   );
 
@@ -300,7 +305,7 @@ export default function ManipulationRadarPage() {
         const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + filteredCases.length) % filteredCases.length;
         handleSelectCase(filteredCases[nextIdx]);
       } else {
-        const syms = Array.from(new Set([...marketHits.map((h) => h.symbol), ...scoreList.map((s) => s.symbol)]));
+        const syms = liveUniverse.map((r) => r.symbol);
         if (syms.length === 0) return;
         e.preventDefault();
         const curIdx = syms.indexOf(liveTargetSymbol);
@@ -310,7 +315,7 @@ export default function ManipulationRadarPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewMode, filteredCases, selectedCase?.id, marketHits, scoreList, liveTargetSymbol]);
+  }, [viewMode, filteredCases, selectedCase?.id, liveUniverse, liveTargetSymbol]);
 
   const handleJumpToCase = (caseItem: ManipulationCaseSummary) => {
     setSelectedCaseId(caseItem.id);
@@ -426,8 +431,8 @@ export default function ManipulationRadarPage() {
         lastUpdatedAt={snapshotQ.dataUpdatedAt}
         sweeping={runMarketSweep.isPending}
         training={trainMut.isPending}
-        sampleCount={trainingStats?.total_samples ?? 0}
-        minSamples={trainingStats?.ml_model_status?.min_samples ?? 20}
+        sampleCount={trainingStatsKnown ? trainingStats?.total_samples ?? null : null}
+        minSamples={trainingStatsKnown ? trainingStats?.ml_model_status?.min_samples ?? null : null}
         blacklistCount={mergedBlacklist.length}
         onRunSweep={handleFullMarketRadarSweep}
         onOpenCreate={handleOpenCreate}
@@ -438,7 +443,7 @@ export default function ManipulationRadarPage() {
 
       <div className="quant-canvas flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5 lg:p-4 xl:flex-row xl:overflow-hidden">
         {!zenMode && (
-          <div className="w-full shrink-0 xl:h-full xl:w-[300px] 2xl:w-[320px]">
+          <div className="w-full shrink-0 xl:h-full xl:w-[344px] 2xl:w-[380px]">
             <RadarSuspectMatrix
               viewMode={viewMode}
               marketShortLabel={meta.shortLabel}

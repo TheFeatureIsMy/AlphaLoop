@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -15,13 +15,17 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { DEPTH_STALE_AFTER_S, useDepthBook } from "@/components/desk/DepthLadder";
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { useActiveContext } from "@/lib/activeContext";
+import { formatAmount, formatPct, formatPrice, formatStatusCn } from "@/lib/format";
 import { useSubmitBrokerOrder } from "@/lib/hooks";
+import { currencyPrefixForSymbol } from "@/lib/market";
 import { useToast } from "@/lib/toast";
+import { isTickFresh, useMarketTickStream, type LiveTick } from "@/lib/useMarketStream";
 import {
   useControlDeployment,
   useDeleteDeployment,
@@ -36,22 +40,41 @@ import { cn } from "@/lib/utils";
 
 const QUICK_SYMBOLS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "NVDA"];
 
+/** A depth level the user clicked, published by the page that owns both the book and the ticket. */
+export interface PickedLevel {
+  /** Monotonic, so two clicks on the same price both register and a re-render never re-applies one. */
+  seq: number;
+  /** The symbol whose book the level came from, so it can never be filled into another market. */
+  symbol: string;
+  price: number;
+}
+
 /**
  * Right-rail Unified Quick Order Ticket (Paper / Broker Demo / Live)
  * with inline collapsible Institutional R-Multiple Position Sizer.
  */
 export function QuickOrderTicketCard({
   onOrderPlaced,
+  ticksBySymbol,
+  pickedLevel,
 }: {
   onOrderPlaced?: (status: "pending" | "filled") => void;
+  /** Supplied by a parent that already owns the tick stream, so the page opens one socket, not two. */
+  ticksBySymbol?: Record<string, LiveTick>;
+  /** A price clicked in the order book. Applied once, verbatim, and only to its own symbol. */
+  pickedLevel?: PickedLevel | null;
 }) {
   const [searchParams] = useSearchParams();
   const { activeSymbol, setActiveSymbol, accountMode } = useActiveContext();
   const { notify } = useToast();
+  // Pairs each visible field label with its control; ids stay unique if two tickets ever mount.
+  const uid = useId();
 
   const { data: paperAccount } = usePaperBrokerAccount();
   const sizer = usePositionSizer();
   const submitOrder = useSubmitBrokerOrder();
+  const marketStream = useMarketTickStream(ticksBySymbol == null);
+  const ticks = ticksBySymbol ?? marketStream.ticksBySymbol;
 
   const urlSym = searchParams.get("symbol");
   const isPaperMode = accountMode === "paper";
@@ -76,14 +99,19 @@ export function QuickOrderTicketCard({
   const [sizerEntry, setSizerEntry] = useState("");
   const [sizeRes, setSizeRes] = useState<PositionSizeResponse | null>(null);
 
+  // The URL only seeds the symbol once. After that `activeSymbol` is the shared source of truth, so
+  // the market context panel and this ticket can never name different symbols.
+  const appliedUrlSym = useRef<string | null>(null);
   useEffect(() => {
-    if (urlSym) {
-      setSymbol(urlSym.toUpperCase());
+    if (urlSym && urlSym !== appliedUrlSym.current) {
+      appliedUrlSym.current = urlSym;
       setActiveSymbol(urlSym.toUpperCase());
-    } else if (activeSymbol) {
-      setSymbol(activeSymbol);
+      return;
     }
+    if (activeSymbol) setSymbol(activeSymbol);
   }, [urlSym, activeSymbol, setActiveSymbol]);
+
+  const appliedPick = useRef<number | null>(null);
 
   useEffect(() => {
     setProvider(isPaperMode ? "paper" : "auto");
@@ -110,22 +138,92 @@ export function QuickOrderTicketCard({
       ? 2
       : 1
     : Math.max(1, Math.min(20, orderLeverage));
-  const estNotional = orderType === "limit" && limitNum > 0 && qtyNum > 0 ? limitNum * qtyNum : null;
+  const ccyPrefix = currencyPrefixForSymbol(cleanSym);
+  const liveTick = ticks[cleanSym];
+  const liveRefPrice = isTickFresh(liveTick) ? liveTick.price : null;
+  // The ladder beside the chart is a venue quote too, so a market order's notional falls back to a
+  // fresh book mid instead of claiming no quote exists on a page that shows a live book. The book
+  // is only fetched while it is actually needed.
+  const needBookQuote = orderType === "market" && liveRefPrice == null && cleanSym.length > 0;
+  const depthQ = useDepthBook(cleanSym, needBookQuote);
+  const bookMid = (() => {
+    const book = depthQ.data;
+    if (!book || book.state !== "healthy") return null;
+    const ageS = (Date.now() - new Date(book.as_of).getTime()) / 1000;
+    if (!Number.isFinite(ageS) || ageS > DEPTH_STALE_AFTER_S) return null;
+    const mid =
+      book.mid != null && Number.isFinite(book.mid) && book.mid > 0
+        ? book.mid
+        : book.best_bid != null && book.best_ask != null && book.best_bid > 0 && book.best_ask >= book.best_bid
+        ? (book.best_bid + book.best_ask) / 2
+        : null;
+    return mid != null && Number.isFinite(mid) && mid > 0 ? mid : null;
+  })();
+  const marketRefPrice = liveRefPrice ?? bookMid;
+  // A market order has no typed price, so the notional can only be resolved from a fresh quote.
+  const refPrice = orderType === "limit" ? (limitNum > 0 ? limitNum : null) : marketRefPrice;
+  const estNotional = refPrice != null && Number.isFinite(qtyNum) && qtyNum > 0 ? refPrice * qtyNum : null;
   const estMargin = estNotional != null ? estNotional / effLeverage : null;
-  const estLiqPrice =
-    orderType === "limit" && limitNum > 0 && effLeverage > 1
-      ? side === "buy"
-        ? limitNum * (1 - 0.9 / effLeverage)
-        : limitNum * (1 + 0.9 / effLeverage)
-      : null;
+  // The sizer owns the liquidation formula; show its number only while it still matches this ticket.
+  const sizerEntryNum = Number(sizerEntry || limitPrice);
+  const sizeResMatchesTicket =
+    sizeRes != null &&
+    sizeRes.symbol === cleanSym &&
+    sizeRes.side === side &&
+    Math.abs(sizeRes.leverage - effLeverage) < 1e-6 &&
+    Number.isFinite(sizerEntryNum) &&
+    sizerEntryNum > 0 &&
+    Math.abs(sizeRes.entry_price - sizerEntryNum) <= Math.max(1e-6, Math.abs(sizerEntryNum) * 1e-6);
+  const estLiqPrice = sizeResMatchesTicket ? sizeRes.est_liquidation_price ?? null : null;
+  const estNotionalHint =
+    estNotional != null
+      ? undefined
+      : refPrice == null
+      ? orderType === "limit"
+        ? "未填写限价，名义价值与保证金无法估算"
+        : "暂无实时报价，市价单的名义价值与保证金无法估算"
+      : "未填写有效数量，名义价值与保证金无法估算";
 
-  const executeOrder = () => {
-    if (!cleanSym || !Number.isFinite(qtyNum) || qtyNum <= 0) {
-      notify("请检查标的与数量", "标的与委托数量必须为正数", "amber");
+  useEffect(() => {
+    if (!pickedLevel || pickedLevel.seq === appliedPick.current) return;
+    // Consumed even when refused: a later symbol change must never retroactively fill a price the
+    // user did not pick for that symbol.
+    appliedPick.current = pickedLevel.seq;
+    if (pickedLevel.symbol !== cleanSym) {
+      notify(
+        "盘口与委托标的不一致",
+        `该档位属于 ${pickedLevel.symbol}，当前委托标的为 ${cleanSym}，未填入限价。`,
+        "amber"
+      );
       return;
     }
-    if (orderType === "limit" && (!Number.isFinite(limitNum) || limitNum <= 0)) {
-      notify("请填写限价价格", "限价挂单必须输入有效的触发价格", "amber");
+    setOrderType("limit");
+    // Shortest round-trip text for the double, so the ticket's price is the venue's price.
+    setLimitPrice(String(pickedLevel.price));
+  }, [pickedLevel, cleanSym, notify]);
+
+  const blockers: string[] = [];
+  if (!cleanSym) blockers.push("请填写标的");
+  if (!Number.isFinite(qtyNum) || qtyNum <= 0) blockers.push("请填写有效的委托数量");
+  if (orderType === "limit" && !(limitNum > 0)) blockers.push("请填写限价价格");
+  if (orderType === "market" && marketRefPrice == null) blockers.push("暂无该标的实时报价，无法确认名义金额");
+  if (stopLoss && !(slNum != null && slNum > 0)) blockers.push("止损价必须为正数");
+  if (takeProfit && !(tpNum != null && tpNum > 0)) blockers.push("止盈价必须为正数");
+  if (refPrice != null) {
+    if (slNum != null && slNum > 0) {
+      if (side === "buy" && slNum >= refPrice) blockers.push("做多止损价必须低于入场价");
+      if (side === "sell" && slNum <= refPrice) blockers.push("做空止损价必须高于入场价");
+    }
+    if (tpNum != null && tpNum > 0) {
+      if (side === "buy" && tpNum <= refPrice) blockers.push("做多止盈价必须高于入场价");
+      if (side === "sell" && tpNum >= refPrice) blockers.push("做空止盈价必须低于入场价");
+    }
+  }
+  const submitBlocked = blockers.length > 0;
+
+  const executeOrder = () => {
+    if (submitBlocked) {
+      notify("请先修正委托参数", blockers[0], "amber");
       return;
     }
 
@@ -195,6 +293,7 @@ export function QuickOrderTicketCard({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitBlocked) return;
     if (effectiveProvider === "paper") {
       executeOrder();
     } else {
@@ -239,7 +338,9 @@ export function QuickOrderTicketCard({
 
   return (
     <>
-      <VoltCard className="overflow-hidden">
+      {/* `overflow-clip` (not `overflow-hidden`): clipping must not create a scroll container, or the
+          sticky submit bar below would resolve against this card instead of the order rail. */}
+      <VoltCard className="overflow-clip" data-fab-avoid>
         <div className="flex items-center justify-between gap-2 border-b border-border bg-surface/45 px-4 py-3">
           <div className="flex items-center gap-2">
             <Zap className="size-4 text-accent-text" />
@@ -315,7 +416,7 @@ export function QuickOrderTicketCard({
           {/* Symbol + Quick Presets */}
           <div>
             <div className="mb-1 flex items-center justify-between">
-              <label className="font-mono text-[10.5px] text-text-3">标的</label>
+              <label htmlFor={`${uid}-symbol`} className="font-mono text-[10.5px] text-text-3">标的</label>
               <div className="flex items-center gap-1">
                 {QUICK_SYMBOLS.map((s) => (
                   <button
@@ -326,7 +427,7 @@ export function QuickOrderTicketCard({
                       setActiveSymbol(s);
                     }}
                     className={cn(
-                      "rounded px-1.5 py-0.5 font-mono text-[10px] transition",
+                      "inline-flex min-h-[24px] items-center rounded px-1.5 py-0.5 font-mono text-[10px] transition",
                       cleanSym === s
                         ? "bg-accent-soft font-semibold text-accent-text"
                         : "bg-surface text-text-3 hover:text-text"
@@ -338,8 +439,13 @@ export function QuickOrderTicketCard({
               </div>
             </div>
             <input
+              id={`${uid}-symbol`}
               value={symbol}
               onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+              onBlur={() => setActiveSymbol(symbol)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") setActiveSymbol(symbol);
+              }}
               placeholder="BTC/USDT / NVDA / 600519.SH"
               className="h-9 w-full rounded-lg border border-border bg-surface px-3 font-mono text-[12.5px] font-bold uppercase text-text focus:border-accent"
             />
@@ -348,8 +454,9 @@ export function QuickOrderTicketCard({
           {/* Broker Selector (only shown in non-paper mode) */}
           {!isPaperMode && (
             <div>
-              <label className="mb-1 block font-mono text-[10.5px] text-text-3">路由通道</label>
+              <label htmlFor={`${uid}-provider`} className="mb-1 block font-mono text-[10.5px] text-text-3">路由通道</label>
               <select
+                id={`${uid}-provider`}
                 value={provider}
                 onChange={(e) => setProvider(e.target.value)}
                 className="h-9 w-full rounded-lg border border-border bg-surface px-2.5 font-mono text-[12px] text-text focus:border-accent"
@@ -366,8 +473,9 @@ export function QuickOrderTicketCard({
           <div className={cn("grid gap-2", orderType === "limit" ? "grid-cols-2" : "grid-cols-1")}>
             {orderType === "limit" && (
               <div>
-                <label className="mb-1 block font-mono text-[10.5px] text-text-3">限价价格</label>
+                <label htmlFor={`${uid}-limit`} className="mb-1 block font-mono text-[10.5px] text-text-3">限价价格</label>
                 <input
+                  id={`${uid}-limit`}
                   type="number"
                   step="any"
                   value={limitPrice}
@@ -378,10 +486,11 @@ export function QuickOrderTicketCard({
               </div>
             )}
             <div>
-              <label className="mb-1 block font-mono text-[10.5px] text-text-3">
+              <label htmlFor={`${uid}-qty`} className="mb-1 block font-mono text-[10.5px] text-text-3">
                 数量 ({cleanSym.includes("/") ? cleanSym.split("/")[0] : "股/张"})
               </label>
               <input
+                id={`${uid}-qty`}
                 type="number"
                 min="0.0001"
                 step="any"
@@ -398,23 +507,29 @@ export function QuickOrderTicketCard({
             <div className="rounded-lg border border-border bg-surface/65 p-2.5">
               <div className="mb-1.5 flex items-center justify-between">
                 <span className="font-mono text-[10.5px] text-text-3">合约杠杆倍数</span>
-                <div className="flex items-center gap-1">
-                  {(["isolated", "cross"] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setMarginMode(m)}
-                      className={cn(
-                        "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition",
-                        (marginMode === m || (m === "isolated" && marginMode !== "cross"))
-                          ? "bg-accent-soft text-accent-text"
-                          : "text-text-3 hover:text-text"
-                      )}
-                    >
-                      {m === "isolated" ? "逐仓" : "全仓"}
-                    </button>
-                  ))}
-                </div>
+                {effLeverage > 1 ? (
+                  <div className="flex items-center gap-1">
+                    {(["isolated", "cross"] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setMarginMode(m)}
+                        className={cn(
+                          "inline-flex min-h-[24px] items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition",
+                          (marginMode === m || (m === "isolated" && marginMode !== "cross"))
+                            ? "bg-accent-soft text-accent-text"
+                            : "text-text-3 hover:text-text"
+                        )}
+                      >
+                        {m === "isolated" ? "逐仓" : "全仓"}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  // 1x submits `margin_mode: "cash"`, so a highlighted 逐仓/全仓 chip would
+                  // announce a margin mode the order does not carry.
+                  <span className="font-mono text-[10px] text-text-3">现货 · 无保证金模式</span>
+                )}
               </div>
               <div className="grid grid-cols-6 gap-1 font-mono text-[10.5px]">
                 {[1, 2, 3, 5, 10, 20].map((lv) => (
@@ -484,8 +599,9 @@ export function QuickOrderTicketCard({
           {/* Optional SL / TP */}
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block font-mono text-[10.5px] text-danger">止损价 (SL · 可选)</label>
+              <label htmlFor={`${uid}-sl`} className="mb-1 block font-mono text-[10.5px] text-danger">止损价 (SL · 可选)</label>
               <input
+                id={`${uid}-sl`}
                 type="number"
                 step="any"
                 value={stopLoss}
@@ -495,8 +611,9 @@ export function QuickOrderTicketCard({
               />
             </div>
             <div>
-              <label className="mb-1 block font-mono text-[10.5px] text-ok">止盈价 (TP · 可选)</label>
+              <label htmlFor={`${uid}-tp`} className="mb-1 block font-mono text-[10.5px] text-ok">止盈价 (TP · 可选)</label>
               <input
+                id={`${uid}-tp`}
                 type="number"
                 step="any"
                 value={takeProfit}
@@ -507,25 +624,47 @@ export function QuickOrderTicketCard({
             </div>
           </div>
 
-          {estNotional != null && (
-            <div className="space-y-1 rounded-lg bg-surface/70 px-3 py-2 font-mono text-[11px] text-text-2">
-              <div className="flex items-center justify-between">
-                <span>名义价值 / 所需保证金</span>
-                <strong className="tnum text-text">
-                  ${estNotional.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} / $
-                  {(estMargin ?? estNotional).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}
+          <div
+            data-fab-avoid
+            className="space-y-1 rounded-lg bg-surface/70 px-3 py-2 font-mono text-[11px] text-text-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="shrink-0">名义价值</span>
+              <strong className="tnum whitespace-nowrap text-text" title={estNotionalHint}>
+                {formatAmount(estNotional, ccyPrefix)}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="shrink-0">{effLeverage > 1 ? "所需保证金" : "所需资金"}</span>
+              <strong className="tnum whitespace-nowrap text-text" title={estNotionalHint}>
+                {formatAmount(estMargin, ccyPrefix)}
+              </strong>
+            </div>
+            {effLeverage > 1 ? (
+              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                <span className="shrink-0">预估强平警戒价 ({effLeverage}x)</span>
+                <strong
+                  className={cn("tnum whitespace-nowrap", estLiqPrice == null ? "text-text-3" : "text-danger")}
+                  title={
+                    estLiqPrice == null
+                      ? "当前委托参数尚未取得匹配的强平估算；提交前会按最新参数重新计算"
+                      : undefined
+                  }
+                >
+                  {formatPrice(estLiqPrice, cleanSym)}
                 </strong>
               </div>
-              {estLiqPrice != null && (
-                <div className="flex items-center justify-between text-[10.5px]">
-                  <span>预估强平警戒价 ({effLeverage}x)</span>
-                  <strong className="tnum text-danger">
-                    ${estLiqPrice.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}
-                  </strong>
-                </div>
-              )}
-            </div>
-          )}
+            ) : (
+              // A cash order has no liquidation price, so there is nothing to estimate.
+              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                <span className="shrink-0">强平</span>
+                <strong className="tnum whitespace-nowrap text-text-3">现货无强平</strong>
+              </div>
+            )}
+            {orderType === "market" && liveRefPrice == null && bookMid != null && (
+              <div className="text-[10.5px] text-text-3">按盘口中间价估算，实时报价恢复后自动改用实时价</div>
+            )}
+          </div>
 
           {orderType === "limit" && isPaperMode && (
             <div className="rounded-lg border border-accent/25 bg-accent-soft/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-text-2">
@@ -533,21 +672,34 @@ export function QuickOrderTicketCard({
             </div>
           )}
 
-          <VoltButton
-            type="submit"
-            variant="primary"
-            className="w-full"
-            loading={submitOrder.isPending}
-          >
-            <Rocket className="size-3.5" />
-            {orderType === "limit"
-              ? isPaperMode
-                ? `提交模拟限价${side === "buy" ? "买" : "卖"}单`
-                : `提交限价${side === "buy" ? "买" : "卖"}单`
-              : isPaperMode
-              ? `市价模拟${side === "buy" ? "开多" : "开空"}`
-              : `提交市价${side === "buy" ? "买" : "卖"}单`}
-          </VoltButton>
+          {submitBlocked && (
+            <div
+              role="alert"
+              className="flex items-start gap-1.5 rounded-lg border border-warn/35 bg-warn/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-warn"
+            >
+              <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+              <span>{blockers.join("；")}</span>
+            </div>
+          )}
+
+          <div className="sticky bottom-0 z-10 -mx-4 -mb-4 bg-card/95 px-4 pb-4 pt-1 backdrop-blur-md">
+            <VoltButton
+              type="submit"
+              variant="primary"
+              className="w-full"
+              loading={submitOrder.isPending}
+              disabled={submitBlocked}
+            >
+              <Rocket className="size-3.5" />
+              {orderType === "limit"
+                ? isPaperMode
+                  ? `提交模拟限价${side === "buy" ? "买" : "卖"}单`
+                  : `提交限价${side === "buy" ? "买" : "卖"}单`
+                : isPaperMode
+                ? `市价模拟${side === "buy" ? "开多" : "开空"}`
+                : `提交市价${side === "buy" ? "买" : "卖"}单`}
+            </VoltButton>
+          </div>
 
           {/* Collapsible R-Multiple Risk Position Sizer */}
           <div className="rounded-xl border border-border bg-surface/45">
@@ -568,8 +720,9 @@ export function QuickOrderTicketCard({
               <div className="space-y-2.5 border-t border-border px-3 py-3">
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="mb-1 block font-mono text-[10px] text-text-3">参考入场价</label>
+                    <label htmlFor={`${uid}-sizer-entry`} className="mb-1 block font-mono text-[10px] text-text-3">参考入场价</label>
                     <input
+                      id={`${uid}-sizer-entry`}
                       type="number"
                       step="any"
                       value={sizerEntry || limitPrice}
@@ -579,8 +732,9 @@ export function QuickOrderTicketCard({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block font-mono text-[10px] text-text-3">账户净值</label>
+                    <label htmlFor={`${uid}-sizer-equity`} className="mb-1 block font-mono text-[10px] text-text-3">账户净值</label>
                     <input
+                      id={`${uid}-sizer-equity`}
                       type="number"
                       value={equity}
                       onChange={(e) => setEquity(e.target.value)}
@@ -588,8 +742,9 @@ export function QuickOrderTicketCard({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block font-mono text-[10px] text-text-3">单笔风险 (%)</label>
+                    <label htmlFor={`${uid}-sizer-risk`} className="mb-1 block font-mono text-[10px] text-text-3">单笔风险 (%)</label>
                     <input
+                      id={`${uid}-sizer-risk`}
                       type="number"
                       step="0.25"
                       value={riskPct}
@@ -598,8 +753,9 @@ export function QuickOrderTicketCard({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block font-mono text-[10px] text-text-3">杠杆倍数</label>
+                    <label htmlFor={`${uid}-sizer-leverage`} className="mb-1 block font-mono text-[10px] text-text-3">杠杆倍数</label>
                     <input
+                      id={`${uid}-sizer-leverage`}
                       type="number"
                       min="1"
                       max="50"
@@ -629,13 +785,17 @@ export function QuickOrderTicketCard({
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-text-3">1R 风险预算</span>
-                      <strong className="tnum text-danger">${sizeRes.risk_budget.toLocaleString()}</strong>
+                      <strong className="tnum text-danger">
+                        {formatAmount(sizeRes.risk_budget, ccyPrefix)}
+                      </strong>
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-text-3">名义价值 / 盈亏比</span>
                       <span className="tnum text-text">
-                        ${sizeRes.notional_value.toLocaleString()}
-                        {sizeRes.reward_risk_ratio != null ? ` · ${sizeRes.reward_risk_ratio.toFixed(2)}R` : ""}
+                        {formatAmount(sizeRes.notional_value, ccyPrefix)}
+                        {sizeRes.reward_risk_ratio != null
+                          ? ` · ${formatAmount(sizeRes.reward_risk_ratio, "")}R`
+                          : ""}
                       </span>
                     </div>
                     {sizeRes.warnings.length > 0 && (
@@ -795,7 +955,7 @@ export function ManagedDeploymentsPanel() {
                           : "bg-surface-2 text-text-3"
                       )}
                     >
-                      {dep.status}
+                      {formatStatusCn(dep.status)}
                     </span>
                     <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[10px] text-accent-text">
                       {dep.broker_provider.toUpperCase()} · {dep.timeframe}
@@ -819,23 +979,25 @@ export function ManagedDeploymentsPanel() {
                         const regime = typeof dnaState?.macro_regime === "string" ? dnaState.macro_regime : null;
                         const ddPct = typeof dnaState?.current_dd_pct === "number" ? Number(dnaState.current_dd_pct) : null;
                         const shadowMap = (dnaState?.engine_shadow ?? {}) as Record<string, boolean>;
-                        const totalEng = Object.keys(shadowMap).length || 7;
-                        const activeCnt = Object.keys(shadowMap).length
-                          ? Object.values(shadowMap).filter((v) => !v).length
-                          : totalEng;
+                        // An absent shadow map means the sidecar has not reported engine states yet,
+                        // so neither the engine count nor the online ratio may be invented.
+                        const totalEng = Object.keys(shadowMap).length;
+                        const activeCnt = totalEng > 0 ? Object.values(shadowMap).filter((v) => !v).length : null;
                         return (
                           <>
                             <span className="rounded bg-bull/15 px-1.5 py-0.5 text-bull">
-                              自进化 {totalEng} 引擎 · {univSize > 0 ? `${univSize} 永续` : "550+ 永续"}
+                              自进化{totalEng > 0 ? ` ${totalEng} 引擎` : "引擎"} ·{" "}
+                              {univSize > 0 ? `${univSize} 永续` : "标的池待同步"}
                             </span>
                             {regime && (
                               <span className={regime === "TRANSITION" ? "text-warn" : "text-accent-text"}>
-                                · 大盘 {regime} · 在线 {activeCnt}/{totalEng}
+                                · 大盘 {regime}
+                                {activeCnt != null ? ` · 在线 ${activeCnt}/${totalEng}` : ""}
                               </span>
                             )}
                             {ddPct != null && ddPct > 0 && (
                               <span className={ddPct >= 8 ? "text-warn" : "text-text-3"}>
-                                · 回撤 {ddPct.toFixed(1)}%
+                                · 回撤 {formatPct(ddPct)}
                               </span>
                             )}
                           </>
@@ -844,27 +1006,37 @@ export function ManagedDeploymentsPanel() {
                       const apexState = (dep.sidecar_metadata?.apex_state ?? null) as Record<string, unknown> | null;
                       if (dep.engine_profile === "apex_512_monster_4h") {
                         const univSize = Number(apexState?.universe_size || 0);
-                        const breadth = typeof apexState?.alt_breadth_7d === "number"
-                          ? `${(Number(apexState.alt_breadth_7d) * 100).toFixed(1)}%`
-                          : null;
-                        const gateOk = apexState?.market_gate_ok;
+                        const breadthRaw =
+                          typeof apexState?.alt_breadth_7d === "number"
+                            ? Number(apexState.alt_breadth_7d)
+                            : null;
+                        // The engine reuses its 0.35 module default whenever fewer than 15 fresh 4h
+                        // samples exist and persists no freshness flag, so that value is not measured.
+                        const breadthKnown = breadthRaw != null && Math.abs(breadthRaw - 0.35) > 1e-9;
+                        const breadth = breadthKnown ? formatPct(breadthRaw * 100) : "—";
+                        const gateOk =
+                          typeof apexState?.market_gate_ok === "boolean" ? apexState.market_gate_ok : null;
                         return (
                           <>
                             <span className="rounded bg-accent/12 px-1.5 py-0.5 text-accent-text">
-                              全市场动态扫描 · {univSize > 0 ? `${univSize} 永续` : "512+ 永续"}
+                              全市场动态扫描 · {univSize > 0 ? `${univSize} 永续` : "标的池待同步"}
                             </span>
-                            {breadth && (
-                              <span className={gateOk ? "text-ok" : "text-warn"}>
-                                · 7d广度 {breadth} ({gateOk ? "狩猎开启" : "过热观望"})
-                              </span>
-                            )}
+                            <span
+                              className={
+                                gateOk === true ? "text-ok" : gateOk === false ? "text-warn" : "text-text-3"
+                              }
+                            >
+                              · 7d广度 {breadth}
+                              {gateOk != null ? ` (${gateOk ? "狩猎开启" : "过热观望"})` : ""}
+                            </span>
                           </>
                         );
                       }
                       if (dep.universe_mode === "dynamic_screener" || dep.universe_mode === "scanner_replay") {
+                        const topK = Number(dep.universe_top_k || 0);
                         return (
                           <span className="rounded bg-accent/12 px-1.5 py-0.5 text-accent-text">
-                            全市场动态池 · Top {dep.universe_top_k || 50} 永续
+                            全市场动态池{topK > 0 ? ` · Top ${topK} 永续` : ""}
                           </span>
                         );
                       }

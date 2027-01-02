@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// Clean Apple-native Alert Rule Editor Sheet (Zero Neon Outlines, Pure Monochrome CTA).
 struct IOSAlertEditorSheet: View {
     @Bindable var env: IOSAppEnvironment
     private let referencePrice: Double?
@@ -7,7 +8,7 @@ struct IOSAlertEditorSheet: View {
     @State private var symbolText: String
     @State private var condition: IOSAlertCondition = .priceAbove
     @State private var thresholdText: String
-    @State private var cooldownText = "30"
+    @State private var cooldownMinutes: Int = 30
     @State private var noteText = ""
     @State private var isSaving = false
     @State private var errorMsg: String?
@@ -32,97 +33,172 @@ struct IOSAlertEditorSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section(L10n.IOS.alertCondition) {
-                    TextField(L10n.zh("交易对", en: "Symbol"), text: $symbolText)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .font(IOSTheme.monoMetric)
-                        .accessibilityIdentifier("alert-symbol-field")
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: IOSSpacing.md) {
+                    ticketFields
+                    conditionSection
+                    cooldownSection
 
-                    Picker(L10n.IOS.alertCondition, selection: $condition) {
-                        ForEach(IOSAlertCondition.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
-                    }
-                    .onChange(of: condition) { _, newValue in
-                        thresholdText = Self.inputString(newValue.defaultThreshold(referencePrice: referencePrice))
-                    }
-
-                    HStack {
-                        TextField(L10n.IOS.threshold, text: $thresholdText)
-                            .keyboardType(.numbersAndPunctuation)
-                            .font(IOSTheme.monoMetric)
-                            .accessibilityIdentifier("alert-threshold-field")
-                        if !condition.unit.isEmpty {
-                            Text(condition.unit)
-                                .font(IOSTheme.mono)
-                                .foregroundStyle(IOSTheme.textSecondary)
-                        }
-                    }
-
-                    if let hint = condition.hint {
-                        Text(hint)
-                            .font(IOSTheme.captionText)
-                            .foregroundStyle(IOSTheme.textSecondary)
-                    }
-
-                    TextField(L10n.IOS.cooldownMinutes, text: $cooldownText)
-                        .keyboardType(.numberPad)
-                        .font(IOSTheme.mono)
-                }
-                .font(IOSTheme.bodyText)
-
-                Section(L10n.IOS.note) {
-                    TextField(L10n.IOS.note, text: $noteText, axis: .vertical)
-                        .lineLimit(2...4)
-                        .font(IOSTheme.bodyText)
-                }
-
-                if let errorMsg, !errorMsg.isEmpty {
-                    Section {
+                    if let errorMsg, !errorMsg.isEmpty {
                         IOSStatusBanner(message: errorMsg, kind: .error, onDismiss: { self.errorMsg = nil })
                     }
                 }
-
-                Section {
-                    Button {
-                        Task { await save() }
-                    } label: {
-                        HStack(spacing: IOSSpacing.xs) {
-                            if isSaving { ProgressView().tint(IOSTheme.onAccent) }
-                            Text(isSaving ? L10n.IOS.loading : L10n.IOS.save)
-                                .font(IOSTheme.bodyStrong)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.iosPrimary)
-                    .disabled(!canSave)
-                    .accessibilityIdentifier("alert-save-button")
-                }
-                .listRowBackground(Color.clear)
+                .padding(.horizontal, IOSSpacing.md)
+                .padding(.top, IOSSpacing.xs)
+                .padding(.bottom, 96)
             }
-            .scrollContentBackground(.hidden)
-            .iosPageBackground()
-            .tint(IOSTheme.accent)
+            .safeAreaInset(edge: .bottom) {
+                saveDock
+            }
+            .background(IOSTheme.background)
             .navigationTitle(L10n.IOS.newAlert)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(L10n.IOS.cancel) { env.dismissSheet() }
-                        .font(IOSTheme.bodyStrong)
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
             }
         }
     }
 
-    private func save() async {
-        guard !isSaving else { return }
-        guard let threshold = parsedThreshold, threshold.isFinite else {
-            errorMsg = L10n.zh("请输入有效的数值阈值", en: "Enter a valid numeric threshold")
-            return
+    private var ticketFields: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(L10n.zh("监控标的", en: "Symbol"))
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                Spacer()
+                TextField("BTC/USDT", text: $symbolText)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(IOSTheme.text)
+                    .accessibilityIdentifier("alert-symbol-field")
+            }
+            .padding(.vertical, 13)
+            IOSHairlineDivider()
+
+            HStack {
+                Text(condition.unit.isEmpty ? L10n.IOS.threshold : "\(L10n.IOS.threshold) (\(condition.unit))")
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                Spacer()
+                TextField("0", text: $thresholdText)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 18, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(IOSTheme.text)
+            }
+            .padding(.vertical, 13)
+            IOSHairlineDivider()
+
+            HStack {
+                Text(L10n.zh("备注", en: "Note"))
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                Spacer()
+                TextField(L10n.zh("可选说明", en: "Optional"), text: $noteText)
+                    .multilineTextAlignment(.trailing)
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.text)
+            }
+            .padding(.vertical, 13)
+            IOSHairlineDivider()
         }
-        let cooldown = min(1440, max(1, Int(cooldownText) ?? 30))
+    }
+
+    private var conditionSection: some View {
+        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.IOS.alertCondition)
+                .font(.system(size: 13))
+                .foregroundStyle(IOSTheme.textSecondary)
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(IOSAlertCondition.allCases) { item in
+                    conditionButton(item)
+                }
+            }
+        }
+    }
+
+    private func conditionButton(_ item: IOSAlertCondition) -> some View {
+        let active = condition == item
+        return Button {
+            IOSHaptics.selection()
+            condition = item
+            thresholdText = Self.inputString(item.defaultThreshold(referencePrice: referencePrice))
+        } label: {
+            Text(item.label)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .padding(.horizontal, 8)
+                .background(active ? IOSTheme.primaryActionBg : IOSTheme.card, in: Capsule())
+                .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var cooldownSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.IOS.cooldownMinutes)
+                .font(.system(size: 13))
+                .foregroundStyle(IOSTheme.textSecondary)
+            HStack(spacing: 6) {
+                ForEach([5, 15, 30, 60, 240], id: \.self) { mins in
+                    cooldownButton(mins)
+                }
+            }
+        }
+    }
+
+    private func cooldownButton(_ mins: Int) -> some View {
+        let active = cooldownMinutes == mins
+        return Button {
+            IOSHaptics.selection()
+            cooldownMinutes = mins
+        } label: {
+            Text(mins >= 60 ? "\(mins / 60)h" : "\(mins)m")
+                .font(.system(size: 13, weight: .semibold))
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(active ? IOSTheme.primaryActionBg : IOSTheme.card, in: Capsule())
+                .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var saveDock: some View {
+        VStack(spacing: 0) {
+            IOSHairlineDivider()
+            Button {
+                Task { await save() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSaving { ProgressView().tint(IOSTheme.primaryActionFg) }
+                    Text(isSaving ? L10n.IOS.loading : L10n.IOS.save)
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .foregroundStyle(IOSTheme.primaryActionFg)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(IOSTheme.primaryActionBg.opacity(canSave ? 1.0 : 0.35), in: Capsule())
+            }
+            .buttonStyle(.iosCardPress)
+            .disabled(!canSave)
+            .accessibilityIdentifier("alert-save-button")
+            .padding(.horizontal, IOSSpacing.md)
+            .padding(.vertical, 12)
+        }
+        .background(.ultraThinMaterial)
+    }
+
+    private func save() async {
+        guard canSave, let threshold = parsedThreshold else { return }
         isSaving = true
         errorMsg = nil
         defer { isSaving = false }
@@ -133,12 +209,13 @@ struct IOSAlertEditorSheet: View {
                 conditionType: condition.rawValue,
                 threshold: threshold,
                 note: noteText.trimmingCharacters(in: .whitespacesAndNewlines),
-                cooldownMinutes: cooldown
+                channels: ["inbox"],
+                cooldownMinutes: cooldownMinutes
             )
             IOSHaptics.orderSuccess()
             env.alertsRevision += 1
-            env.showToast(L10n.IOS.alertSaved)
             env.dismissSheet()
+            env.showToast(L10n.IOS.save)
         } catch {
             IOSHaptics.warning()
             errorMsg = IOSActionErrorText.format(error)
@@ -146,11 +223,8 @@ struct IOSAlertEditorSheet: View {
     }
 
     private static func inputString(_ value: Double) -> String {
-        if value.truncatingRemainder(dividingBy: 1) == 0 {
-            return String(Int(value))
-        }
+        if value >= 1000 { return String(format: "%.2f", value) }
+        if value >= 1 { return String(format: "%.2f", value) }
         return String(format: "%.4f", value)
-            .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
     }
 }

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -20,6 +20,7 @@ import {
   type StrategyDeploymentItem,
 } from "@/lib/v3Hooks";
 import { cn } from "@/lib/utils";
+import { formatSignedCurrency, formatSignedPct, isStaleMark, numOrNull, signedTone } from "@/lib/format";
 
 function formatDeploymentUniverse(d: StrategyDeploymentItem): string {
   if (d.engine_profile === "adaptive_dna_v3_1h") {
@@ -85,6 +86,32 @@ function statusMeta(status: StrategyDeploymentItem["status"]): {
   };
 }
 
+function StopDeploymentButton({
+  confirming,
+  disabled,
+  onConfirm,
+}: {
+  confirming: boolean;
+  disabled: boolean;
+  onConfirm: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onConfirm}
+      aria-label={confirming ? "再次点击确认停止托管" : "停止托管"}
+      className={cn(
+        "inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition disabled:opacity-50",
+        confirming ? "border-bear bg-bear text-on-bear" : "border-border bg-card text-bear hover:bg-bear-soft",
+      )}
+    >
+      <Square className="size-3" />
+      {confirming ? "确认停止" : "停止"}
+    </button>
+  );
+}
+
 /**
  * Unified live view of Managed Strategy Deployments (`strategy_deployments`) +
  * their live open positions (`deployment:<id>`), embedded directly inside
@@ -104,6 +131,13 @@ export function StrategyDeploymentsLiveCard({
   const { data: depData, isLoading: depsLoading } = useStrategyDeployments();
   const { data: openPosData } = usePaperSignalPositions("open");
   const controlDep = useControlDeployment();
+  const [confirmStopId, setConfirmStopId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (confirmStopId == null) return;
+    const t = window.setTimeout(() => setConfirmStopId(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmStopId]);
 
   const deployments = useMemo(() => {
     const all = depData?.deployments ?? [];
@@ -150,7 +184,11 @@ export function StrategyDeploymentsLiveCard({
       {
         onSuccess: (res) => {
           const sig = res?.deployment?.last_signal;
-          notify(labelMap[action], sig ? `#${dep.id} · ${sig.slice(0, 72)}` : `#${dep.id} ${dep.name}`, "bull");
+          notify(
+            labelMap[action],
+            sig ? `#${dep.id} · ${sig.slice(0, 72)}` : `#${dep.id} ${dep.name}`,
+            action === "pause" || action === "stop" ? "amber" : "bull",
+          );
         },
         onError: (e) => notify("操作失败", e instanceof Error ? e.message : "请重试", "bear"),
       },
@@ -176,8 +214,19 @@ export function StrategyDeploymentsLiveCard({
       {deployments.map((dep) => {
         const st = statusMeta(dep.status);
         const openPositions = positionsByDepId.get(dep.id) ?? [];
-        const unrealPnl = openPositions.reduce((acc, p) => acc + Number(p.pnl_usdt ?? 0), 0);
-        const realizedPnl = Number(dep.realized_pnl ?? 0);
+        const unrealKnown = openPositions.every((p) => numOrNull(p.pnl_usdt) != null);
+        const unrealPnl = unrealKnown
+          ? openPositions.reduce((acc, p) => acc + Number(p.pnl_usdt), 0)
+          : null;
+        const unrealTone = signedTone(unrealPnl);
+        const anyStale = openPositions.some((p) => isStaleMark(p.price_age_s));
+        // Only paper deployments write to the paper ledger; a broker/live deployment's rows here
+        // are simply absent, so an empty list is not a measurement of "no open positions".
+        const ledgerKnown = dep.unrealized_pnl_known !== false;
+        const realizedPnl = numOrNull(dep.realized_pnl);
+        const realizedTone = signedTone(realizedPnl);
+        const budget = numOrNull(dep.capital_budget);
+        const totalOrders = numOrNull(dep.total_orders);
         const modeLabel =
           dep.execution_mode === "live"
             ? "实盘"
@@ -222,16 +271,33 @@ export function StrategyDeploymentsLiveCard({
               <div className="rounded-lg border border-border bg-card px-2.5 py-1.5">
                 <div className="text-[10px] text-text-3">托管预算</div>
                 <div className="tnum mt-0.5 font-mono text-[12.5px] font-bold text-text">
-                  ${Number(dep.capital_budget || 0).toLocaleString()}
+                  {budget == null
+                    ? "—"
+                    : `$${budget.toLocaleString("en-US", { maximumFractionDigits: 2 })}`}
                 </div>
               </div>
               <div className="rounded-lg border border-border bg-card px-2.5 py-1.5">
                 <div className="text-[10px] text-text-3">在途持仓 / 浮盈</div>
-                <div className="tnum mt-0.5 font-mono text-[12.5px] font-bold text-text">
-                  {openPositions.length}/{dep.max_open_positions}
+                <div
+                  className="tnum mt-0.5 font-mono text-[12.5px] font-bold text-text"
+                  title={ledgerKnown ? undefined : "该部署的持仓不在模拟账本内，未统计"}
+                >
+                  {ledgerKnown ? openPositions.length : "—"}/{dep.max_open_positions}
                   {openPositions.length > 0 && (
-                    <span className={cn("ml-1 text-[11px]", unrealPnl >= 0 ? "text-bull" : "text-bear")}>
-                      ({unrealPnl >= 0 ? "+" : ""}${unrealPnl.toFixed(2)})
+                    <span
+                      className={cn(
+                        "ml-1 text-[11px]",
+                        anyStale
+                          ? "text-text-3"
+                          : unrealTone === "bull"
+                            ? "text-bull"
+                            : unrealTone === "bear"
+                              ? "text-bear"
+                              : "text-text-2",
+                      )}
+                      title={anyStale ? "部分持仓现价未刷新，浮盈基于最近一次估值" : undefined}
+                    >
+                      ({formatSignedCurrency(unrealPnl)})
                     </span>
                   )}
                 </div>
@@ -239,7 +305,7 @@ export function StrategyDeploymentsLiveCard({
               <div className="rounded-lg border border-border bg-card px-2.5 py-1.5">
                 <div className="text-[10px] text-text-3">累计下单</div>
                 <div className="tnum mt-0.5 font-mono text-[12.5px] font-bold text-text">
-                  {dep.total_orders} 笔
+                  {totalOrders == null ? "—" : `${totalOrders} 笔`}
                 </div>
               </div>
               <div className="rounded-lg border border-border bg-card px-2.5 py-1.5">
@@ -247,10 +313,10 @@ export function StrategyDeploymentsLiveCard({
                 <div
                   className={cn(
                     "tnum mt-0.5 font-mono text-[12.5px] font-bold",
-                    realizedPnl > 0 ? "text-bull" : realizedPnl < 0 ? "text-bear" : "text-text-2",
+                    realizedTone === "bull" ? "text-bull" : realizedTone === "bear" ? "text-bear" : "text-text-2",
                   )}
                 >
-                  {realizedPnl >= 0 ? "+" : ""}${realizedPnl.toFixed(2)}
+                  {formatSignedCurrency(realizedPnl)}
                 </div>
               </div>
             </div>
@@ -287,9 +353,12 @@ export function StrategyDeploymentsLiveCard({
                 </div>
                 <div className="max-h-[140px] space-y-1 overflow-y-auto pr-0.5">
                   {openPositions.map((p) => {
-                    const pnlPct = Number(p.pnl_pct ?? 0);
-                    const pnlUsdt = Number(p.pnl_usdt ?? 0);
+                    const pnlPct = numOrNull(p.pnl_pct);
+                    const pnlUsdt = numOrNull(p.pnl_usdt);
+                    const sizeUsdt = numOrNull(p.size_usdt);
                     const isLong = String(p.side ?? "long").toLowerCase() === "long";
+                    const stale = isStaleMark(p.price_age_s);
+                    const tone = signedTone(pnlUsdt);
                     return (
                       <div
                         key={p.id}
@@ -304,7 +373,7 @@ export function StrategyDeploymentsLiveCard({
                           <span className="truncate font-semibold text-text">{p.symbol}</span>
                           <span
                             className={cn(
-                              "rounded px-1 py-0.2 text-[9.5px] font-semibold",
+                              "rounded px-1 py-0.2 text-[10px] font-semibold",
                               isLong ? "bg-bull-soft text-bull" : "bg-bear-soft text-bear",
                             )}
                           >
@@ -313,15 +382,27 @@ export function StrategyDeploymentsLiveCard({
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className="tnum text-[10.5px] text-text-3">
-                            ${Number(p.size_usdt ?? 0).toFixed(0)}
+                            {sizeUsdt == null ? "—" : `$${sizeUsdt.toFixed(0)}`}
                           </span>
                           <span
                             className={cn(
                               "tnum font-bold",
-                              pnlPct >= 0 ? "text-bull" : "text-bear",
+                              stale
+                                ? "text-text-3"
+                                : tone === "bull"
+                                  ? "text-bull"
+                                  : tone === "bear"
+                                    ? "text-bear"
+                                    : "text-text-2",
                             )}
+                            title={stale ? "该盈亏基于未刷新的现价" : undefined}
                           >
-                            {pnlPct >= 0 ? "+" : ""}{pnlPct.toFixed(2)}% ({pnlUsdt >= 0 ? "+" : ""}${pnlUsdt.toFixed(2)})
+                            {formatSignedPct(pnlPct)} ({formatSignedCurrency(pnlUsdt)})
+                            {stale && (
+                              <span className="ml-1 rounded bg-warn/15 px-1 py-0.2 text-[10px] font-semibold text-warn">
+                                滞后
+                              </span>
+                            )}
                           </span>
                         </div>
                       </div>
@@ -353,15 +434,18 @@ export function StrategyDeploymentsLiveCard({
                     <Pause className="size-3" />
                     暂停
                   </button>
-                  <button
-                    type="button"
+                  <StopDeploymentButton
+                    confirming={confirmStopId === dep.id}
                     disabled={controlDep.isPending}
-                    onClick={() => runAction(dep, "stop")}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-card px-2.5 text-[11px] font-semibold text-bear hover:bg-bear-soft disabled:opacity-50"
-                  >
-                    <Square className="size-3" />
-                    停止
-                  </button>
+                    onConfirm={() => {
+                      if (confirmStopId !== dep.id) {
+                        setConfirmStopId(dep.id);
+                        return;
+                      }
+                      setConfirmStopId(null);
+                      runAction(dep, "stop");
+                    }}
+                  />
                 </>
               )}
               {dep.status === "paused" && (
@@ -375,15 +459,18 @@ export function StrategyDeploymentsLiveCard({
                     <Play className="size-3" />
                     恢复运行
                   </button>
-                  <button
-                    type="button"
+                  <StopDeploymentButton
+                    confirming={confirmStopId === dep.id}
                     disabled={controlDep.isPending}
-                    onClick={() => runAction(dep, "stop")}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-card px-2.5 text-[11px] font-semibold text-bear hover:bg-bear-soft disabled:opacity-50"
-                  >
-                    <Square className="size-3" />
-                    停止
-                  </button>
+                    onConfirm={() => {
+                      if (confirmStopId !== dep.id) {
+                        setConfirmStopId(dep.id);
+                        return;
+                      }
+                      setConfirmStopId(null);
+                      runAction(dep, "stop");
+                    }}
+                  />
                 </>
               )}
               {dep.status === "stopped" && (
@@ -398,6 +485,11 @@ export function StrategyDeploymentsLiveCard({
                 </button>
               )}
             </div>
+            {confirmStopId === dep.id && (
+              <div className="text-[11px] text-bear">
+                停止后不再自动巡检与发单，再次点击「确认停止」生效。
+              </div>
+            )}
           </div>
         );
       })}

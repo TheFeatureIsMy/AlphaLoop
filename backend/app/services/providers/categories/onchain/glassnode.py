@@ -92,12 +92,24 @@ class GlassnodeProvider:
             params={"a": asset, "i": "24h", "s": since, "api_key": api_key},
             timeout_s=cfg.timeout_s,
         )
-        inflow_val = float(inflow_rows[-1].get("v") or 0.0) if isinstance(inflow_rows, list) and inflow_rows else None
-        new_holders = int(new_addr_rows[-1].get("v") or 0) if isinstance(new_addr_rows, list) and new_addr_rows else None
-        if inflow_val is None and new_holders is None:
+        def _last_value(rows) -> float | None:
+            if not isinstance(rows, list) or not rows or not isinstance(rows[-1], dict):
+                return None
+            raw = rows[-1].get("v")
+            if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+                return None
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                return None
+
+        inflow_val = _last_value(inflow_rows)
+        new_holders_raw = _last_value(new_addr_rows)
+        if inflow_val is None and new_holders_raw is None:
             return None
-        return {
-            "provider": self.provider_name,
-            "exchange_inflow_24h": inflow_val or 0.0,
-            "new_holders_24h": new_holders or 0,
-        }
+        result: dict = {"provider": self.provider_name}
+        if inflow_val is not None:
+            result["exchange_inflow_24h"] = inflow_val
+        if new_holders_raw is not None:
+            result["new_holders_24h"] = int(new_holders_raw)
+        return result

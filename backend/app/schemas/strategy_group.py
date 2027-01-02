@@ -291,6 +291,8 @@ class EquityCompareResponse(BaseModel):
     start_date: str
     end_date: str
     fee_per_side: float
+    # Bars per year used to annualize CAGR / Sharpe / turnover, measured from the timeline.
+    periods_per_year: float = 252.0
     regime_counts: dict[str, int] = Field(default_factory=dict)
     latest_regime: Optional[str] = None
     series: list[EquityCurvePoint] = Field(default_factory=list)

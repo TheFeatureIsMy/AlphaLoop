@@ -28,6 +28,10 @@ PAPER_SLIPPAGE_RATE: float = float(os.getenv("PAPER_SLIPPAGE_RATE", "0.0005"))  
 PAPER_FUNDING_INTERVAL_S: int = 8 * 3600
 PAPER_FUNDING_SETTING_PREFIX: str = "paper_account.funding"
 
+# Ladder partial take-profit tranches are slices of ONE position, not independent
+# trades. They keep their realized PnL but never count as a closed trade / win.
+LADDER_PARTIAL_EXIT_REASON: str = "ladder_partial_tp"
+
 _CRYPTO_PRICE_CACHE_TS: float = 0.0
 _CRYPTO_PRICE_CACHE_MAP: dict[str, float] = {}
 _CRYPTO_PRICE_TTL_S: float = 4.0
@@ -78,6 +82,19 @@ def calc_liquidation_price(side: str, entry_price: float, leverage: float) -> fl
     if side == "short":
         return round_price(entry_price * (1.0 + 0.9 / leverage))
     return round_price(max(0.0, entry_price * (1.0 - 0.9 / leverage)))
+
+
+def scope_positions_to_tenant(query: Any, tenant_id: int | None) -> Any:
+    """Single tenant-scoping convention for every PaperSignalPosition read.
+
+    Strict equality: a NULL-tenant row belongs to no tenant's ledger and must
+    never leak into a tenant-scoped read (the PostgreSQL RLS policy makes
+    NULL-tenant rows visible to every tenant). ``tenant_id=None`` therefore
+    selects only NULL-tenant rows, matching ``PaperBrokerService._tenant_filter``.
+    """
+    if tenant_id is None:
+        return query.filter(PaperSignalPosition.tenant_id.is_(None))
+    return query.filter(PaperSignalPosition.tenant_id == tenant_id)
 
 
 def _funding_setting_key(tenant_id: int | None) -> str:
@@ -137,6 +154,61 @@ def get_position_funding_usdt(db: Session, tenant_id: int | None, position_id: s
         return round(float(entry.get("accrued_usdt") or 0.0), 4)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _parse_entry_fee_rate(entry: Any) -> float | None:
+    if not isinstance(entry, dict):
+        return None
+    try:
+        rate = float(entry["entry_fee_rate"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return rate if rate >= 0 else None
+
+
+def get_position_entry_fee_rate(db: Session, tenant_id: int | None, position_id: str) -> float | None:
+    """Entry fee rate charged when the position was filled, or None when it was never recorded.
+
+    Without it every re-mark and close would fall back to the taker rate and overcharge a
+    resting-limit (maker) fill.
+    """
+    return _parse_entry_fee_rate(_load_funding_ledger(db, tenant_id).get(str(position_id)))
+
+
+def load_entry_fee_rates(
+    db: Session,
+    tenant_id: int | None,
+    position_ids: list[str],
+) -> dict[str, float]:
+    """Recorded entry fee rates for a batch of positions from a single ledger load."""
+    ledger = _load_funding_ledger(db, tenant_id)
+    out: dict[str, float] = {}
+    for pid in position_ids:
+        rate = _parse_entry_fee_rate(ledger.get(str(pid)))
+        if rate is not None:
+            out[str(pid)] = rate
+    return out
+
+
+def set_position_entry_fee_rate(
+    db: Session,
+    tenant_id: int | None,
+    position_id: str,
+    rate: float,
+) -> None:
+    ledger = _load_funding_ledger(db, tenant_id)
+    pid = str(position_id)
+    entry = ledger.get(pid)
+    if not isinstance(entry, dict):
+        entry = {
+            "last_bucket": int(datetime.now(timezone.utc).timestamp() // PAPER_FUNDING_INTERVAL_S),
+            "accrued_usdt": 0.0,
+            "payments": 0,
+            "last_rate": 0.0,
+        }
+    entry["entry_fee_rate"] = max(0.0, float(rate))
+    ledger[pid] = entry
+    _save_funding_ledger(db, tenant_id, ledger)
 
 
 def transfer_partial_funding_usdt(
@@ -410,11 +482,12 @@ class PaperSignalService:
             pass
         try:
             from app.services.equity_market_data import is_equity_symbol
+            from app.services.market_data import LIVE_QUOTE_MAX_STALE_S
             import app.services.manipulation.data_adapter as da
 
             tf = "1d" if is_equity_symbol(symbol) else "15m"
             adapter = da.LiveMarketDataAdapter()
-            candles = adapter.get_ohlcv(symbol, tf, limit=2)
+            candles = adapter.get_ohlcv(symbol, tf, limit=2, max_stale_s=LIVE_QUOTE_MAX_STALE_S)
             if candles:
                 return float(candles[-1]["close"] if isinstance(candles[-1], dict) else candles[-1].close)
         except Exception as exc:
@@ -430,14 +503,13 @@ class PaperSignalService:
         entry_price: float | None = None,
         size_usdt: float = 1000.0,
     ) -> PaperSignalPosition:
-        existing = (
-            self._db.query(PaperSignalPosition)
-            .filter(
+        existing = scope_positions_to_tenant(
+            self._db.query(PaperSignalPosition).filter(
                 PaperSignalPosition.signal_id == sig.id,
                 PaperSignalPosition.status == "open",
-            )
-            .first()
-        )
+            ),
+            tenant_id,
+        ).first()
         if existing is not None:
             return existing
 
@@ -555,6 +627,7 @@ class PaperSignalService:
         check_low = min(market_price, bar_low) if (bar_low is not None and bar_low > 0) else market_price
         check_high = max(market_price, bar_high) if (bar_high is not None and bar_high > 0) else market_price
         pos.current_price = float(market_price)
+        pos.updated_at = datetime.now(timezone.utc)
         triggered = (
             check_low <= pos.entry_price
             if pos.side == "long"
@@ -568,6 +641,7 @@ class PaperSignalService:
         pos.opened_at = datetime.now(timezone.utc)
         pos.current_price = float(market_price)
         # Resting limit fill pays Maker fee (0 entry slippage)
+        set_position_entry_fee_rate(self._db, pos.tenant_id, str(pos.id), PAPER_MAKER_FEE_RATE)
         pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(
             pos.side,
             pos.entry_price,
@@ -705,6 +779,15 @@ class PaperSignalService:
                     pass
         return out
 
+    def _preload_entry_fee_rates(self, rows: list[PaperSignalPosition]) -> dict[str, float]:
+        by_tenant: dict[int | None, list[str]] = {}
+        for r in rows:
+            by_tenant.setdefault(r.tenant_id, []).append(str(r.id))
+        rates: dict[str, float] = {}
+        for tid, pids in by_tenant.items():
+            rates.update(load_entry_fee_rates(self._db, tid, pids))
+        return rates
+
     def mark_to_market(
         self,
         pos: PaperSignalPosition,
@@ -715,9 +798,16 @@ class PaperSignalService:
         leverage: float = 1.0,
         trailing_cfg: dict[str, float] | None = None,
         funding_usdt: float = 0.0,
+        entry_fee_rates: dict[str, float] | None = None,
     ) -> PaperSignalPosition:
         if pos.status != "open" or market_price <= 0:
             return pos
+
+        entry_rate = (
+            entry_fee_rates.get(str(pos.id))
+            if entry_fee_rates is not None
+            else get_position_entry_fee_rate(self._db, pos.tenant_id, str(pos.id))
+        )
 
         check_low = min(market_price, bar_low) if (bar_low is not None and bar_low > 0) else market_price
         check_high = max(market_price, bar_high) if (bar_high is not None and bar_high > 0) else market_price
@@ -738,6 +828,7 @@ class PaperSignalService:
                     is_maker_exit=False,
                     funding_usdt=funding_usdt,
                     liquidation_leverage=leverage,
+                    entry_fee_rate=entry_rate,
                 )
                 self._db.flush()
                 return pos
@@ -783,17 +874,22 @@ class PaperSignalService:
                 hit_reason,
                 is_maker_exit=is_maker_exit,
                 funding_usdt=funding_usdt,
+                entry_fee_rate=entry_rate,
             )
             self._db.flush()
             return pos
 
         # 3. Update unrealized PnL (includes entry fee + accrued funding)
         pos.current_price = float(market_price)
+        # Stamp the mark explicitly: an unchanged price emits no UPDATE, so `onupdate` alone
+        # would freeze updated_at — the mark age the client reads — on a freshly quoted row.
+        pos.updated_at = datetime.now(timezone.utc)
         pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(
             pos.side,
             pos.entry_price,
             market_price,
             pos.size_usdt,
+            entry_fee_rate=entry_rate,
             funding_usdt=funding_usdt,
             include_exit_fee=False,
         )
@@ -822,22 +918,22 @@ class PaperSignalService:
         self,
         signal_id: uuid.UUID,
         *,
+        tenant_id: int | None = None,
         exit_price: float | None = None,
         reason: str = "manual_close",
     ) -> PaperSignalPosition:
-        pos = (
-            self._db.query(PaperSignalPosition)
-            .filter(
+        pos = scope_positions_to_tenant(
+            self._db.query(PaperSignalPosition).filter(
                 PaperSignalPosition.signal_id == signal_id,
                 PaperSignalPosition.status == "open",
-            )
-            .first()
-        )
+            ),
+            tenant_id,
+        ).first()
         if pos is None:
             raise ValueError(f"No open paper position for signal {signal_id}")
 
         raw_px = float(exit_price or self._fetch_live_price(pos.symbol) or pos.current_price)
-        is_maker_exit = reason in ("take_profit", "ladder_partial_tp")
+        is_maker_exit = reason in ("take_profit", LADDER_PARTIAL_EXIT_REASON)
         fill_px = apply_execution_slippage(raw_px, pos.side, is_entry=False, is_maker=is_maker_exit)
         funding_usdt = get_position_funding_usdt(self._db, pos.tenant_id, str(pos.id))
         self._finalize_close(
@@ -859,23 +955,33 @@ class PaperSignalService:
         is_maker_exit: bool = False,
         funding_usdt: float = 0.0,
         liquidation_leverage: float | None = None,
+        entry_fee_rate: float | None = None,
     ) -> None:
         pos.status = "closed"
         pos.current_price = exit_price
         pos.exit_price = exit_price
         pos.exit_reason = reason
         if reason == "liquidation" and liquidation_leverage and liquidation_leverage > 1.0:
-            # Isolated margin liquidation loses full allocated margin (plus any net funding already settled)
+            # Isolated margin liquidation loses the full allocated margin, but accrued
+            # funding is still settled — same sign convention as _calc_pnl (funding is
+            # added to net PnL).
             isolated_margin = round(float(pos.size_usdt) / float(liquidation_leverage), 2)
-            pos.pnl_usdt = round(-isolated_margin, 2)
-            pos.pnl_pct = round((-isolated_margin / float(pos.size_usdt)) * 100.0, 4) if pos.size_usdt > 0 else -100.0
+            net_usdt = -isolated_margin + float(funding_usdt or 0.0)
+            pos.pnl_usdt = round(net_usdt, 2)
+            pos.pnl_pct = round((net_usdt / float(pos.size_usdt)) * 100.0, 4) if pos.size_usdt > 0 else -100.0
         else:
             exit_fee_rate = PAPER_MAKER_FEE_RATE if is_maker_exit else PAPER_TAKER_FEE_RATE
+            entry_rate = (
+                get_position_entry_fee_rate(self._db, pos.tenant_id, str(pos.id))
+                if entry_fee_rate is None
+                else entry_fee_rate
+            )
             pos.pnl_pct, pos.pnl_usdt = self._calc_pnl(
                 pos.side,
                 pos.entry_price,
                 exit_price,
                 pos.size_usdt,
+                entry_fee_rate=entry_rate,
                 exit_fee_rate=exit_fee_rate,
                 funding_usdt=funding_usdt,
                 include_exit_fee=True,
@@ -963,12 +1069,7 @@ class PaperSignalService:
         refresh_prices: bool = False,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        q = self._db.query(PaperSignalPosition)
-        if tenant_id is not None:
-            q = q.filter(
-                (PaperSignalPosition.tenant_id == tenant_id)
-                | (PaperSignalPosition.tenant_id.is_(None))
-            )
+        q = scope_positions_to_tenant(self._db.query(PaperSignalPosition), tenant_id)
         if status:
             q = q.filter(PaperSignalPosition.status == status)
         rows = q.order_by(PaperSignalPosition.opened_at.desc()).limit(limit).all()
@@ -986,6 +1087,7 @@ class PaperSignalService:
             funding_map = self._accrue_funding_for_open_positions(
                 open_rows, price_cache, tenant_id=tenant_id
             )
+            entry_rate_map = self._preload_entry_fee_rates(rows)
             for r in rows:
                 px = price_cache.get(r.symbol)
                 if not px or px <= 0:
@@ -1004,6 +1106,7 @@ class PaperSignalService:
                         leverage=lev_map.get(str(r.id), 1.0),
                         trailing_cfg=trailing_map.get(str(r.id)),
                         funding_usdt=funding_map.get(str(r.id), 0.0),
+                        entry_fee_rates=entry_rate_map,
                     )
 
         return [self.to_dict(r) for r in rows]
@@ -1035,7 +1138,7 @@ class PaperSignalService:
                 px = live_crypto.get(sym)
                 if px and px > 0:
                     price_map[sym] = float(px)
-                    ticker_cache.set(sym, {"last": float(px), "ts": now_ms})
+                    ticker_cache.set_price(sym, float(px), ts=now_ms)
                 else:
                     cached = ticker_cache.get(sym)
                     if isinstance(cached, dict) and float(cached.get("last") or 0) > 0:
@@ -1050,7 +1153,7 @@ class PaperSignalService:
                     px = float(row.get("price") or 0)
                     if px > 0:
                         price_map[row["symbol"]] = px
-                        ticker_cache.set(row["symbol"], {"last": px, "ts": row.get("ts")})
+                        ticker_cache.set_price(row["symbol"], px, ts=row.get("ts"))
             except Exception as exc:
                 logger.debug("Batch equity price fetch skipped: %s", exc)
 
@@ -1073,10 +1176,11 @@ class PaperSignalService:
             PaperSignalPosition.status.in_(("open", "pending"))
         )
         if tenant_id is not None:
-            q = q.filter(
-                (PaperSignalPosition.tenant_id == tenant_id)
-                | (PaperSignalPosition.tenant_id.is_(None))
-            )
+            q = q.filter(PaperSignalPosition.tenant_id == tenant_id)
+        # tenant_id=None keeps the worker-wide scope on purpose:
+        # PaperSignalMarkToMarketScheduler marks every tenant's book in one pass
+        # (worker session runs with BYPASSRLS). A tenant-scoped refresh is strict
+        # and never touches NULL-tenant rows.
         rows = q.order_by(PaperSignalPosition.opened_at.desc()).limit(limit).all()
         if not rows:
             return {"open": 0, "pending": 0, "filled": 0, "updated": 0, "closed": 0}
@@ -1092,6 +1196,7 @@ class PaperSignalService:
         funding_map = self._accrue_funding_for_open_positions(
             open_rows, price_map, tenant_id=tenant_id
         )
+        entry_rate_map = self._preload_entry_fee_rates(rows)
         open_count = 0
         pending_count = 0
         filled = 0
@@ -1119,6 +1224,7 @@ class PaperSignalService:
                         leverage=lev_map.get(str(r.id), 1.0),
                         trailing_cfg=trailing_map.get(str(r.id)),
                         funding_usdt=funding_map.get(str(r.id), 0.0),
+                        entry_fee_rates=entry_rate_map,
                     )
                     updated += 1
                     if r.status == "closed":
@@ -1132,30 +1238,41 @@ class PaperSignalService:
         }
 
     def source_stats(self, *, tenant_id: int | None = None) -> dict[str, Any]:
-        q = self._db.query(PaperSignalPosition)
-        if tenant_id is not None:
-            q = q.filter(
-                (PaperSignalPosition.tenant_id == tenant_id)
-                | (PaperSignalPosition.tenant_id.is_(None))
-            )
-        rows = q.all()
+        rows = scope_positions_to_tenant(self._db.query(PaperSignalPosition), tenant_id).all()
         by_src: dict[str, dict[str, Any]] = {}
+        counted_positions = 0
         for r in rows:
             if r.status in ("pending", "cancelled"):
                 continue
             bucket = by_src.setdefault(
                 r.source_type,
-                {"source_type": r.source_type, "total": 0, "open": 0, "closed": 0, "wins": 0, "pnl_sum_pct": 0.0, "total_pnl_usdt": 0.0},
+                {
+                    "source_type": r.source_type,
+                    "total": 0,
+                    "open": 0,
+                    "closed": 0,
+                    "wins": 0,
+                    "pnl_sum_pct": 0.0,
+                    "realized_pnl_usdt": 0.0,
+                    "unrealized_pnl_usdt": 0.0,
+                },
             )
+            pnl = float(r.pnl_usdt or 0.0)
+            if r.status == "closed" and r.exit_reason == LADDER_PARTIAL_EXIT_REASON:
+                # Ladder tranche: realized cash of a slice of one position, not a trade.
+                bucket["realized_pnl_usdt"] = round(bucket["realized_pnl_usdt"] + pnl, 2)
+                continue
+            counted_positions += 1
             bucket["total"] += 1
             if r.status == "open":
                 bucket["open"] += 1
+                bucket["unrealized_pnl_usdt"] = round(bucket["unrealized_pnl_usdt"] + pnl, 2)
             elif r.status == "closed":
                 bucket["closed"] += 1
                 if r.pnl_pct > 0:
                     bucket["wins"] += 1
                 bucket["pnl_sum_pct"] += float(r.pnl_pct)
-            bucket["total_pnl_usdt"] = round(bucket["total_pnl_usdt"] + float(r.pnl_usdt), 2)
+                bucket["realized_pnl_usdt"] = round(bucket["realized_pnl_usdt"] + pnl, 2)
 
         summary = []
         for s in by_src.values():
@@ -1168,13 +1285,23 @@ class PaperSignalService:
                 "wins": s["wins"],
                 "win_rate_pct": round((s["wins"] / closed) * 100.0, 2) if closed > 0 else 0.0,
                 "avg_pnl_pct": round(s["pnl_sum_pct"] / closed, 2) if closed > 0 else 0.0,
-                "total_pnl_usdt": s["total_pnl_usdt"],
+                "realized_pnl_usdt": s["realized_pnl_usdt"],
+                "unrealized_pnl_usdt": s["unrealized_pnl_usdt"],
+                "total_pnl_usdt": round(s["realized_pnl_usdt"] + s["unrealized_pnl_usdt"], 2),
             })
         summary.sort(key=lambda x: x["total_pnl_usdt"], reverse=True)
-        return {"sources": summary, "total_positions": len(rows)}
+        return {"sources": summary, "total_positions": counted_positions}
 
     @staticmethod
     def to_dict(r: PaperSignalPosition) -> dict[str, Any]:
+        marked_at = r.updated_at
+        if marked_at is not None and marked_at.tzinfo is None:
+            marked_at = marked_at.replace(tzinfo=timezone.utc)
+        price_age_s = (
+            max(0, int((datetime.now(timezone.utc) - marked_at).total_seconds()))
+            if marked_at is not None
+            else None
+        )
         return {
             "id": str(r.id),
             "signal_id": str(r.signal_id),
@@ -1194,4 +1321,8 @@ class PaperSignalService:
             "pnl_usdt": r.pnl_usdt,
             "opened_at": r.opened_at.isoformat() if r.opened_at else None,
             "closed_at": r.closed_at.isoformat() if r.closed_at else None,
+            # Age of the mark behind current_price/pnl_*: a row whose live quote could not be
+            # fetched keeps its last valuation, and the client must not present it as live.
+            "price_as_of": marked_at.isoformat() if marked_at is not None else None,
+            "price_age_s": price_age_s,
         }

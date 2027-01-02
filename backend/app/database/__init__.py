@@ -4,7 +4,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 
 from app.config import settings
-from app.database.base import Base
+from app.database.base import PG_CONNECT_ARGS, Base  # noqa: F401
 
 
 # SQLite compatibility: render PostgreSQL types as their SQLite equivalents
@@ -24,6 +24,7 @@ from app.domain.volatility_lock import VolatilityLock  # noqa: F401
 from app.domain.stop_protection import StopProtectionSnapshot  # noqa: F401
 from app.domain.live_readiness import LiveReadinessCheck  # noqa: F401
 
+
 def _build_engine(url: str):
     """Build a SQLAlchemy engine with production-safe pool hardening for Postgres."""
     if url.startswith("sqlite"):
@@ -35,6 +36,7 @@ def _build_engine(url: str):
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout_s,
+        connect_args=PG_CONNECT_ARGS,
     )
 
 

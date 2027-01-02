@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { formatDrawdownPct, formatSignedPct, signedTone } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /**
@@ -15,7 +16,8 @@ export function RingGauge({
   sublabel,
   className,
 }: {
-  value: number;
+  /** `null` means the metric was not measured — the ring stays empty instead of reading as zero. */
+  value: number | null;
   max?: number;
   size?: number;
   strokeWidth?: number;
@@ -24,8 +26,9 @@ export function RingGauge({
   sublabel?: string;
   className?: string;
 }) {
-  const clamped = Math.max(0, Math.min(max, Number.isFinite(value) ? value : 0));
-  const pct = max > 0 ? clamped / max : 0;
+  const known = value != null && Number.isFinite(value);
+  const clamped = known ? Math.max(0, Math.min(max, value)) : 0;
+  const pct = known && max > 0 ? clamped / max : 0;
   const r = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * r;
   const dashOffset = circumference * (1 - pct);
@@ -65,12 +68,15 @@ export function RingGauge({
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
-          style={{ transition: "stroke-dashoffset 480ms cubic-bezier(0.22, 1, 0.36, 1)" }}
+          style={{
+            transition: "stroke-dashoffset 480ms cubic-bezier(0.22, 1, 0.36, 1)",
+            opacity: known ? 1 : 0,
+          }}
         />
       </svg>
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center leading-none">
         <span className="tnum font-display text-[13.5px] font-extrabold tracking-tight text-text">
-          {label ?? `${Math.round(clamped)}`}
+          {label ?? (known ? `${Math.round(clamped)}` : "—")}
         </span>
         {sublabel && (
           <span className="mt-0.5 text-[11px] font-medium text-text-3">
@@ -308,12 +314,20 @@ export function InteractiveEquityCurve({
           <strong className="text-text">
             {currencyPrefix}{active.point.value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </strong>
-          <span className={cn("font-semibold", deltaPct >= 0 ? "text-bull" : "text-bear")}>
-            {deltaPct >= 0 ? "+" : ""}
-            {deltaPct.toFixed(2)}%
+          <span
+            className={cn(
+              "font-semibold",
+              signedTone(deltaPct, 2) === "bull"
+                ? "text-bull"
+                : signedTone(deltaPct, 2) === "bear"
+                  ? "text-bear"
+                  : "text-text-2"
+            )}
+          >
+            {formatSignedPct(deltaPct, 2)}
           </span>
           {active.point.drawdown != null && active.point.drawdown < 0 && (
-            <span className="text-bear">回撤 {active.point.drawdown.toFixed(1)}%</span>
+            <span className="text-bear">回撤 {formatDrawdownPct(active.point.drawdown, 1)}</span>
           )}
         </span>
       </div>

@@ -21,6 +21,16 @@ export const tests: Array<[string, () => void]> = [
     },
   ],
   [
+    "asProfitFactor separates an undefined ratio from an unreported one",
+    () => {
+      assert.equal(asProfitFactor(null, "undefined_no_losses"), "∞");
+      assert.equal(asProfitFactor(null, "unreported"), "—");
+      assert.equal(asProfitFactor(null, "measured"), "—");
+      assert.equal(asProfitFactor(1.2, "measured"), "1.20");
+      assert.equal(asProfitFactor(1.2, "unreported"), "—");
+    },
+  ],
+  [
     "calcDrawdowns computes peak-to-trough drawdown percentages",
     () => {
       const dd = calcDrawdowns([100, 120, 90, 110, 150, 135]);

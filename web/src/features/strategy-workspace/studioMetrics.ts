@@ -68,8 +68,11 @@ export function summarizeRule(rule: Record<string, unknown>): string {
   return type || "自定义规则";
 }
 
-export function asProfitFactor(value: unknown): string {
-  if (value == null) return "∞";
+export function asProfitFactor(value: unknown, state?: string | null): string {
+  // An engine that never reported a ratio is unknown; only a run with wins and no losing
+  // trade has the undefined ratio that reads as ∞.
+  if (state === "unreported") return "—";
+  if (value == null) return state === "measured" ? "—" : "∞";
   const n = Number(value);
   return Number.isNaN(n) ? "—" : n.toFixed(2);
 }

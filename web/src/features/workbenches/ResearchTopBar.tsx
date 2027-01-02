@@ -10,8 +10,9 @@ export type ResearchTabId = "signals" | "ai" | "factors" | "rag" | "agents" | "s
 export interface ResearchTopBarProps {
   activeTab: ResearchTabId;
   onChangeTab: (next: ResearchTabId) => void;
-  totalPositions: number;
-  openPositions: number;
+  /** null while the signal stats are loading or unreadable — an unmeasured count must not print. */
+  totalPositions: number | null;
+  openPositions: number | null;
   refreshingPaper: boolean;
   onRefreshPaper: () => void;
   discoveringSignals?: boolean;
@@ -40,9 +41,9 @@ export function ResearchTopBar({
   const { market, setMarket } = useMarketScope();
 
   return (
-    <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:px-6">
+    <header className="quant-topbar @container sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 lg:px-6 @min-[920px]:grid @min-[920px]:h-[52px] @min-[920px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
       {/* Left: Mobile Nav + Title + Market Scope */}
-      <div className="flex min-w-0 items-center gap-2.5 justify-self-start">
+      <div className="flex shrink-0 items-center gap-2.5 justify-self-start">
         <button
           type="button"
           onClick={() => window.dispatchEvent(new CustomEvent("alphaloop:open-mobile-nav"))}
@@ -56,13 +57,13 @@ export function ResearchTopBar({
           深度投研
         </h1>
 
-        <span className="hidden h-4 w-px shrink-0 bg-border xl:block" aria-hidden="true" />
+        <span className="hidden h-4 w-px shrink-0 bg-border @min-[1100px]:block" aria-hidden="true" />
 
         <select
           value={market}
           onChange={(e) => setMarket(e.target.value as typeof market)}
           aria-label="切换投研市场范围"
-          className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent xl:hidden"
+          className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent @min-[1100px]:hidden"
         >
           {MARKET_LIST.map((m) => (
             <option key={m.id} value={m.id}>
@@ -72,7 +73,7 @@ export function ResearchTopBar({
         </select>
 
         <div
-          className="hidden shrink-0 items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 xl:inline-flex"
+          className="hidden shrink-0 items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 @min-[1100px]:inline-flex"
           role="group"
           aria-label="切换投研市场范围"
         >
@@ -100,7 +101,7 @@ export function ResearchTopBar({
       </div>
 
       {/* Center: Streamlined Pure Alpha Research Tabs (Agents/RAG moved to Settings -> AI Engine; Journal moved to /journal) */}
-      <div className="flex min-w-0 items-center overflow-x-auto justify-self-center">
+      <div className="order-3 flex w-full min-w-0 items-center overflow-x-auto justify-self-center @min-[920px]:order-none @min-[920px]:w-auto">
         <SpringPillTabs
           size="sm"
           value={activeTab}
@@ -112,7 +113,7 @@ export function ResearchTopBar({
             {
               id: "signals",
               label: "信号池",
-              badge: totalPositions > 0 ? totalPositions : undefined,
+              badge: totalPositions != null && totalPositions > 0 ? totalPositions : undefined,
               icon: Radio,
             },
           ]}
@@ -124,8 +125,8 @@ export function ResearchTopBar({
         {activeTab === "signals" && (
           <>
             <span className="hidden items-center gap-1.5 rounded-[8px] border border-border bg-card px-2.5 py-1 font-mono text-[11px] text-text-2 2xl:inline-flex">
-              <span className={cn("size-1.5 rounded-full", openPositions > 0 ? "bg-bull shadow-[0_0_8px_var(--bull)]" : "bg-text-3")} />
-              在跑模拟 {openPositions} 笔
+              <span className={cn("size-1.5 rounded-full", openPositions != null && openPositions > 0 ? "bg-bull shadow-[0_0_8px_var(--bull)]" : "bg-text-3")} />
+              在跑模拟 {openPositions == null ? "—" : openPositions} 笔
             </span>
             {onAutoDiscoverSignals && (
               <VoltButton

@@ -11,11 +11,17 @@ export interface AvailableAction {
 // ---------- /api/overview ----------
 export interface AccountOverview {
   equity: number;
+  /** False when no balance was read; `equity` is then a placeholder, not a measurement. */
+  equity_known: boolean;
   currency: string;
   today_pnl_pct: number;
   week_pnl_pct: number;
   max_drawdown_pct: number;
-  sharpe_ratio: number;
+  /** A return with no baseline is a placeholder, not a flat day. */
+  today_pnl_known: boolean;
+  week_pnl_known: boolean;
+  max_drawdown_known: boolean;
+  sharpe_ratio: number | null;
 }
 
 export interface RuntimeOverview {
@@ -23,13 +29,30 @@ export interface RuntimeOverview {
   open_positions: number;
   pending_orders: number;
   reconciling_count: number;
+  /** Live (real-money) share of `running_strategies`. */
+  running_live: number;
+  /** Paper share of `running_strategies` — dry-run engines. */
+  running_paper: number;
+  /** Live share of `open_positions`. */
+  open_live: number;
+  /** Paper share of `open_positions` — simulated signal positions. */
+  open_paper: number;
+  /** True while a container-backed dry-run may hold positions the count cannot see. */
+  open_positions_partial: boolean;
+  /** False when the counts could not be read; the counts above are then placeholders. */
+  counts_known: boolean;
 }
 
 export interface RiskOverview {
   global_state: string;
+  // These stay numeric for every client; each is a placeholder whenever its `*_known` flag is false.
   daily_loss_remaining_pct: number;
   weekly_loss_remaining_pct: number;
   emergency_locked: boolean;
+  daily_loss_remaining_known: boolean;
+  weekly_loss_remaining_known: boolean;
+  /** False when the firewall state could not be read; never treat it as "not locked". */
+  emergency_locked_known: boolean;
   reason_codes: string[];
 }
 
@@ -104,18 +127,34 @@ export interface GlobalStatusResponse {
   fast_track_latency_ms: number;
   freqtrade_state: string;
   redis_rtt_ms: number;
+  /** Trading channel health from persisted provider configs — not the quote feed. */
   exchange_state: string;
+  /** Realtime quote feed: live / stale / unavailable / unknown. */
+  market_data_state: string;
+  /** Age in seconds of the newest cached quote; null when none is cached. */
+  market_data_age_s: number | null;
   open_positions: number;
+  /** False when the count could not be read; `open_positions` is then a placeholder. */
+  open_positions_known: boolean;
+  /** True while a container-backed dry-run may hold positions the count cannot see. */
+  open_positions_partial: boolean;
+  /** A placeholder whenever `emergency_locked_known` is false; never treat it as "not locked". */
   emergency_locked: boolean;
+  emergency_locked_known: boolean;
   reason_codes: string[];
 }
 
 // ---------- /api/dashboard ----------
 export interface DashboardKPIs {
   total_pnl: number;
+  // The ratios stay numeric for native decoder compatibility; each `*_known` flag says
+  // whether the number is a measurement. An unmeasured ratio must never be rendered.
   pnl_change_pct: number;
+  pnl_change_pct_known?: boolean;
   sharpe_ratio: number;
+  sharpe_ratio_known?: boolean;
   max_drawdown: number;
+  max_drawdown_known?: boolean;
   win_rate: number;
   active_strategies: number;
   todays_trades: number;
@@ -153,6 +192,9 @@ export interface HotspotItem {
   tickers: string[];
   sentiment_score: number;
   sentiment_label: string;
+  /** Which engine produced the score; `keyword_fallback` is a heuristic, not a model reading. */
+  sentiment_model?: string;
+  sentiment_confidence?: number;
   heat_score: number;
 }
 
@@ -183,6 +225,8 @@ export interface PaperSignalPosition {
   pnl_usdt: number;
   opened_at: string | null;
   closed_at: string | null;
+  price_as_of?: string | null;
+  price_age_s?: number | null;
 }
 
 export interface SignalSourceStat {
@@ -255,6 +299,10 @@ export interface PositionResponse {
   quantity: number;
   unrealized_pnl: number;
   unrealized_pnl_pct: number;
+  /** False when the broker published no mark price / P&L; the numbers above are then placeholders. */
+  current_price_known?: boolean;
+  unrealized_pnl_known?: boolean;
+  unrealized_pnl_pct_known?: boolean;
   stop_loss: number | null;
   take_profit: number | null;
   state_difference: string | null;
@@ -299,9 +347,14 @@ export interface ReconciliationBusResponse {
 export interface RiskGuard {
   key: string;
   label: string;
-  current_value: number;
+  /** null = the guard could not be evaluated; never render it as 0 consumed. */
+  current_value: number | null;
   limit_value: number;
-  remaining_pct: number;
+  /**
+   * Share of the limit still available, as a **0..1 fraction** despite the `_pct` name
+   * (the dashboard's `daily_loss_remaining_pct` is the 0..100 form). null = not measurable.
+   */
+  remaining_pct: number | null;
   status: string;
   reason_codes: string[];
 }
@@ -311,9 +364,12 @@ export interface RiskOverviewResponse {
   reason_codes: string[];
   available_actions: AvailableAction[];
   account_state: string;
-  emergency_locked: boolean;
+  /** null = the firewall state could not be read; never treat it as "not locked". */
+  emergency_locked: boolean | null;
   guards: RiskGuard[];
   active_locks: Record<string, unknown>[];
+  /** Seconds since the realized snapshot was measured; null when nothing is recorded. */
+  state_age_s?: number | null;
 }
 
 export interface StopLevel {
@@ -341,6 +397,19 @@ export interface StopProtectionResponse {
   available_actions: AvailableAction[];
   positions: PositionStop[];
   volatility_locks: Record<string, unknown>[];
+}
+
+/** `state` is `data_source_unavailable` when the read failed — an empty list then proves nothing. */
+export interface VolatilityLocksResponse {
+  state: string;
+  reason_codes: string[];
+  locks: Record<string, unknown>[];
+}
+
+export interface ExchangeStopsResponse {
+  state: string;
+  reason_codes: string[];
+  stops: Record<string, unknown>[];
 }
 
 export interface CircuitBreakerRecord {
@@ -523,6 +592,8 @@ export interface ManipulationCaseDetail {
 }
 
 export interface ManipulationTrainingStats {
+  /** `data_source_unavailable` when the read failed — the counts below are then placeholders. */
+  state?: string;
   total_samples: number;
   version: number;
   by_type: Record<string, number>;
@@ -542,6 +613,8 @@ export interface ShadowBacktestMetrics {
   id: number;
   status: string;
   win_rate: number;
+  /** True when the stored win rate cannot be resolved to percent or a legacy fraction. */
+  win_rate_unit_ambiguous?: boolean;
   max_drawdown: number;
   sharpe_ratio: number;
   total_return: number;
@@ -598,8 +671,13 @@ export interface TradeMetrics {
   best_trade_pct: number;
   worst_trade_pct: number;
   avg_hold_duration_hours: number;
-  profit_factor: number;
+  // null when the review period had no losing trade: gross profit over zero gross
+  // loss is undefined, not 0.
+  profit_factor: number | null;
   symbols_traded: string[];
+  // Written only by reports created after the percentage-point conversion; its absence
+  // means the *_pct fields may still hold fractions and profit_factor used another basis.
+  pct_unit?: "percentage_points";
 }
 
 export interface GrowthReport {
@@ -1019,9 +1097,11 @@ export interface BrokerPositionSummary {
   side: string;
   qty: number;
   avg_entry_price: number;
-  current_price: number;
-  unrealized_pnl: number;
-  market_value: number;
+  /** Null when the provider's position endpoint carries no last price (e.g. LongPort). */
+  current_price: number | null;
+  /** Null when the provider reports no unrealized P/L; never a measured zero. */
+  unrealized_pnl: number | null;
+  market_value: number | null;
 }
 
 export interface BrokerOrderSummary {
@@ -1064,6 +1144,12 @@ export interface RiskRules {
   max_drawdown: number;
   correlation_threshold: number;
   kill_switch: { threshold: number; active: boolean };
+  /** What the firewall enforces; differs from the stored value when that is unusable (<= 0). */
+  enforced?: {
+    daily_loss_limit: number;
+    weekly_loss_limit: number;
+    consecutive_losses_limit: number;
+  };
 }
 
 export interface RiskRulesUpdate {
@@ -1289,12 +1375,14 @@ export interface QlibAlpha158RankResponse {
   feature_count?: number;
   message?: string;
   metrics?: {
-    ic_mean: number;
-    ic_std: number;
-    ic_ir: number;
-    rank_ic_mean: number;
-    long_short_return: number;
-    long_short_sharpe: number;
+    // null when the statistic could not be measured (no observations, or zero dispersion)
+    ic_mean: number | null;
+    ic_std: number | null;
+    ic_std_hac?: number | null;
+    ic_ir: number | null;
+    rank_ic_mean: number | null;
+    long_short_return: number | null;
+    long_short_sharpe: number | null;
     ic_valid: boolean;
     rank_ic_valid: boolean;
   };
@@ -1350,10 +1438,15 @@ export interface PackyAPILoginResponse {
 export interface ShadowWindowRow {
   symbol?: string;
   timeframe?: string;
-  state?: string;
-  bars_elapsed?: number;
-  bars_required?: number;
   status?: string;
+  zone_type?: string;
+  fast_timeframe?: string;
+  direction?: string;
+  fast_candle_count?: number | null;
+  fast_candle_max?: number | null;
+  filled_ratio?: number | null;
+  violation_count?: number | null;
+  reclaim_count?: number | null;
   [key: string]: unknown;
 }
 
@@ -1380,9 +1473,18 @@ export interface ScannerHitItem {
   score: number;
   price: number;
   change_24h_pct: number;
+  /** False when the ticker published no 24h change; `change_24h_pct` is then a placeholder. */
+  change_24h_known?: boolean;
   quote_volume_24h: number;
+  /** False when the ticker published no turnover; `quote_volume_24h` is then a placeholder. */
+  quote_volume_24h_known?: boolean;
   spread_bps: number;
+  /** False when the ticker published no two-sided book; `spread_bps` is then a placeholder. */
+  spread_bps_known?: boolean;
+  /** Equity only: false when the exchange is outside its regular session window, so the quote is a last close or an auction print. Absent/null = unknown. */
+  regular_session_open?: boolean | null;
   funding_rate?: number | null;
+  /** Estimated from 24h change%/range% (capped), not measured from traded volume — see lib/volumeRatio. */
   volume_ratio: number;
   tags: string[];
   metrics: Record<string, number>;
@@ -1394,10 +1496,15 @@ export interface MarketBreadthSummary {
   total: number;
   advancers: number;
   decliners: number;
-  flat: number;
-  adv_ratio_pct: number;
-  avg_change_pct: number;
-  total_volume_24h: number;
+  unchanged: number;
+  /** Tickers whose 24h change was never published — not counted as unchanged. */
+  unknown?: number;
+  /** Share of the tickers that published a 24h change which advanced; null when none did. */
+  advance_ratio_pct: number | null;
+  avg_change_pct: number | null;
+  total_volume_24h: number | null;
+  /** Tickers whose 24h turnover was never published, so the total is a lower bound. */
+  volume_unknown?: number;
   top_sector?: string | null;
 }
 
@@ -1408,13 +1515,23 @@ export interface SectorHeatmapEntry {
   count: number;
   advancers: number;
   decliners: number;
+  unknown?: number;
   avg_change_pct: number;
+  /** False when no member published a 24h change; `avg_change_pct` is then a placeholder. */
+  avg_change_known?: boolean;
   total_volume_24h: number;
+  volume_unknown?: number;
+  /** Mean of the members' estimated volume ratios — see lib/volumeRatio. */
   avg_volume_ratio: number;
+  /** False when no member published the inputs the ratio is derived from; the number is then a placeholder. */
+  avg_volume_ratio_known?: boolean;
+  /** Members left out of `avg_volume_ratio` because their inputs were never published. */
+  volume_ratio_unknown?: number;
   leaders: Array<{
     symbol: string;
     price: number;
     change_24h_pct: number;
+    change_24h_known?: boolean;
     volume_ratio: number;
   }>;
 }

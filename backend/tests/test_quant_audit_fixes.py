@@ -1,6 +1,7 @@
 """Regression tests for Quant Trader full-platform P0/P1 audit fixes."""
 from __future__ import annotations
 
+import time
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,20 +22,29 @@ async def test_risk_firewall_profit_does_not_trigger_loss_lockout():
     fw = AccountRiskFirewall(policy=policy)
     AccountRiskFirewall.deactivate_manual_block()
 
+    # Limits are fractions of equity: +800 / +2_200 on a 10k account.
+    # `as_of` is required: an undated snapshot cannot be proven to describe the current session,
+    # so the firewall refuses it as `risk_state_stale` before any budget is compared.
     with patch.object(
         fw,
         "_load_state",
-        new=AsyncMock(return_value={"daily_pnl": 0.08, "weekly_pnl": 0.22, "consecutive_losses": 0, "kill_switch": False}),
+        new=AsyncMock(return_value={
+            "daily_pnl": 800.0, "weekly_pnl": 2200.0, "consecutive_losses": 0,
+            "equity": 10_000.0, "kill_switch": False, "as_of": time.time(),
+        }),
     ):
         state = await fw.check("acct-profit")
         assert state.allowed is True
         assert state.reason_code == "account_risk_allowed"
 
-    # Negative daily PnL exceeding threshold MUST reject
+    # Negative daily PnL exceeding threshold MUST reject (6% of equity >= 5%).
     with patch.object(
         fw,
         "_load_state",
-        new=AsyncMock(return_value={"daily_pnl": -0.06, "weekly_pnl": -0.06, "consecutive_losses": 1, "kill_switch": False}),
+        new=AsyncMock(return_value={
+            "daily_pnl": -600.0, "weekly_pnl": -600.0, "consecutive_losses": 1,
+            "equity": 10_000.0, "kill_switch": False, "as_of": time.time(),
+        }),
     ):
         state = await fw.check("acct-loss")
         assert state.allowed is False
@@ -87,7 +97,8 @@ def test_strategy_group_signal_series_evaluates_real_dsl():
 def test_paper_signal_service_supports_absolute_sl_tp_and_refuses_missing_price():
     """PaperSignalService must respect numeric absolute SL/TP and reject missing quote instead of $100 fallback."""
     db = MagicMock()
-    db.query.return_value.filter.return_value.first.return_value = None
+    # Two chained filters (signal/status + tenant scope) — no existing open position.
+    db.query.return_value.filter.return_value.filter.return_value.first.return_value = None
     svc = PaperSignalService(db)
 
     sig = MagicMock()

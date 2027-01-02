@@ -220,6 +220,7 @@ def get_market_snapshot(
         "sector_id": sector_id or "all",
         "exchange": exchange,
         "source_mode": snap["source_mode"],
+        "contains_offline_benchmark": snap["contains_offline_benchmark"],
         "updated_at": snap["updated_at"],
         "total_pairs": len(snap["items"]),
         "l0_eligible_pairs": len(filtered),

@@ -183,3 +183,42 @@ async def test_cancel_order_resolves_inst_id_from_pending():
         res = await a.cancel_order(creds, {}, "999")
     assert res["cancelled"] is True
     assert res["symbol"] == "SOL-USDT"
+
+
+@pytest.mark.asyncio
+async def test_list_positions_reports_unpublished_figures_as_none():
+    """OKX omits markPx / upl / notionalUsd for some instruments; a fabricated 0.0 would read
+    as a measured flat position."""
+    a = OKXProvider()
+    payload = {
+        "data": [
+            {
+                "instId": "BTC-USDT-SWAP",
+                "pos": "1",
+                "posSide": "long",
+                "avgPx": "100",
+                "markPx": "",
+                "upl": "",
+                "notionalUsd": "",
+            },
+            {
+                "instId": "ETH-USDT-SWAP",
+                "pos": "2",
+                "posSide": "short",
+                "avgPx": "200",
+                "markPx": "210",
+                "upl": "-20",
+                "notionalUsd": "420",
+            },
+        ]
+    }
+    with patch.object(a, "_request", new=AsyncMock(return_value=payload)):
+        rows = await a.list_positions({}, {})
+
+    unknown, known = rows
+    assert unknown["current_price"] is None
+    assert unknown["unrealized_pnl"] is None
+    assert unknown["market_value"] is None
+    assert known["current_price"] == 210.0
+    assert known["unrealized_pnl"] == -20.0
+    assert known["market_value"] == 420.0

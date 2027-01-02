@@ -7,7 +7,7 @@ Integrates:
 - Layer D (Social / Sentiment): Tenant providers (CryptoPanic, CryptoCompare) +
   FinBERT sentiment + public Fear & Greed Index
 - Layer E (Cross-Market / Coinglass-style derivatives): Public Binance Spot + Futures
-  /fapi/v1 & /futures/data historical funding, OI, basis, and long/short ratios
+  /fapi/v1 & /futures/data historical funding settlements, open interest and long/short ratios
 
 Zero silent mock fallbacks: if an upstream source cannot return data, adapters return
 an empty snapshot/history so `data_quality` honestly marks the layer unavailable.
@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import math
 from collections import deque
 from datetime import datetime, timezone
 from typing import Any
@@ -55,6 +56,64 @@ _ORDERBOOK_RING: dict[str, deque[tuple[OrderbookSnapshot, dict[float, float], di
 _ONCHAIN_RING: dict[str, deque[OnchainSnapshot]] = {}
 _SOCIAL_RING: dict[str, deque[SocialSnapshot]] = {}
 _CROSS_MARKET_RING: dict[str, deque[CrossMarketSnapshot]] = {}
+
+_ORDERBOOK_FIELDS: tuple[str, ...] = (
+    "bid_ask_spread",
+    "depth_1pct",
+    "depth_5pct",
+    "bid_depth_ratio",
+    "large_order_count",
+    "cancel_rate_5m",
+    "spoof_pattern_count",
+    "liquidity_void_depth",
+)
+
+_CROSS_MARKET_FIELDS: tuple[str, ...] = (
+    "spot_price",
+    "perpetual_price",
+    "basis",
+    "basis_pct",
+    "funding_rate",
+    "predicted_funding_rate",
+    "open_interest",
+    "oi_change_24h_pct",
+    "long_short_ratio",
+    "top_trader_long_short",
+    "liquidation_24h_long",
+    "liquidation_24h_short",
+)
+
+
+def _as_float(row: dict, key: str) -> float | None:
+    """A finite number the upstream published under `key`, or None when it did not."""
+    raw = row.get(key)
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _positive(value: float | None) -> float | None:
+    """A level or ratio of zero is a missing observation, not a real reading."""
+    return value if value is not None and value > 0 else None
+
+
+def _epoch_ms(row: dict, *keys: str) -> int | None:
+    """The row's own bar time in epoch milliseconds, or None when it carries no usable one."""
+    for key in keys:
+        raw = row.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            ts = int(float(raw))
+        except (TypeError, ValueError):
+            continue
+        if 1_000_000_000_000 <= ts <= 4_000_000_000_000:
+            return ts
+    return None
 
 
 def _run_sync(coro: Any) -> Any:
@@ -120,12 +179,21 @@ def _analyze_orderbook_levels(
     """Compute real Layer-B metrics and wall cancellations from CCXT L2 levels."""
     now = datetime.now(timezone.utc).isoformat()
     if not bids or not asks:
-        return OrderbookSnapshot(timestamp=now, data_quality=0.0), {}, {}
+        return (
+            OrderbookSnapshot(timestamp=now, data_quality=0.0, unmeasured=list(_ORDERBOOK_FIELDS)),
+            {},
+            {},
+        )
 
+    unmeasured: set[str] = set()
     best_bid = float(bids[0][0])
     best_ask = float(asks[0][0])
     mid = (best_bid + best_ask) / 2.0
-    spread_pct = ((best_ask - best_bid) / mid * 100.0) if mid > 0 else 0.0
+    if mid > 0:
+        spread_pct = (best_ask - best_bid) / mid * 100.0
+    else:
+        spread_pct = 0.0
+        unmeasured.add("bid_ask_spread")
 
     bid_notionals = [(float(p), float(q), float(p) * float(q)) for p, q in bids[:20]]
     ask_notionals = [(float(p), float(q), float(p) * float(q)) for p, q in asks[:20]]
@@ -138,21 +206,35 @@ def _analyze_orderbook_levels(
     depth_5pct = sum(n for p, _, n in bid_notionals if mid > 0 and (mid - p) / mid <= 0.05) + sum(
         n for p, _, n in ask_notionals if mid > 0 and (p - mid) / mid <= 0.05
     )
+    if mid <= 0:
+        # Depth bands and price gaps are fractions of mid; without a positive mid they are undefined.
+        unmeasured.update(("depth_1pct", "depth_5pct"))
 
     total_bid_notional = sum(n for _, _, n in bid_notionals)
     total_ask_notional = sum(n for _, _, n in ask_notionals)
     total_depth = total_bid_notional + total_ask_notional
-    bid_depth_ratio = (total_bid_notional / total_depth) if total_depth > 0 else 0.5
+    if total_depth > 0:
+        bid_depth_ratio = total_bid_notional / total_depth
+    else:
+        bid_depth_ratio = 0.5
+        unmeasured.add("bid_depth_ratio")
 
-    wall_threshold = avg_notional * 3.5 if avg_notional > 0 else float("inf")
+    if avg_notional > 0:
+        wall_threshold = avg_notional * 3.5
+    else:
+        wall_threshold = float("inf")
+        unmeasured.add("large_order_count")
     cur_bid_walls = {round(p, 6): n for p, _, n in bid_notionals if n >= wall_threshold}
     cur_ask_walls = {round(p, 6): n for p, _, n in ask_notionals if n >= wall_threshold}
     large_order_count = len(cur_bid_walls) + len(cur_ask_walls)
 
     # Estimate spoofing via disappeared large walls between snapshots
     spoof_count = 0
-    prev_total_walls = 0
-    if prev_bid_walls is not None and prev_ask_walls is not None:
+    cancel_rate = 0.0
+    if prev_bid_walls is None or prev_ask_walls is None:
+        # No previous book to diff against: neither a cancellation nor a spoof can be observed.
+        unmeasured.update(("cancel_rate_5m", "spoof_pattern_count"))
+    else:
         prev_total_walls = len(prev_bid_walls) + len(prev_ask_walls)
         for p, n in prev_bid_walls.items():
             # Disappeared while best bid did not cross through it
@@ -161,8 +243,11 @@ def _analyze_orderbook_levels(
         for p, n in prev_ask_walls.items():
             if p > best_ask * 1.001 and cur_ask_walls.get(p, 0.0) < n * 0.35:
                 spoof_count += 1
-
-    cancel_rate = (spoof_count / prev_total_walls) if prev_total_walls > 0 else 0.0
+        if prev_total_walls > 0:
+            cancel_rate = spoof_count / prev_total_walls
+        else:
+            # Nothing was resting on the previous book, so a cancellation rate has no denominator.
+            unmeasured.add("cancel_rate_5m")
 
     # Largest relative price gap inside top 20 levels on either side
     gaps = []
@@ -172,7 +257,11 @@ def _analyze_orderbook_levels(
             curr_p = levels[i][0]
             if mid > 0:
                 gaps.append(abs(curr_p - prev_p) / mid * 100.0)
-    void_depth = max(gaps) if gaps else 0.0
+    if gaps:
+        void_depth = max(gaps)
+    else:
+        void_depth = 0.0
+        unmeasured.add("liquidity_void_depth")
 
     snap = OrderbookSnapshot(
         timestamp=now,
@@ -184,7 +273,8 @@ def _analyze_orderbook_levels(
         cancel_rate_5m=round(min(1.0, cancel_rate), 4),
         spoof_pattern_count=spoof_count,
         liquidity_void_depth=round(void_depth, 4),
-        data_quality=0.85,
+        data_quality=round(1.0 - len(unmeasured) / len(_ORDERBOOK_FIELDS), 2),
+        unmeasured=sorted(unmeasured),
     )
     return snap, cur_bid_walls, cur_ask_walls
 
@@ -201,7 +291,11 @@ class LiveOrderbookAdapter(OrderbookAdapter):
         prev_ask = ring[-1][2] if ring else None
         ob = self._fetch_ccxt_orderbook(symbol)
         if not ob:
-            return OrderbookSnapshot(timestamp=datetime.now(timezone.utc).isoformat(), data_quality=0.0)
+            return OrderbookSnapshot(
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                data_quality=0.0,
+                unmeasured=list(_ORDERBOOK_FIELDS),
+            )
         snap, bid_walls, ask_walls = _analyze_orderbook_levels(
             ob.get("bids") or [], ob.get("asks") or [], prev_bid, prev_ask,
         )
@@ -240,16 +334,27 @@ class LiveOrderbookAdapter(OrderbookAdapter):
 
 
 class LiveCrossMarketAdapter(CrossMarketAdapter):
-    """Public Binance Spot + Futures derivatives adapter (Coinglass-style telemetry, zero API key)."""
+    """Public Binance Spot + Futures derivatives adapter (Coinglass-style telemetry, zero API key).
+
+    The upstream feeds publish on different clocks — funding settles every 8 hours, open interest
+    and the long/short ratio are hourly — so the history is a union time grid: one row per instant
+    any feed published, carrying only what was published then, with the rest marked unmeasured.
+    """
 
     SPOT_BASE = "https://api.binance.com"
     FAPI_BASE = "https://fapi.binance.com"
+    # A 31-observation z-score window over 8-hourly settlements spans ~10 days.
+    FUNDING_LIMIT = 100
 
     def get_snapshot(self, symbol: str) -> CrossMarketSnapshot:
-        hist = self.get_history(symbol, limit=1)
+        hist = self.get_history(symbol)
         if hist:
             return hist[-1]
-        return CrossMarketSnapshot(timestamp=datetime.now(timezone.utc).isoformat(), data_quality=0.0)
+        return CrossMarketSnapshot(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            data_quality=0.0,
+            unmeasured=list(_CROSS_MARKET_FIELDS),
+        )
 
     def get_history(self, symbol: str, limit: int = 30) -> list[CrossMarketSnapshot]:
         from app.services.equity_market_data import is_equity_symbol
@@ -258,20 +363,24 @@ class LiveCrossMarketAdapter(CrossMarketAdapter):
             return []
         snapshots = _run_sync(self._fetch_history_async(symbol, limit=limit))
         if snapshots:
-            ring = _CROSS_MARKET_RING.setdefault(symbol, deque(maxlen=60))
+            ring = _CROSS_MARKET_RING.setdefault(symbol, deque(maxlen=240))
             ring.clear()
-            ring.extend(snapshots[-60:])
-            return list(ring)[-limit:]
+            ring.extend(snapshots)
+            return list(ring)
         existing = _CROSS_MARKET_RING.get(symbol)
-        return list(existing)[-limit:] if existing else []
+        return list(existing) if existing else []
 
     async def _fetch_history_async(self, symbol: str, limit: int = 30) -> list[CrossMarketSnapshot]:
         pair = binance_pair(symbol)
         n = max(10, min(limit, 50))
-        (_, spot_data), (_, prem_data), (_, fr_hist), (_, oi_hist), (_, ls_hist), (_, taker_hist) = await asyncio.gather(
+        (_, spot_data), (_, prem_data), (_, fr_hist), (_, oi_hist), (_, ls_hist) = await asyncio.gather(
             fetch_json(f"{self.SPOT_BASE}/api/v3/ticker/price", params={"symbol": pair}, timeout_s=8.0),
             fetch_json(f"{self.FAPI_BASE}/fapi/v1/premiumIndex", params={"symbol": pair}, timeout_s=8.0),
-            fetch_json(f"{self.FAPI_BASE}/fapi/v1/fundingRate", params={"symbol": pair, "limit": n}, timeout_s=8.0),
+            fetch_json(
+                f"{self.FAPI_BASE}/fapi/v1/fundingRate",
+                params={"symbol": pair, "limit": self.FUNDING_LIMIT},
+                timeout_s=8.0,
+            ),
             fetch_json(
                 f"{self.FAPI_BASE}/futures/data/openInterestHist",
                 params={"symbol": pair, "period": "1h", "limit": n},
@@ -282,70 +391,95 @@ class LiveCrossMarketAdapter(CrossMarketAdapter):
                 params={"symbol": pair, "period": "1h", "limit": n},
                 timeout_s=8.0,
             ),
-            fetch_json(
-                f"{self.FAPI_BASE}/futures/data/takerlongshortRatio",
-                params={"symbol": pair, "period": "1h", "limit": n},
-                timeout_s=8.0,
-            ),
         )
-
-        spot_price = float((spot_data or {}).get("price") or 0.0) if isinstance(spot_data, dict) else 0.0
-        perp_price = float((prem_data or {}).get("markPrice") or 0.0) if isinstance(prem_data, dict) else 0.0
-        cur_funding = float((prem_data or {}).get("lastFundingRate") or 0.0) if isinstance(prem_data, dict) else 0.0
 
         fr_list = fr_hist if isinstance(fr_hist, list) else []
         oi_list = oi_hist if isinstance(oi_hist, list) else []
         ls_list = ls_hist if isinstance(ls_hist, list) else []
-        taker_list = taker_hist if isinstance(taker_hist, list) else []
 
-        count = max(len(fr_list), len(oi_list), len(ls_list), 1 if perp_price > 0 else 0)
-        if count == 0:
+        rows: dict[int, dict[str, Any]] = {}
+
+        def publish(ts: int, **fields: float | None) -> None:
+            row = rows.setdefault(ts, {"fields": {}, "unmeasured": set(_CROSS_MARKET_FIELDS)})
+            for key, value in fields.items():
+                if value is None:
+                    continue
+                row["fields"][key] = value
+                row["unmeasured"].discard(key)
+
+        for row in fr_list:
+            if not isinstance(row, dict):
+                continue
+            ts = _epoch_ms(row, "fundingTime")
+            if ts is None:
+                continue
+            publish(
+                ts,
+                funding_rate=_as_float(row, "fundingRate"),
+                perpetual_price=_as_float(row, "markPrice"),
+            )
+
+        for row in oi_list:
+            if not isinstance(row, dict):
+                continue
+            ts = _epoch_ms(row, "timestamp")
+            if ts is None:
+                continue
+            # USD notional only: mixing it with the contract count would compare different units.
+            publish(ts, open_interest=_positive(_as_float(row, "sumOpenInterestValue")))
+
+        for row in ls_list:
+            if not isinstance(row, dict):
+                continue
+            ts = _epoch_ms(row, "timestamp")
+            if ts is None:
+                continue
+            publish(ts, long_short_ratio=_positive(_as_float(row, "longShortRatio")))
+
+        spot_price = _as_float(spot_data, "price") if isinstance(spot_data, dict) else None
+        perp_price = _as_float(prem_data, "markPrice") if isinstance(prem_data, dict) else None
+        basis: float | None = None
+        basis_pct: float | None = None
+        if spot_price is not None and perp_price is not None and spot_price > 0 and perp_price > 0:
+            basis = round(perp_price - spot_price, 4)
+            basis_pct = round(basis / spot_price * 100.0, 4)
+        if spot_price is not None or perp_price is not None:
+            # Now is the only instant both legs are published, so it is the only real basis.
+            publish(
+                int(datetime.now(timezone.utc).timestamp() * 1000),
+                spot_price=spot_price,
+                perpetual_price=perp_price,
+                basis=basis,
+                basis_pct=basis_pct,
+            )
+
+        if not rows:
             return []
 
-        base_basis = (perp_price - spot_price) if (spot_price > 0 and perp_price > 0) else 0.0
-        base_basis_pct = (base_basis / spot_price * 100.0) if spot_price > 0 else 0.0
-
         out: list[CrossMarketSnapshot] = []
-        for idx in range(count):
-            fr_val = cur_funding
-            if idx < len(fr_list):
-                fr_val = float(fr_list[idx].get("fundingRate") or cur_funding)
-
-            oi_val = 0.0
-            if idx < len(oi_list):
-                oi_val = float(oi_list[idx].get("sumOpenInterestValue") or oi_list[idx].get("sumOpenInterest") or 0.0)
-
-            ls_ratio = 1.0
-            if idx < len(ls_list):
-                ls_ratio = float(ls_list[idx].get("longShortRatio") or 1.0)
-
-            # Use taker sell/buy volume ratio as directional squeeze imbalance proxy when liq feed unavailable
-            buy_vol = 0.0
-            sell_vol = 0.0
-            if idx < len(taker_list):
-                buy_vol = float(taker_list[idx].get("buyVol") or 0.0)
-                sell_vol = float(taker_list[idx].get("sellVol") or 0.0)
-
-            # Scale spot-perp basis mildly with taker imbalance for historical series when historical mark candles absent
-            est_basis_pct = base_basis_pct if idx == count - 1 else (
-                (buy_vol - sell_vol) / max(buy_vol + sell_vol, 1.0) * 0.25 if (buy_vol + sell_vol) > 0 else base_basis_pct
+        for ts in sorted(rows):
+            entry = rows[ts]
+            fields = entry["fields"]
+            unmeasured = sorted(entry["unmeasured"])
+            out.append(
+                CrossMarketSnapshot(
+                    timestamp=datetime.fromtimestamp(ts / 1000.0, tz=timezone.utc).isoformat(),
+                    spot_price=fields.get("spot_price", 0.0),
+                    perpetual_price=fields.get("perpetual_price", 0.0),
+                    basis=fields.get("basis", 0.0),
+                    basis_pct=fields.get("basis_pct", 0.0),
+                    funding_rate=fields.get("funding_rate", 0.0),
+                    predicted_funding_rate=0.0,
+                    open_interest=fields.get("open_interest", 0.0),
+                    oi_change_24h_pct=0.0,
+                    long_short_ratio=fields.get("long_short_ratio", 1.0),
+                    top_trader_long_short=1.0,
+                    liquidation_24h_long=0.0,
+                    liquidation_24h_short=0.0,
+                    data_quality=round(1.0 - len(unmeasured) / len(_CROSS_MARKET_FIELDS), 2),
+                    unmeasured=unmeasured,
+                )
             )
-            out.append(CrossMarketSnapshot(
-                timestamp=datetime.now(timezone.utc).isoformat(),
-                spot_price=spot_price,
-                perpetual_price=perp_price or spot_price,
-                basis=round(base_basis, 4),
-                basis_pct=round(est_basis_pct, 4),
-                funding_rate=fr_val,
-                predicted_funding_rate=cur_funding,
-                open_interest=oi_val,
-                oi_change_24h_pct=0.0,
-                long_short_ratio=ls_ratio,
-                top_trader_long_short=ls_ratio,
-                liquidation_24h_long=sell_vol,
-                liquidation_24h_short=buy_vol,
-                data_quality=0.90,
-            ))
         return out
 
 
@@ -465,6 +599,7 @@ class LiveOnchainAdapter(OnchainAdapter):
             "dex_volume_24h": 0.0,
             "contract_interactions": 0,
         }
+        unmeasured: set[str] = set(metrics)
         got_real_data = False
 
         # 1) Query any tenant-configured onchain providers first
@@ -479,8 +614,11 @@ class LiveOnchainAdapter(OnchainAdapter):
             if isinstance(res, dict):
                 got_real_data = True
                 for k in ("exchange_inflow_24h", "exchange_outflow_24h", "whale_transfer_count", "new_holders_24h", "contract_interactions"):
-                    if res.get(k) is not None and res[k] > 0:
-                        metrics[k] = res[k]
+                    val = res.get(k)
+                    # 0 is a legitimate measurement (e.g. no whale transfers in the window).
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                        metrics[k] = val
+                        unmeasured.discard(k)
 
         # 2) Public GoPlus + DexScreener/GeckoTerminal (static + dynamic discovery)
         resolved = await self._resolve_token_contract(asset)
@@ -504,13 +642,15 @@ class LiveOnchainAdapter(OnchainAdapter):
                     metrics["top_10_holder_pct"] = conc["top_10_holder_pct"]
                     metrics["top_50_holder_pct"] = conc["top_50_holder_pct"]
                     metrics["gini_coefficient"] = conc["gini_coefficient"]
-                    metrics["contract_interactions"] = int(token_info.get("holder_count") or 0)
+                    unmeasured.difference_update(("top_10_holder_pct", "top_50_holder_pct", "gini_coefficient"))
+                    # holder_count is a holder count, not a contract-interaction count.
                     got_real_data = True
             if isinstance(ds_data, dict) and ds_data.get("pairs"):
                 pairs = ds_data.get("pairs") or []
                 metrics["dex_volume_24h"] = round(
                     sum(float((p.get("volume") or {}).get("h24") or 0.0) for p in pairs[:5]), 2
                 )
+                unmeasured.discard("dex_volume_24h")
                 got_real_data = True
 
         if not got_real_data:
@@ -527,7 +667,8 @@ class LiveOnchainAdapter(OnchainAdapter):
             new_holders_24h=int(metrics["new_holders_24h"]),
             dex_volume_24h=float(metrics["dex_volume_24h"]),
             contract_interactions=int(metrics["contract_interactions"]),
-            data_quality=0.75,
+            data_quality=round(1.0 - len(unmeasured) / len(metrics), 2),
+            unmeasured=sorted(unmeasured),
         )
 
 
@@ -554,8 +695,8 @@ class LiveSocialAdapter(SocialAdapter):
     async def _fetch_snapshot_async(self, symbol: str) -> SocialSnapshot:
         now = datetime.now(timezone.utc).isoformat()
         texts: list[str] = []
-        post_count = 0
-        fng_value = 50
+        feed_scores: list[float] = []
+        fng_value: int | None = None
         got_real = False
 
         # Tenant-configured news/social feeds
@@ -569,39 +710,62 @@ class LiveSocialAdapter(SocialAdapter):
                 res = None
             if isinstance(res, dict):
                 got_real = True
-                post_count += int(res.get("post_count") or 0)
-                texts.extend(res.get("texts") or [])
+                score = res.get("score")
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    # The provider published a polarity for this feed; its summary text is synthetic,
+                    # so scoring that text again would be a second, unrelated opinion.
+                    feed_scores.append(float(score))
+                else:
+                    texts.extend(res.get("texts") or [])
+                fng = res.get("fear_greed_value")
+                if isinstance(fng, (int, float)) and not isinstance(fng, bool):
+                    fng_value = int(fng)
 
         # Public Fear & Greed Index (always available crypto macro sentiment gauge)
         fng_status, fng_data = await fetch_json(self.FNG_URL, params={"limit": 1}, timeout_s=6.0)
         if fng_status == 200 and isinstance(fng_data, dict):
             rows = fng_data.get("data") or []
             if rows:
-                fng_value = int(rows[0].get("value") or 50)
-                got_real = True
+                try:
+                    parsed = int(rows[0]["value"])
+                except (KeyError, TypeError, ValueError):
+                    parsed = None
+                if parsed is not None:
+                    fng_value = parsed
+                    got_real = True
 
         if not got_real:
             return SocialSnapshot(timestamp=now, data_quality=0.0)
 
-        sentiment_score = (fng_value - 50) / 50.0
-        if texts:
+        unmeasured = [
+            "twitter_mentions_1h",
+            "twitter_mentions_24h",
+            "mention_velocity",
+            "kol_mention_count",
+            "kol_avg_followers",
+            "telegram_message_velocity",
+            "reddit_posts_24h",
+            "google_trend_zscore",
+        ]
+
+        sentiment_score: float | None = None
+        if feed_scores:
+            sentiment_score = round(sum(feed_scores) / len(feed_scores), 4)
+        elif texts:
             from app.services.sentiment_finbert import FinBERTAdapter
             finbert = FinBERTAdapter()
             scores = [float(finbert.analyze_text(t).get("score") or 0.0) for t in texts[:8]]
             if scores:
                 sentiment_score = round(sum(scores) / len(scores), 4)
+        if sentiment_score is None:
+            unmeasured.append("sentiment_score")
+        if fng_value is None:
+            unmeasured.append("fear_greed_index")
 
         return SocialSnapshot(
             timestamp=now,
-            twitter_mentions_1h=post_count,
-            twitter_mentions_24h=post_count * 4,
-            mention_velocity=round(max(1.0, post_count / 3.0), 2) if post_count > 0 else 1.0,
-            kol_mention_count=0,
-            kol_avg_followers=0,
-            telegram_message_velocity=1.0,
-            reddit_posts_24h=post_count,
-            sentiment_score=sentiment_score,
-            fear_greed_index=fng_value,
-            google_trend_zscore=0.0,
-            data_quality=0.65 if texts else 0.45,
+            sentiment_score=sentiment_score if sentiment_score is not None else 0.0,
+            fear_greed_index=fng_value if fng_value is not None else 50,
+            data_quality=round((10 - len(unmeasured)) / 10, 2),
+            unmeasured=unmeasured,
         )

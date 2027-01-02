@@ -33,6 +33,14 @@ MANIPULATION_TYPES = {
 }
 
 
+def _evidence(features: dict[str, float], keys: dict[str, str | None]) -> dict[str, float]:
+    """Measured features only — a feature that could not be computed is not a 0.0 reading.
+
+    `keys` maps feature name to the label used in the evidence payload (None = same name).
+    """
+    return {(label or key): features[key] for key, label in keys.items() if key in features}
+
+
 class ManipulationPatternClassifier:
     """Rules-based classifier for manipulation types M1-M8.
     Uses multi-feature thresholds. Returns all matching patterns sorted by confidence."""
@@ -46,21 +54,23 @@ class ManipulationPatternClassifier:
         vol_zscore = features.get("volume_zscore", 0)
         price_spike = features.get("price_range_spike", 0)
         squeeze = features.get("cross_market_squeeze_score", 0)
-        funding_z = features.get("funding_rate_zscore", 0)
         if squeeze > 50 or (pump_dump > 50 and vol_zscore > 40 and price_spike > 40):
             # If cross-market data available, use it for higher confidence
             if squeeze > 50:
                 conf = min(squeeze / 100, 1.0)
-                evidence = {
-                    "cross_market_squeeze_score": squeeze,
-                    "funding_rate_zscore": funding_z,
-                    "basis_zscore": features.get("basis_zscore", 0),
-                    "oi_surge_score": features.get("oi_surge_score", 0),
-                }
+                evidence = _evidence(features, {
+                    "cross_market_squeeze_score": None,
+                    "funding_rate_zscore": None,
+                    "basis_zscore": None,
+                    "oi_surge_score": None,
+                })
             else:
                 conf = min((pump_dump + vol_zscore + price_spike) / 300, 1.0)
-                evidence = {"pump_dump": pump_dump, "volume_zscore": vol_zscore,
-                            "price_range_spike": price_spike}
+                evidence = _evidence(features, {
+                    "pump_then_dump": "pump_dump",
+                    "volume_zscore": None,
+                    "price_range_spike": None,
+                })
             matches.append(PatternMatch(
                 manipulation_type="M5",
                 type_label=MANIPULATION_TYPES["M5"],
@@ -70,15 +80,17 @@ class ManipulationPatternClassifier:
 
         # M7: Spoofing (Layer B required)
         spoof = features.get("spoof_score", 0)
-        depth_imb = features.get("depth_imbalance_score", 0)
         if spoof > 50:
             conf = min(spoof / 100, 1.0)
             matches.append(PatternMatch(
                 manipulation_type="M7",
                 type_label=MANIPULATION_TYPES["M7"],
                 confidence=conf,
-                evidence={"spoof_score": spoof, "depth_imbalance": depth_imb,
-                          "spread_volatility": features.get("spread_volatility", 0)},
+                evidence=_evidence(features, {
+                    "spoof_score": None,
+                    "depth_imbalance_score": "depth_imbalance",
+                    "spread_volatility": None,
+                }),
             ))
 
         # M8: Liquidity Hunt (enhanced with Layer B)
@@ -96,8 +108,14 @@ class ManipulationPatternClassifier:
                 manipulation_type="M8",
                 type_label=MANIPULATION_TYPES["M8"],
                 confidence=conf,
-                evidence={"wick_ratio": max_wick, "pinbar_score": pinbar,
-                          "liquidity_void_score": liq_void, "volume_zscore": vol_zscore},
+                evidence={
+                    "wick_ratio": max_wick,
+                    **_evidence(features, {
+                        "pinbar_score": None,
+                        "liquidity_void_score": None,
+                        "volume_zscore": None,
+                    }),
+                },
             ))
 
         # M2: Market Maker Irregular Control
@@ -110,8 +128,7 @@ class ManipulationPatternClassifier:
                 manipulation_type="M2",
                 type_label=MANIPULATION_TYPES["M2"],
                 confidence=conf,
-                evidence={"consolidation_score": consolidation,
-                          "breakout_velocity": breakout},
+                evidence=_evidence(features, {"consolidation_score": None, "breakout_velocity": None}),
             ))
 
         # M1: Coordinated Fund Control
@@ -122,7 +139,7 @@ class ManipulationPatternClassifier:
                 manipulation_type="M1",
                 type_label=MANIPULATION_TYPES["M1"],
                 confidence=conf,
-                evidence={"pump_then_dump": pump_dump, "volume_zscore": vol_zscore},
+                evidence=_evidence(features, {"pump_then_dump": None, "volume_zscore": None}),
             ))
 
         # M6: Wash Trading
@@ -134,7 +151,7 @@ class ManipulationPatternClassifier:
                 manipulation_type="M6",
                 type_label=MANIPULATION_TYPES["M6"],
                 confidence=conf,
-                evidence={"volume_price_divergence": vpd, "volume_zscore": vol_zscore},
+                evidence=_evidence(features, {"volume_price_divergence": None, "volume_zscore": None}),
             ))
 
         # M3: KOL Social Pump (Layer D)
@@ -147,8 +164,11 @@ class ManipulationPatternClassifier:
                 manipulation_type="M3",
                 type_label=MANIPULATION_TYPES["M3"],
                 confidence=conf,
-                evidence={"kol_pump_score": kol_pump, "retail_fomo_score": fomo,
-                          "social_mention_velocity": mention_vel},
+                evidence=_evidence(features, {
+                    "kol_pump_score": None,
+                    "retail_fomo_score": None,
+                    "social_mention_velocity": None,
+                }),
             ))
 
         # M4: Whale Wallet Control (Layer C)
@@ -165,12 +185,12 @@ class ManipulationPatternClassifier:
                 manipulation_type="M4",
                 type_label=MANIPULATION_TYPES["M4"],
                 confidence=round(conf, 4),
-                evidence={
-                    "holder_concentration_score": holder_conc,
-                    "holder_concentration_delta": holder_delta,
-                    "exchange_inflow_zscore": exchange_inflow,
-                    "whale_activity_score": whale_act,
-                },
+                evidence=_evidence(features, {
+                    "holder_concentration_score": None,
+                    "holder_concentration_delta": None,
+                    "exchange_inflow_zscore": None,
+                    "whale_activity_score": None,
+                }),
             ))
 
         # Sort by confidence descending

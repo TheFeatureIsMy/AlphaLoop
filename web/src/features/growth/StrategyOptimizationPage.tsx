@@ -17,7 +17,8 @@ import {
   useUpgradeRequests,
   useValidateShadowStrategy,
 } from "@/lib/hooks";
-import type { ShadowStrategyDraft } from "@/lib/types";
+import type { ShadowBacktestMetrics, ShadowStrategyDraft } from "@/lib/types";
+import { formatAmount, formatSignedNumber, formatStatusCn } from "@/lib/format";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -29,10 +30,67 @@ function statusClass(s: string): string {
   return "bg-surface text-text-2";
 }
 
-function formatDelta(val: number, suffix = "") {
-  const sign = val > 0 ? "+" : "";
-  return `${sign}${val.toFixed(2)}${suffix}`;
+type MetricField = "win_rate" | "max_drawdown" | "sharpe_ratio" | "total_return";
+
+/**
+ * A backtest row only carries real metrics once it completed; `pending`, `running`
+ * and `failed` rows report coerced zeros. Ratios additionally need at least one
+ * trade. Returns null (rendered as `—`) instead of a fabricated 0.
+ */
+function sideValue(
+  side: ShadowBacktestMetrics | null | undefined,
+  field: MetricField,
+  { needsTrades = false, transform }: { needsTrades?: boolean; transform?: (v: number) => number } = {},
+): number | null {
+  if (side == null || side.status !== "completed") return null;
+  if (needsTrades && !(side.total_trades > 0)) return null;
+  if (field === "win_rate" && side.win_rate_unit_ambiguous === true) return null;
+  const raw = side[field];
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  return transform ? transform(raw) : raw;
 }
+
+function ComparisonTile({
+  label,
+  base,
+  shadow,
+  decimals,
+  suffix,
+  deltaSuffix,
+  unknownHint,
+}: {
+  label: string;
+  base: number | null;
+  shadow: number | null;
+  decimals: number;
+  suffix: string;
+  deltaSuffix: string;
+  unknownHint: string;
+}) {
+  const delta = base != null && shadow != null ? shadow - base : null;
+  const tone = delta == null || delta === 0 ? "text-text-3" : delta > 0 ? "text-bull" : "text-bear";
+  const cell = (v: number | null) => (v == null ? "—" : `${formatAmount(v, "", decimals)}${suffix}`);
+  return (
+    <div>
+      <div className="text-text-3">{label}</div>
+      <div className="mt-0.5 text-text" title={delta == null ? unknownHint : undefined}>
+        {cell(base)} → {cell(shadow)}
+        {delta != null && (
+          <span className={cn("ml-1", tone)}>
+            ({formatSignedNumber(delta, decimals)}
+            {deltaSuffix})
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const NOT_COMPLETED_HINT = "该侧回测尚未完成或未找到可对比的结果，指标未知";
+const NO_TRADES_HINT = "该侧回测没有已平仓交易，比率类指标无定义";
+/** A stored win rate in (0, 1] that the run's own trades cannot resolve to percent or fraction. */
+const WIN_RATE_UNIT_UNKNOWN_HINT =
+  "该侧回测记录的胜率单位无法判定（历史记录可能按 0–1 的比例存储），因此不展示数值";
 
 function ShadowDraftCard({
   s,
@@ -66,7 +124,7 @@ function ShadowDraftCard({
         />
         <span className="font-semibold text-text">{s.title}</span>
         <span className={cn("rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold", statusClass(s.status))}>
-          {s.status}
+          {formatStatusCn(s.status)}
         </span>
         {s.validation_state?.valid != null && (
           <span
@@ -92,52 +150,49 @@ function ShadowDraftCard({
         </div>
       )}
 
-      {comp && (comp.baseline || comp.shadow) && (
+      {comp && (
         <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-border bg-surface p-3.5 font-mono text-[11px] sm:grid-cols-4">
-          <div>
-            <div className="text-text-3">胜率 (原 → 影)</div>
-            <div className="mt-0.5 text-text">
-              {(comp.baseline?.win_rate ?? 0).toFixed(1)}% → {(comp.shadow?.win_rate ?? 0).toFixed(1)}%
-              {comp.deltas && (
-                <span className={comp.deltas.win_rate >= 0 ? "ml-1 text-bull" : "ml-1 text-bear"}>
-                  ({formatDelta(comp.deltas.win_rate, "%")})
-                </span>
-              )}
-            </div>
-          </div>
-          <div>
-            <div className="text-text-3">最大回撤</div>
-            <div className="mt-0.5 text-text">
-              {(comp.baseline?.max_drawdown ?? 0).toFixed(1)}% → {(comp.shadow?.max_drawdown ?? 0).toFixed(1)}%
-              {comp.deltas && (
-                <span className={comp.deltas.max_drawdown <= 0 ? "ml-1 text-bull" : "ml-1 text-bear"}>
-                  ({formatDelta(comp.deltas.max_drawdown, "%")})
-                </span>
-              )}
-            </div>
-          </div>
-          <div>
-            <div className="text-text-3">夏普比率</div>
-            <div className="mt-0.5 text-text">
-              {(comp.baseline?.sharpe_ratio ?? 0).toFixed(2)} → {(comp.shadow?.sharpe_ratio ?? 0).toFixed(2)}
-              {comp.deltas && (
-                <span className={comp.deltas.sharpe_ratio >= 0 ? "ml-1 text-bull" : "ml-1 text-bear"}>
-                  ({formatDelta(comp.deltas.sharpe_ratio)})
-                </span>
-              )}
-            </div>
-          </div>
-          <div>
-            <div className="text-text-3">累计收益</div>
-            <div className="mt-0.5 text-text">
-              {(comp.baseline?.total_return ?? 0).toFixed(1)}% → {(comp.shadow?.total_return ?? 0).toFixed(1)}%
-              {comp.deltas && (
-                <span className={comp.deltas.total_return >= 0 ? "ml-1 text-bull" : "ml-1 text-bear"}>
-                  ({formatDelta(comp.deltas.total_return, "%")})
-                </span>
-              )}
-            </div>
-          </div>
+          <ComparisonTile
+            label="胜率 (原 → 影)"
+            base={sideValue(comp.baseline, "win_rate", { needsTrades: true })}
+            shadow={sideValue(comp.shadow, "win_rate", { needsTrades: true })}
+            decimals={1}
+            suffix="%"
+            deltaSuffix="pp"
+            unknownHint={
+              comp.baseline?.win_rate_unit_ambiguous === true ||
+              comp.shadow?.win_rate_unit_ambiguous === true
+                ? WIN_RATE_UNIT_UNKNOWN_HINT
+                : NO_TRADES_HINT
+            }
+          />
+          <ComparisonTile
+            label="最大回撤"
+            base={sideValue(comp.baseline, "max_drawdown", { transform: (v) => -v })}
+            shadow={sideValue(comp.shadow, "max_drawdown", { transform: (v) => -v })}
+            decimals={1}
+            suffix="%"
+            deltaSuffix="pp"
+            unknownHint={NOT_COMPLETED_HINT}
+          />
+          <ComparisonTile
+            label="夏普比率"
+            base={sideValue(comp.baseline, "sharpe_ratio", { needsTrades: true })}
+            shadow={sideValue(comp.shadow, "sharpe_ratio", { needsTrades: true })}
+            decimals={2}
+            suffix=""
+            deltaSuffix=""
+            unknownHint={NO_TRADES_HINT}
+          />
+          <ComparisonTile
+            label="累计收益"
+            base={sideValue(comp.baseline, "total_return")}
+            shadow={sideValue(comp.shadow, "total_return")}
+            decimals={1}
+            suffix="%"
+            deltaSuffix="pp"
+            unknownHint={NOT_COMPLETED_HINT}
+          />
         </div>
       )}
 
@@ -323,7 +378,7 @@ export default function StrategyOptimizationPage() {
                     {c.dsl_valid ? "DSL 有效" : "DSL 无效"}
                   </span>
                   <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold", statusClass(c.status))}>
-                    {c.status}
+                    {formatStatusCn(c.status)}
                   </span>
                   <span className="ml-auto font-mono text-[11px] text-text-3">
                     {c.created_at ? new Date(c.created_at).toLocaleString("zh-CN", { hour12: false }) : "—"}

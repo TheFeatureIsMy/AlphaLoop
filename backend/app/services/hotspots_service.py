@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -11,13 +12,14 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.services.manipulation.radar_service import _collect_provider_feeds
-from app.services.providers.http_client import base_asset, fetch_json
+from app.services.providers.http_client import base_asset, fetch_json, news_instant, normalize_news_timestamp
 from app.services.sentiment_finbert import FinBERTAdapter
 
 logger = logging.getLogger(__name__)
 
 _CACHE: dict[tuple[int | None, str], tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_S = 60.0
+_UNDATED = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _hotspots_redis():
@@ -171,15 +173,23 @@ class HotspotsService:
             sent = self._finbert.analyze_text(title)
             heat = compute_heat_score(title, src, it.get("votes"))
             scored.append({
-                "id": str(abs(hash(norm))),
+                # A stable digest: `hash()` is salted per process, so the previous id changed on
+                # every restart and could not be used as a key by any client.
+                "id": hashlib.sha1(norm.encode("utf-8")).hexdigest()[:16],
                 "source": src,
                 "author": str(it.get("author") or src),
                 "title": title,
                 "url": str(it.get("url") or ""),
-                "published_at": str(it.get("published_at") or datetime.now(timezone.utc).isoformat()),
+                # An item that published no timestamp has no publish time; stamping it "now"
+                # would present a stale item as breaking news.
+                "published_at": str(it.get("published_at") or ""),
                 "tickers": tickers or ([asset_filter] if asset_filter else []),
                 "sentiment_score": round(float(sent.get("score") or 0.0), 4),
                 "sentiment_label": str(sent.get("label") or "neutral"),
+                # Which engine produced the score, so a surface can say when it is a keyword
+                # heuristic rather than a model reading.
+                "sentiment_model": str(sent.get("model") or "unknown"),
+                "sentiment_confidence": round(float(sent.get("confidence") or 0.0), 4),
                 "heat_score": heat,
             })
 
@@ -240,7 +250,7 @@ class HotspotsService:
                         "author": ((p.get("source") or {}).get("title") or "CryptoPanic"),
                         "title": str(p.get("title") or ""),
                         "url": str(p.get("url") or ""),
-                        "published_at": str(p.get("published_at") or ""),
+                        "published_at": normalize_news_timestamp(p.get("published_at")),
                         "votes": p.get("votes") or {},
                     })
 
@@ -250,18 +260,12 @@ class HotspotsService:
                 sources.append("cryptocompare_news")
             for it in rows[:15]:
                 if isinstance(it, dict) and it.get("title"):
-                    pub = it.get("published_on")
-                    pub_iso = (
-                        datetime.fromtimestamp(int(pub), tz=timezone.utc).isoformat()
-                        if isinstance(pub, (int, float))
-                        else str(pub or "")
-                    )
                     items.append({
                         "source": "cryptocompare_news",
                         "author": str(it.get("source") or "CryptoCompare"),
                         "title": str(it.get("title") or ""),
                         "url": str(it.get("url") or ""),
-                        "published_at": pub_iso,
+                        "published_at": normalize_news_timestamp(it.get("published_on")),
                     })
 
         return items, sources
@@ -278,9 +282,16 @@ class HotspotsService:
         feed = await self.get_feed(db, tenant_id, symbol=symbol, limit=max(limit, 30))
         raw_items = list(feed.get("items") or [])
 
-        # Chronological sort (newest first) for vertical wire presentation
+        # Chronological sort (newest first) for vertical wire presentation. Providers publish ISO,
+        # RFC-822, naive and epoch timestamps, so ordering the raw strings misplaces items; an item
+        # with no usable time goes last instead of being presented as the newest story.
         timeline: list[dict[str, Any]] = []
-        for it in sorted(raw_items, key=lambda x: str(x.get("published_at") or ""), reverse=True)[:limit]:
+        ordered = sorted(
+            raw_items,
+            key=lambda x: news_instant(x.get("published_at")) or _UNDATED,
+            reverse=True,
+        )
+        for it in ordered[:limit]:
             title = str(it.get("title") or "")
             src = str(it.get("source") or "news")
             tickers = list(it.get("tickers") or [])

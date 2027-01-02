@@ -26,7 +26,7 @@ from app.domain.risk import RiskPolicy, RiskPolicyVersion
 from app.domain.strategy import StrategyV2, StrategyVersion
 from app.models.v3_execution import StrategyDeployment
 from app.repositories.strategy_repository import StrategyRepository
-from app.services.account_risk_firewall import AccountRiskFirewall
+from app.services.account_risk_firewall import AccountRiskFirewall, policy_from_rules
 from app.services.dsl_hasher import compute_dsl_hash
 from app.services.providers.categories.cex.paper import PaperBrokerService
 from app.services.risk_rules_service import RiskRulesService
@@ -258,6 +258,7 @@ class CopilotControlService:
         paused_cnt = sum(1 for d in deployments if d.status == "paused")
 
         rules = RiskRulesService().get_effective(db, tenant_id=tenant_id)
+        policy = policy_from_rules(rules)
         locks = AccountRiskFirewall.current_locks(tenant_id=tenant_id)
 
         paper_acct = await PaperBrokerService().get_account_summary(db, tenant_id=tenant_id)
@@ -304,10 +305,12 @@ class CopilotControlService:
                 "win_rate_pct": paper_acct.get("win_rate_pct"),
             },
             "risk_summary": {
-                "daily_loss_limit": rules.daily_loss_limit,
-                "weekly_loss_limit": rules.weekly_loss_limit,
+                # The limits the firewall enforces, not the raw stored ones: a stored
+                # threshold of 0 or less is substituted by the DSL default.
+                "daily_loss_limit": round(policy.max_daily_loss * 100, 6),
+                "weekly_loss_limit": round(policy.max_weekly_loss * 100, 6),
                 "max_drawdown": rules.max_drawdown,
-                "consecutive_losses_limit": rules.consecutive_losses_limit,
+                "consecutive_losses_limit": policy.max_consecutive_losses,
                 "kill_switch_active": rules.kill_switch_active,
                 "active_locks": locks,
                 "new_entries_blocked": len(locks) > 0,
@@ -742,6 +745,33 @@ class CopilotControlService:
             }
 
         if action_type == "update_risk_rules":
+            # A threshold of 0 or less is not enforceable — the firewall substitutes the
+            # DSL default for it — so refuse it instead of storing a limit that is never
+            # in force. Above 100 the stored fraction would read back as a percentage,
+            # so a saved 150% would be reported and enforced as 1.5%.
+            for key, label in (
+                ("daily_loss_limit", "单日亏损上限"),
+                ("weekly_loss_limit", "每周亏损上限"),
+                ("max_drawdown", "最大回撤上限"),
+            ):
+                raw = params.get(key)
+                if raw is None:
+                    continue
+                try:
+                    val = float(raw)
+                except (TypeError, ValueError):
+                    val = 0.0
+                if not (0 < val <= 100.0):
+                    return {"ok": False, "message": f"{label}必须在 0–100% 之间，未做修改。"}
+            raw_consecutive = params.get("consecutive_losses_limit")
+            if raw_consecutive is not None:
+                try:
+                    consecutive_limit = int(raw_consecutive)
+                except (TypeError, ValueError):
+                    consecutive_limit = 0
+                if consecutive_limit < 1:
+                    return {"ok": False, "message": "连亏熔断笔数必须 ≥ 1，未做修改。"}
+
             q = db.query(RiskPolicyVersion).filter(RiskPolicyVersion.status == "active")
             if tenant_id is None:
                 q = q.filter(RiskPolicyVersion.tenant_id.is_(None))

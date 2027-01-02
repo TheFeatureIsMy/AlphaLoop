@@ -7,10 +7,30 @@ from datetime import date, datetime, timezone
 from app.config import settings
 from app.domain.enums import WorkflowStepName, WorkflowStepStatus, WorkflowGlobalState
 from app.services.runtime_redis_store import RuntimeRedisStore
-from app.services.account_risk_firewall import AccountRiskFirewall
+from app.services.account_risk_firewall import AccountRiskFirewall, REASON_UNVERIFIED
 from app.services.freqtrade_client import FreqtradeClient
 
 logger = logging.getLogger(__name__)
+
+# Display labels for machine reason codes; an unmapped code is shown verbatim, never guessed.
+_REASON_LABELS = {
+    "redis_unavailable": "Redis 不可用",
+    "freqtrade_unavailable": "Freqtrade 未连接",
+    "account_equity_unavailable": "账户权益未同步",
+    "daily_pnl_unavailable": "当日盈亏未同步",
+    "weekly_pnl_unavailable": "本周盈亏未同步",
+    "consecutive_losses_unavailable": "连亏次数未同步",
+    "risk_state_stale": "风控读数已过期",
+    "daily_loss_limit_reached": "已达日亏上限",
+    "weekly_loss_limit_reached": "已达周亏上限",
+    "consecutive_loss_limit_reached": "已达连亏上限",
+    "manual_block_active": "已手动禁止开新仓",
+    "kill_switch_active": "熔断开关已触发",
+}
+
+
+def _reason_label(code: str) -> str:
+    return _REASON_LABELS.get(str(code), str(code))
 
 STEP_DEFINITIONS = [
     {
@@ -74,23 +94,30 @@ class WorkflowAggregator:
     def __init__(self):
         self._store = RuntimeRedisStore(redis_url=settings.redis_url)
         self._ft = FreqtradeClient(base_url=settings.freqtrade_url)
-        self._firewall = AccountRiskFirewall(
-            policy=__import__("app.domain.dsl", fromlist=["AccountRiskPolicy"]).AccountRiskPolicy(),
-            redis_store=self._store,
-        )
+        # No explicit policy: `check()` resolves the tenant's configured rules, so this
+        # summary reports the limits the engines actually enforce.
+        self._firewall = AccountRiskFirewall(redis_store=self._store)
 
-    async def get_daily_workflow(self, target_date: date | None = None) -> dict:
+    async def get_daily_workflow(
+        self,
+        target_date: date | None = None,
+        tenant_id: int | None = None,
+        force: bool = False,
+    ) -> dict:
         if target_date is None:
             target_date = date.today()
 
-        cache_key = f"alphaloop:workflow:daily:{target_date.isoformat()}"
-        cached = await self._store._get(cache_key)
+        # The cached payload carries this tenant's firewall state, so the key must carry it too.
+        cache_key = f"alphaloop:workflow:daily:{target_date.isoformat()}:tenant:{tenant_id}"
+        # An explicit refresh must re-evaluate: serving the cached payload would make the
+        # "重新检查" action answer with the state the user is trying to re-check.
+        cached = None if force else await self._store._get(cache_key)
         if cached:
             return cached
 
         steps = []
         for defn in STEP_DEFINITIONS:
-            step_data = await self._evaluate_step(defn)
+            step_data = await self._evaluate_step(defn, tenant_id)
             steps.append(step_data)
 
         current_step = self._determine_current_step(steps)
@@ -107,27 +134,27 @@ class WorkflowAggregator:
         await self._store._set(cache_key, result, ttl=30)
         return result
 
-    async def _evaluate_step(self, defn: dict) -> dict:
+    async def _evaluate_step(self, defn: dict, tenant_id: int | None) -> dict:
         step_name = defn["step"]
         try:
             if step_name == WorkflowStepName.MISSION_CONTROL:
-                return await self._eval_mission_control(defn)
+                return await self._eval_mission_control(defn, tenant_id)
             elif step_name == WorkflowStepName.OPPORTUNITY:
                 return await self._eval_opportunity(defn)
             elif step_name == WorkflowStepName.STRATEGY:
                 return await self._eval_strategy(defn)
             elif step_name == WorkflowStepName.RISK_GATE:
-                return await self._eval_risk_gate(defn)
+                return await self._eval_risk_gate(defn, tenant_id)
             elif step_name == WorkflowStepName.EXECUTION:
                 return await self._eval_execution(defn)
             else:
                 return self._default_step(defn, WorkflowStepStatus.NOT_STARTED)
         except Exception as e:
             logger.warning("workflow step %s evaluation failed: %s", step_name.value, e)
-            return self._default_step(defn, WorkflowStepStatus.NOT_STARTED)
+            return self._default_step(defn, WorkflowStepStatus.NOT_STARTED, "评估失败，数据暂不可用")
 
-    async def _eval_mission_control(self, defn: dict) -> dict:
-        risk_state = await self._firewall.check("default")
+    async def _eval_mission_control(self, defn: dict, tenant_id: int | None) -> dict:
+        risk_state = await self._firewall.check("default", tenant_id=tenant_id)
         redis_ok = await self._store.ping()
         ft_state = "unknown"
         try:
@@ -144,9 +171,17 @@ class WorkflowAggregator:
         if not risk_state.allowed:
             blocking.append(risk_state.reason_code)
 
+        # An allowed-but-unverified firewall means no publisher ever recorded realized PnL,
+        # so no loss budget was evaluated. Calling that "healthy" claims protection that
+        # does not exist.
+        risk_verified = risk_state.reason_code != REASON_UNVERIFIED
+
         if blocking:
             status = WorkflowStepStatus.BLOCKED
-            summary = f"系统异常：{', '.join(blocking)}"
+            summary = f"系统异常：{'、'.join(_reason_label(b) for b in blocking)}"
+        elif not risk_verified:
+            status = WorkflowStepStatus.ATTENTION
+            summary = "系统可用，但亏损预算未校验：该账户从未上报已实现盈亏，开仓不受亏损上限保护"
         else:
             status = WorkflowStepStatus.PASSED
             summary = "系统健康，允许 paper / dry-run"
@@ -159,6 +194,7 @@ class WorkflowAggregator:
             "summary": summary,
             "count": None,
             "blocking_reasons": blocking,
+            "risk_verified": risk_verified,
             "available_actions": [
                 {"type": "open_live_readiness", "enabled": True, "label": "查看详情"},
                 {"type": "run_system_check", "enabled": True, "label": "重新检查"},
@@ -168,9 +204,14 @@ class WorkflowAggregator:
 
     async def _eval_opportunity(self, defn: dict) -> dict:
         cached = await self._store._get("alphaloop:workflow:signal_count")
-        active_count = cached.get("count", 0) if cached else 0
+        raw_count = cached.get("count") if isinstance(cached, dict) else None
+        # An absent counter is "not measured", never "zero signals".
+        active_count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else None
 
-        if active_count > 0:
+        if active_count is None:
+            status = WorkflowStepStatus.NOT_STARTED
+            summary = "信号数未接入统计"
+        elif active_count > 0:
             status = WorkflowStepStatus.ATTENTION
             summary = f"发现 {active_count} 个 active signals"
         else:
@@ -208,15 +249,22 @@ class WorkflowAggregator:
             "jump_target": defn["jump_target"],
         }
 
-    async def _eval_risk_gate(self, defn: dict) -> dict:
-        risk_state = await self._firewall.check("default")
+    async def _eval_risk_gate(self, defn: dict, tenant_id: int | None) -> dict:
+        risk_state = await self._firewall.check("default", tenant_id=tenant_id)
         blocking = []
         if not risk_state.allowed:
             blocking.append(risk_state.reason_code)
 
+        # "Allowed" and "verified" are different answers: an account that never reported
+        # realized PnL passes the gate with every loss guard unmeasured.
+        risk_verified = risk_state.reason_code != REASON_UNVERIFIED
+
         if blocking:
             status = WorkflowStepStatus.BLOCKED
-            summary = f"风控拦截：{risk_state.reason_code}"
+            summary = f"风控拦截：{_reason_label(risk_state.reason_code)}"
+        elif not risk_verified:
+            status = WorkflowStepStatus.ATTENTION
+            summary = "亏损预算未校验：该账户从未上报已实现盈亏，开仓未被亏损上限保护"
         else:
             status = WorkflowStepStatus.PASSED
             summary = "风控允许交易"
@@ -229,6 +277,7 @@ class WorkflowAggregator:
             "summary": summary,
             "count": None,
             "blocking_reasons": blocking,
+            "risk_verified": risk_verified,
             "available_actions": [
                 {"type": "open_risk_center", "enabled": True, "label": "风控中心"},
             ],
@@ -264,13 +313,13 @@ class WorkflowAggregator:
             "jump_target": defn["jump_target"],
         }
 
-    def _default_step(self, defn: dict, status: WorkflowStepStatus) -> dict:
+    def _default_step(self, defn: dict, status: WorkflowStepStatus, summary: str | None = None) -> dict:
         return {
             "step": defn["step"].value,
             "status": status.value,
             "title": defn["title"],
             "question": defn["question"],
-            "summary": "",
+            "summary": summary if summary is not None else f"{defn['title']}暂未接入自动评估",
             "count": None,
             "blocking_reasons": [],
             "available_actions": [

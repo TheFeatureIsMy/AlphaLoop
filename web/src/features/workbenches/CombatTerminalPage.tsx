@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -13,10 +13,13 @@ import { QuantPortfolioHero } from "@/features/combat/QuantPortfolioHero";
 import { SymbolChartDrawer, type DrawerTab } from "@/features/combat/SymbolChartDrawer";
 import { useActiveContext } from "@/lib/activeContext";
 import { api } from "@/lib/api";
-import { useMarketTickStream } from "@/lib/useMarketStream";
+import { accountEquity } from "@/lib/dashboard";
+import { ACCOUNT_BASE_CURRENCY, formatPrice, marketCurrencySymbol } from "@/lib/format";
+import { isTickFresh, useMarketTickStream } from "@/lib/useMarketStream";
 import {
   useBootstrapScannerProfiles,
   useClosePaperSignal,
+  useCurrentUser,
   useDashboard,
   useDashboardKPIs,
   useDeleteScannerProfile,
@@ -43,6 +46,7 @@ import {
 } from "@/lib/hooks";
 import { usePaperBrokerAccount } from "@/lib/v3Hooks";
 import { cn } from "@/lib/utils";
+import { componentScorePct } from "@/features/manipulation/radarHelpers";
 import { getSectorMeta, inferMarketFromSymbol, symbolMatchesMarket, useMarketScope } from "@/lib/market";
 import { useThesisStore } from "@/lib/thesisStore";
 import { useToast } from "@/lib/toast";
@@ -74,6 +78,11 @@ function normalizeTickerForMarket(rawTicker: string, market: string): string {
   return `${tk}/USDT`;
 }
 
+/** Snapshot rows carry no factor score; only a persisted scanner hit has a measured one. */
+function knownScore(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 export default function CombatTerminalPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -95,8 +104,15 @@ export default function CombatTerminalPage() {
 
   // Redirect legacy /?tab=radar to /radar; open drawer on MTF tab for legacy /?tab=structure
   const rawTab = searchParams.get("tab");
-  const [drawerOpen, setDrawerOpen] = useState(() => rawTab === "structure");
-  const [drawerTab, setDrawerTab] = useState<DrawerTab>(() => (rawTab === "structure" ? "mtf" : "chart"));
+  const urlSymbol = searchParams.get("symbol");
+  const urlDrawer = searchParams.get("drawer");
+  const [drawerOpen, setDrawerOpen] = useState(
+    () => rawTab === "structure" || urlDrawer === "chart" || urlDrawer === "mtf"
+  );
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>(() =>
+    rawTab === "structure" || urlDrawer === "mtf" ? "mtf" : "chart"
+  );
+  const [symbol, setSymbol] = useState(urlSymbol || meta.defaultSymbol);
 
   useEffect(() => {
     if (rawTab === "radar") {
@@ -106,14 +122,27 @@ export default function CombatTerminalPage() {
       setDrawerOpen(true);
       const next = new URLSearchParams(searchParams);
       next.delete("tab");
+      next.set("drawer", "mtf");
       setSearchParams(next, { replace: true });
     }
   }, [rawTab, navigate, searchParams, setSearchParams]);
 
+  // Deep links & back/forward: the URL is the source of truth for the inspected symbol + drawer.
+  useEffect(() => {
+    const s = searchParams.get("symbol");
+    if (s) setSymbol(s);
+    const d = searchParams.get("drawer");
+    if (d === "chart" || d === "mtf") {
+      setDrawerTab(d);
+      setDrawerOpen(true);
+    } else if (d === null) {
+      setDrawerOpen(false);
+    }
+  }, [searchParams]);
+
   const [scanPreset, setScanPreset] = useState<string>("volume_surge");
   const [localSector, setLocalSector] = useState<string>("all");
   const [lastScan, setLastScan] = useState<MarketScanResponse | null>(null);
-  const [symbol, setSymbol] = useState(meta.defaultSymbol);
   const [trackingSymbol, setTrackingSymbol] = useState<string | null>(null);
   const [quickPaperModal, setQuickPaperModal] = useState<{
     symbol: string;
@@ -131,19 +160,24 @@ export default function CombatTerminalPage() {
   const [showManipMarkers, setShowManipMarkers] = useState(true);
 
   const { data: dash } = useDashboard();
-  const { data: kpis } = useDashboardKPIs();
-  const { data: equityCurve } = useEquityCurve();
+  const { data: currentUser } = useCurrentUser();
+  // /api/dashboard/* reads the shared, non-tenant-scoped Freqtrade database and is
+  // platform-admin only, so a tenant request would 403 on every poll.
+  const isPlatformAdmin = currentUser?.is_superuser === true;
+  const { data: kpis } = useDashboardKPIs(isPlatformAdmin);
+  const { data: equityCurve } = useEquityCurve(isPlatformAdmin);
   const { data: execution } = useExecutionCenter();
   const { data: riskOverview } = useRiskOverview();
   const { data: signals } = useSignals();
-  const { data: paperResp } = usePaperSignalPositions("open", true);
+  const paperQ = usePaperSignalPositions("open", true);
+  const paperResp = paperQ.data;
   const { data: paperAccount } = usePaperBrokerAccount();
   const { data: sourceStats } = useSignalSourceStats();
   const { data: manipCases } = useManipulationCases(false);
   const { data: manipScores } = useManipulationScores();
   const { data: hotspots } = useHotspotsFeed();
   const { data: structure } = useMarketStructure(symbol, timeframe);
-  const { data: book } = useOrdersPositions();
+  const { data: book, error: bookError } = useOrdersPositions();
   const { data: scannerPresetsResp } = useScannerPresets();
   const { data: scannerProfilesResp } = useScannerProfiles();
   const { data: scannerHitsResp } = useScannerHits(
@@ -168,23 +202,42 @@ export default function CombatTerminalPage() {
     refetchInterval: 15_000,
   });
 
+  const prevMarketRef = useRef(market);
   useEffect(() => {
+    if (prevMarketRef.current === market) return;
+    prevMarketRef.current = market;
     setSymbol(meta.defaultSymbol);
     setLocalSector("all");
     setLastScan(null);
   }, [market, meta.defaultSymbol]);
 
   const localSectorMeta = localSector === "all" ? null : getSectorMeta(localSector);
-  const marketCcy = market === "a_share" ? "¥" : market === "hk_stock" ? "HK$" : "$";
+  // A sector always belongs to exactly one market; the bare "all" scope spans CNY + HKD + USD + USDT.
+  const scopeMarket = localSectorMeta ? localSectorMeta.marketId : market === "all" ? null : market;
+  const marketCcy = scopeMarket ? marketCurrencySymbol(scopeMarket) : "";
   const breadth = lastScan?.breadth ?? snapshotQ.data?.breadth;
   const sectorHeatmap = lastScan?.sector_heatmap ?? snapshotQ.data?.sector_heatmap ?? [];
+  // Cross-market turnover adds unlike currencies, so it must render as unknown instead of "$…".
+  const heroBreadth =
+    breadth && !scopeMarket ? { ...breadth, total_volume_24h: Number.NaN } : breadth;
 
   const marketStream = useMarketTickStream(true);
+
+  const syncDrawerUrl = (next: { symbol?: string; drawer?: DrawerTab | null }, replace = false) => {
+    const p = new URLSearchParams(searchParams);
+    if (next.symbol !== undefined) p.set("symbol", next.symbol);
+    if (next.drawer !== undefined) {
+      if (next.drawer) p.set("drawer", next.drawer);
+      else p.delete("drawer");
+    }
+    setSearchParams(p, { replace });
+  };
 
   const inspectSymbol = (sym: string, tab: DrawerTab = "chart") => {
     setSymbol(sym);
     setDrawerTab(tab);
     setDrawerOpen(true);
+    syncDrawerUrl({ symbol: sym, drawer: tab });
   };
 
   const triggerFullMarketScan = (
@@ -262,14 +315,16 @@ export default function CombatTerminalPage() {
             sector_name: h.sector_name,
             price: h.price,
             change_24h_pct: h.change_24h_pct,
+            change_24h_known: h.change_24h_known,
             quote_volume_24h: h.quote_volume_24h,
+            quote_volume_24h_known: h.quote_volume_24h_known,
+            regular_session_open: h.regular_session_open,
             volume_ratio: h.volume_ratio,
-            score: h.score,
+            score: knownScore(h.score),
             tags: h.tags,
           }))
         : (snapshotQ.data?.items ?? []).map((it) => {
             const persisted = persistedBySym.get(it.symbol);
-            const fallbackScore = Math.min(96, Math.max(45, 52 + (it.volume_ratio - 1) * 14));
             return {
               id: persisted?.id,
               symbol: it.symbol,
@@ -278,9 +333,12 @@ export default function CombatTerminalPage() {
               sector_name: it.sector_name,
               price: it.price,
               change_24h_pct: it.change_24h_pct,
+              change_24h_known: it.change_24h_known,
               quote_volume_24h: it.quote_volume_24h,
+              quote_volume_24h_known: it.quote_volume_24h_known,
+              regular_session_open: it.regular_session_open,
               volume_ratio: it.volume_ratio,
-              score: persisted?.score ?? fallbackScore,
+              score: knownScore(persisted?.score),
               tags: persisted?.tags,
             };
           });
@@ -291,11 +349,18 @@ export default function CombatTerminalPage() {
       if (localSector !== "all" && item.sector_id && item.sector_id !== localSector) continue;
       if (q && !`${item.symbol} ${item.sector_name ?? ""}`.toLowerCase().includes(q)) continue;
       const wsTick = marketStream.ticksBySymbol[item.symbol];
+      const tick = isTickFresh(wsTick) ? wsTick : null;
+      const tickChange =
+        tick && typeof tick.change_24h_pct === "number" && Number.isFinite(tick.change_24h_pct)
+          ? tick.change_24h_pct
+          : null;
       out.push({
         ...item,
-        price: wsTick && wsTick.price > 0 ? wsTick.price : item.price,
-        change_24h_pct:
-          wsTick && Number.isFinite(wsTick.change_24h_pct) ? wsTick.change_24h_pct : item.change_24h_pct,
+        price: tick ? tick.price : item.price,
+        change_24h_pct: tickChange != null ? tickChange : item.change_24h_pct,
+        // A live tick that published a change is a measurement; otherwise the snapshot's own
+        // flag decides, so an unpublished change never renders as a flat 0.00%.
+        change_24h_known: tickChange != null ? true : item.change_24h_known,
       });
     }
     return out;
@@ -313,7 +378,7 @@ export default function CombatTerminalPage() {
   const candlesQ = useQuery({
     queryKey: ["combat", "candles", symbol, timeframe],
     queryFn: () =>
-      api.get<{ candles: DeskCandle[] }>(
+      api.get<{ candles: DeskCandle[]; effective_timeframe?: string }>(
         `/api/v2/trace/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}`
       ),
     enabled: drawerOpen,
@@ -323,8 +388,9 @@ export default function CombatTerminalPage() {
 
   const candles = useMemo(() => {
     const base = candlesQ.data?.candles ?? [];
-    const tick = marketStream.ticksBySymbol[symbol];
-    if (!tick || tick.price <= 0 || base.length === 0) return base;
+    const wsTick = marketStream.ticksBySymbol[symbol];
+    const tick = isTickFresh(wsTick) ? wsTick : null;
+    if (!tick || base.length === 0) return base;
     const next = base.slice();
     const tail = { ...next[next.length - 1] };
     tail.close = tick.price;
@@ -345,8 +411,10 @@ export default function CombatTerminalPage() {
       for (const z of (structure?.zones ?? []).filter((z) => z.status === "active").slice(0, 5)) {
         const color = z.direction === "bullish" ? bullHex : bearHex;
         const kind = z.direction === "bullish" ? "支撑" : "压力";
-        out.push({ price: z.price_top, title: `${kind}上沿`, color });
-        out.push({ price: z.price_bottom, title: `${kind}下沿`, color });
+        // Ten zone edges on one axis stack their labels off their own lines and paint over the
+        // ticks; the zone table under the chart already prints each band as bottom — top.
+        out.push({ price: z.price_top, title: `${kind}上沿`, color, axisLabel: false });
+        out.push({ price: z.price_bottom, title: `${kind}下沿`, color, axisLabel: false });
       }
     }
     for (const p of (paperResp?.positions ?? []).filter((x) => x.symbol === symbol)) {
@@ -414,6 +482,20 @@ export default function CombatTerminalPage() {
     [paperResp, market]
   );
 
+  // Until the paper ledger answers, the number of open simulated positions is unknown — a pending
+  // or failed query must never be drawn as "0 持仓".
+  const papersStatus: "loading" | "error" | "ready" = paperResp
+    ? "ready"
+    : paperQ.isError
+    ? "error"
+    : "loading";
+
+  // A refused read is not an empty book: a tenant trader can start a dry-run on the shared
+  // container and still be denied the read, so any failure leaves the count unknown and must not
+  // be drawn as zero.
+  const openLivePositionsCount =
+    book == null && bookError != null ? null : (book?.positions.length ?? 0);
+
   const trackedPaperSymbols = useMemo(
     () => new Set(openPapers.map((p) => p.symbol)),
     [openPapers]
@@ -422,8 +504,11 @@ export default function CombatTerminalPage() {
   const riskScoreBySymbol = useMemo(() => {
     const map: Record<string, number> = {};
     for (const s of manipScores ?? []) {
-      const raw = Number(s.manipulation_score ?? 0);
-      map[s.symbol] = raw <= 1 ? raw * 100 : raw;
+      // manipulation_score is persisted on 0..100 — never rescale it (a genuine 1 would become 100).
+      // A scan nobody could measure persists 0 with `assessed: false`; absent from the map reads as
+      // unknown downstream, which is what an unmeasured symbol is.
+      const raw = componentScorePct(s.manipulation_score, s.data_quality, "assessed");
+      if (raw !== null) map[s.symbol] = raw;
     }
     return map;
   }, [manipScores]);
@@ -446,6 +531,8 @@ export default function CombatTerminalPage() {
         ? 0
         : (idx + delta + opportunityRows.length) % opportunityRows.length;
     setSymbol(opportunityRows[nextIdx].symbol);
+    // replace: stepping through many symbols must not flood the back-button history
+    syncDrawerUrl({ symbol: opportunityRows[nextIdx].symbol }, true);
   };
 
   useEffect(() => {
@@ -531,14 +618,21 @@ export default function CombatTerminalPage() {
     }
   };
 
-  const equity = dash?.account?.equity ?? 0;
-  const totalPnl = kpis?.total_pnl ?? 0;
-  const sharpe = kpis?.sharpe_ratio ?? 0;
-  const maxDrawdownPct = Number(kpis?.max_drawdown ?? 0);
+  const equity = accountEquity(dash);
+  // The KPI endpoint answers with a zeroed payload when the trade database is unreachable, so an
+  // unavailable source is unknown — never a measured $0.00 PnL.
+  const kpisKnown = kpis?.data_source?.available !== false;
+  const totalPnl = kpisKnown ? (kpis?.total_pnl ?? null) : null;
+  // A ratio the source could not measure arrives as 0.0 beside a `*_known` flag of false;
+  // showing it would claim a real Sharpe of 0 or a real 0% drawdown.
+  const sharpe = kpisKnown && kpis?.sharpe_ratio_known !== false ? (kpis?.sharpe_ratio ?? null) : null;
+  const maxDrawdownPct =
+    kpisKnown && kpis?.max_drawdown_known !== false ? (kpis?.max_drawdown ?? null) : null;
   const avgPaperWin = useMemo(() => {
     const list = sourceStats?.sources ?? [];
     const totalClosed = list.reduce((acc, s) => acc + s.closed, 0);
-    if (totalClosed === 0) return 0;
+    // Without a single closed paper signal there is no win rate to report.
+    if (totalClosed === 0) return null;
     const totalWins = list.reduce((acc, s) => acc + s.wins, 0);
     return (totalWins / totalClosed) * 100;
   }, [sourceStats]);
@@ -641,7 +735,7 @@ export default function CombatTerminalPage() {
         refreshingPaper={refreshPaperMut.isPending}
       />
 
-      <div className="quant-canvas flex min-h-0 flex-1 flex-col">
+      <div className="quant-canvas flex min-h-0 flex-1 flex-col overflow-y-auto">
         {!zenMode && <FirstRunOnboardingBanner />}
         {/* HERO STAGE: Quant Account & Running Strategies + Market Temperature & Sector Heat */}
         <AnimatePresence initial={false}>
@@ -664,12 +758,13 @@ export default function CombatTerminalPage() {
                 totalPnl={totalPnl}
                 sharpe={sharpe}
                 maxDrawdownPct={maxDrawdownPct}
-                openLivePositionsCount={book?.positions.length ?? 0}
+                openLivePositionsCount={openLivePositionsCount}
                 openPapers={openPapers}
+                papersStatus={papersStatus}
                 avgPaperWin={avgPaperWin}
                 execution={execution}
                 riskOverview={riskOverview}
-                breadth={breadth}
+                breadth={heroBreadth}
                 sectorHeatmap={sectorHeatmap}
                 marketLoading={snapshotQ.isLoading || (snapshotQ.isFetching && !breadth)}
                 localSector={localSector}
@@ -685,7 +780,8 @@ export default function CombatTerminalPage() {
         </AnimatePresence>
 
         {/* MAIN WORKSPACE: Left Cross-Sectional Opportunity Matrix | Right Automated Pipeline Rail */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_390px] 2xl:grid-cols-[minmax(0,1fr)_420px]">
+        {/* The floor keeps the matrix usable on short viewports: the canvas scrolls the hero away instead. */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 xl:min-h-[470px] xl:grid-cols-[minmax(0,1fr)_350px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <OpportunityMatrixPanel
             scopeTitle={
               localSectorMeta
@@ -729,8 +825,9 @@ export default function CombatTerminalPage() {
           />
 
           <AutomationPipelineRail
-            openLivePositionsCount={book?.positions.length ?? 0}
             openPapers={openPapers}
+            papersStatus={papersStatus}
+            onRetryPapers={() => void paperQ.refetch()}
             actionableSignals={actionableSignals}
             hotspots={hotspots?.items ?? []}
             onInspectSymbol={(sym) => inspectSymbol(sym, "chart")}
@@ -760,13 +857,21 @@ export default function CombatTerminalPage() {
           row={activeRow}
           manipulationScore={riskScoreBySymbol[symbol]}
           activePaper={activePaperForSymbol}
-          onClose={() => setDrawerOpen(false)}
+          onClose={() => {
+            setDrawerOpen(false);
+            syncDrawerUrl({ drawer: null }, true);
+          }}
+          onTabChange={(tab) => {
+            setDrawerTab(tab);
+            syncDrawerUrl({ drawer: tab }, true);
+          }}
           onStepSymbol={opportunityRows.length > 1 ? stepDrawerSymbol : undefined}
           timeframe={timeframe}
           onTimeframeChange={setTimeframe}
           candles={candles}
           candlesLoading={candlesQ.isLoading}
           candlesError={candlesQ.isError}
+          effectiveTimeframe={candlesQ.data?.effective_timeframe}
           onRetryCandles={() => void candlesQ.refetch()}
           priceLines={priceLines}
           markers={markers}
@@ -804,9 +909,13 @@ export default function CombatTerminalPage() {
             title={`${quickPaperModal.symbol} · 模拟建仓 / 限价挂单`}
             subtitle={
               quickPaperModal.refPrice > 0
-                ? paperAccount?.cash != null
-                  ? `参考现价 $${quickPaperModal.refPrice} · 模拟账本可用 $${paperAccount.cash.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
-                  : `参考现价 $${quickPaperModal.refPrice} · 模拟账本余额同步中…`
+                ? `参考现价 ${formatPrice(quickPaperModal.refPrice, quickPaperModal.symbol)} · ${
+                    paperAccount?.cash != null
+                      ? `模拟账本可用 ${ACCOUNT_BASE_CURRENCY}${paperAccount.cash.toLocaleString("en-US", {
+                          maximumFractionDigits: 0,
+                        })}`
+                      : "模拟账本余额同步中…"
+                  }`
                 : "免真钱模拟账本 · 自动计入持仓、挂单与盈亏统计"
             }
             footer={

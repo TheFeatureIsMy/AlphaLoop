@@ -1,0 +1,372 @@
+name: Deploy Sidecars (GHCR + Aliyun ECS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sidecar/**"
+      - "nautilus_strategies/**"
+      - ".github/workflows/deploy-sidecars.yml"
+  workflow_dispatch:
+    inputs:
+      deploy_nautilus:
+        description: "Deploy NautilusTrader execution/backtest sidecar (Crypto/Polymarket/IBKR)"
+        type: boolean
+        required: false
+        default: true
+      deploy_openbb:
+        description: "Deploy OpenBB Platform AGPL-isolated market data sidecar"
+        type: boolean
+        required: false
+        default: false
+      deploy_tradingagents:
+        description: "Deploy TradingAgents multi-agent debate sidecar"
+        type: boolean
+        required: false
+        default: false
+      deploy_kronos:
+        description: "Deploy Kronos financial K-line forecast sidecar (needs ~2GB RAM)"
+        type: boolean
+        required: false
+        default: false
+      enable_ibkr_gateway:
+        description: "Start IBKR Gateway alongside Nautilus (requires IBKR_TWS_USERID/PASSWORD in ECS .env)"
+        type: boolean
+        required: false
+        default: false
+      stop_unselected:
+        description: "Stop and unplug sidecars left unchecked above to reclaim ECS memory"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: deploy-sidecars-production
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  plan:
+    name: Plan Sidecar Builds & Rollout
+    runs-on: ubuntu-latest
+    outputs:
+      owner_lower: ${{ steps.meta.outputs.owner_lower }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      deploy_nautilus: ${{ steps.meta.outputs.deploy_nautilus }}
+      deploy_openbb: ${{ steps.meta.outputs.deploy_openbb }}
+      deploy_tradingagents: ${{ steps.meta.outputs.deploy_tradingagents }}
+      deploy_kronos: ${{ steps.meta.outputs.deploy_kronos }}
+      enable_ibkr_gateway: ${{ steps.meta.outputs.enable_ibkr_gateway }}
+      stop_unselected: ${{ steps.meta.outputs.stop_unselected }}
+    steps:
+      - name: Resolve sidecar deployment matrix
+        id: meta
+        run: |
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-12)"
+          echo "owner_lower=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "deploy_nautilus=${{ inputs.deploy_nautilus }}" >> "$GITHUB_OUTPUT"
+            echo "deploy_openbb=${{ inputs.deploy_openbb }}" >> "$GITHUB_OUTPUT"
+            echo "deploy_tradingagents=${{ inputs.deploy_tradingagents }}" >> "$GITHUB_OUTPUT"
+            echo "deploy_kronos=${{ inputs.deploy_kronos }}" >> "$GITHUB_OUTPUT"
+            echo "enable_ibkr_gateway=${{ inputs.enable_ibkr_gateway }}" >> "$GITHUB_OUTPUT"
+            echo "stop_unselected=${{ inputs.stop_unselected }}" >> "$GITHUB_OUTPUT"
+          else
+            # Push to main: always keep Nautilus image & runtime fresh; keep optional heavy sidecars opt-in
+            echo "deploy_nautilus=true" >> "$GITHUB_OUTPUT"
+            echo "deploy_openbb=false" >> "$GITHUB_OUTPUT"
+            echo "deploy_tradingagents=false" >> "$GITHUB_OUTPUT"
+            echo "deploy_kronos=false" >> "$GITHUB_OUTPUT"
+            echo "enable_ibkr_gateway=false" >> "$GITHUB_OUTPUT"
+            echo "stop_unselected=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-nautilus:
+    name: Build & Push Nautilus Sidecar
+    needs: [plan]
+    if: ${{ needs.plan.outputs.deploy_nautilus == 'true' }}
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.ref.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ref
+        run: |
+          BASE="ghcr.io/${{ needs.plan.outputs.owner_lower }}/alphaloop-nautilus-sidecar"
+          echo "image_base=${BASE}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${BASE}:sha-${{ needs.plan.outputs.short_sha }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./sidecar/nautilus
+          file: ./sidecar/nautilus/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.ref.outputs.image_ref }}
+            ${{ steps.ref.outputs.image_base }}:latest
+          cache-from: type=gha,scope=nautilus-sidecar
+          cache-to: type=gha,mode=max,scope=nautilus-sidecar
+
+  build-tradingagents:
+    name: Build & Push TradingAgents Sidecar
+    needs: [plan]
+    if: ${{ needs.plan.outputs.deploy_tradingagents == 'true' }}
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.ref.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ref
+        run: |
+          BASE="ghcr.io/${{ needs.plan.outputs.owner_lower }}/alphaloop-tradingagents-sidecar"
+          echo "image_base=${BASE}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${BASE}:sha-${{ needs.plan.outputs.short_sha }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./sidecar/tradingagents
+          file: ./sidecar/tradingagents/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.ref.outputs.image_ref }}
+            ${{ steps.ref.outputs.image_base }}:latest
+          cache-from: type=gha,scope=tradingagents-sidecar
+          cache-to: type=gha,mode=max,scope=tradingagents-sidecar
+
+  build-kronos:
+    name: Build & Push Kronos Sidecar
+    needs: [plan]
+    if: ${{ needs.plan.outputs.deploy_kronos == 'true' }}
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.ref.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ref
+        run: |
+          BASE="ghcr.io/${{ needs.plan.outputs.owner_lower }}/alphaloop-kronos-sidecar"
+          echo "image_base=${BASE}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${BASE}:sha-${{ needs.plan.outputs.short_sha }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./sidecar/kronos
+          file: ./sidecar/kronos/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.ref.outputs.image_ref }}
+            ${{ steps.ref.outputs.image_base }}:latest
+          cache-from: type=gha,scope=kronos-sidecar
+          cache-to: type=gha,mode=max,scope=kronos-sidecar
+
+  deploy-ecs:
+    name: Deploy Selected Sidecars to Aliyun ECS
+    needs: [plan, build-nautilus, build-tradingagents, build-kronos]
+    if: >-
+      always()
+      && needs.plan.result == 'success'
+      && (needs.build-nautilus.result == 'success' || needs.build-nautilus.result == 'skipped')
+      && (needs.build-tradingagents.result == 'success' || needs.build-tradingagents.result == 'skipped')
+      && (needs.build-kronos.result == 'success' || needs.build-kronos.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://api.novspaceai.xyz
+    env:
+      DEPLOY_NAUTILUS: ${{ needs.plan.outputs.deploy_nautilus }}
+      DEPLOY_OPENBB: ${{ needs.plan.outputs.deploy_openbb }}
+      DEPLOY_TRADINGAGENTS: ${{ needs.plan.outputs.deploy_tradingagents }}
+      DEPLOY_KRONOS: ${{ needs.plan.outputs.deploy_kronos }}
+      ENABLE_IBKR: ${{ needs.plan.outputs.enable_ibkr_gateway }}
+      STOP_UNSELECTED: ${{ needs.plan.outputs.stop_unselected }}
+      NAUTILUS_IMAGE: ${{ needs.build-nautilus.outputs.image_ref }}
+      TRADINGAGENTS_IMAGE: ${{ needs.build-tradingagents.outputs.image_ref }}
+      KRONOS_IMAGE: ${{ needs.build-kronos.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup SSH deploy key
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.ECS_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "${{ vars.ECS_SSH_PORT || '22' }}" -H "${{ secrets.ECS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Sync compose & native Nautilus strategies to ECS
+        run: |
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
+          ssh $SSH_OPTS "$TARGET" "mkdir -p /opt/alphaloop/nautilus_strategies"
+          rsync -az --delete -e "ssh $SSH_OPTS" docker-compose.cloud.yml "$TARGET:/opt/alphaloop/docker-compose.cloud.yml"
+          rsync -az --exclude='__pycache__' -e "ssh $SSH_OPTS" nautilus_strategies/ "$TARGET:/opt/alphaloop/nautilus_strategies/"
+
+      - name: Wire sidecar URLs & auto-generate missing secrets in ECS .env
+        run: |
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
+          python3 - <<'PY' | ssh $SSH_OPTS "$TARGET" python3 -
+          import json, os, textwrap
+          cfg = {
+              "deploy_nautilus": os.environ["DEPLOY_NAUTILUS"] == "true",
+              "deploy_openbb": os.environ["DEPLOY_OPENBB"] == "true",
+              "deploy_tradingagents": os.environ["DEPLOY_TRADINGAGENTS"] == "true",
+              "deploy_kronos": os.environ["DEPLOY_KRONOS"] == "true",
+              "stop_unselected": os.environ["STOP_UNSELECTED"] == "true",
+              "nautilus_image": os.environ.get("NAUTILUS_IMAGE", ""),
+              "tradingagents_image": os.environ.get("TRADINGAGENTS_IMAGE", ""),
+              "kronos_image": os.environ.get("KRONOS_IMAGE", ""),
+          }
+          body = textwrap.dedent('''
+          import secrets
+          from pathlib import Path
+
+          path = Path("/opt/alphaloop/.env")
+          lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+          existing = {}
+          for line in lines:
+              if "=" in line and not line.lstrip().startswith("#"):
+                  k, v = line.split("=", 1)
+                  existing[k.strip()] = v.strip()
+
+          updates = {}
+          if cfg["deploy_nautilus"]:
+              if cfg["nautilus_image"]:
+                  updates["NAUTILUS_IMAGE"] = cfg["nautilus_image"]
+              updates["NAUTILUS_SIDECAR_URL"] = "http://nautilus-sidecar:8900"
+              if not existing.get("NAUTILUS_SIDECAR_SECRET"):
+                  updates["NAUTILUS_SIDECAR_SECRET"] = secrets.token_hex(32)
+          elif cfg["stop_unselected"]:
+              updates["NAUTILUS_SIDECAR_URL"] = ""
+
+          if cfg["deploy_openbb"]:
+              updates["OPENBB_API_URL"] = "http://openbb:6900"
+          elif cfg["stop_unselected"]:
+              updates["OPENBB_API_URL"] = ""
+
+          if cfg["deploy_tradingagents"]:
+              if cfg["tradingagents_image"]:
+                  updates["TRADINGAGENTS_IMAGE"] = cfg["tradingagents_image"]
+              updates["TRADINGAGENTS_SIDECAR_URL"] = "http://tradingagents-sidecar:8910"
+              if not existing.get("TRADINGAGENTS_SIDECAR_TOKEN"):
+                  updates["TRADINGAGENTS_SIDECAR_TOKEN"] = secrets.token_hex(24)
+          elif cfg["stop_unselected"]:
+              updates["TRADINGAGENTS_SIDECAR_URL"] = ""
+
+          if cfg["deploy_kronos"]:
+              if cfg["kronos_image"]:
+                  updates["KRONOS_IMAGE"] = cfg["kronos_image"]
+              updates["KRONOS_SERVICE_URL"] = "http://kronos-sidecar:8920"
+              if not existing.get("KRONOS_SERVICE_TOKEN"):
+                  updates["KRONOS_SERVICE_TOKEN"] = secrets.token_hex(24)
+          elif cfg["stop_unselected"]:
+              updates["KRONOS_SERVICE_URL"] = ""
+
+          seen = set()
+          out = []
+          for line in lines:
+              key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
+              if key in updates:
+                  out.append(f"{key}={updates[key]}")
+                  seen.add(key)
+              else:
+                  out.append(line)
+          for key, value in updates.items():
+              if key not in seen:
+                  out.append(f"{key}={value}")
+          path.write_text("\\n".join(out).rstrip() + "\\n", encoding="utf-8")
+          print("Updated ECS .env keys: " + ", ".join(sorted(updates)))
+          ''')
+          print("import json")
+          print(f"cfg = json.loads({json.dumps(json.dumps(cfg))})")
+          print(body)
+          PY
+
+      - name: Pull & launch sidecars, reload API/Worker & verify health
+        run: |
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${{ vars.ECS_SSH_PORT || '22' }} -o StrictHostKeyChecking=yes"
+          TARGET="${{ secrets.ECS_USER }}@${{ secrets.ECS_HOST }}"
+
+          PROFILES=""
+          SERVICES=""
+          STOP_SERVICES=""
+
+          if [ "$DEPLOY_NAUTILUS" = "true" ]; then
+            PROFILES="$PROFILES --profile nautilus"
+            SERVICES="$SERVICES nautilus-sidecar"
+          elif [ "$STOP_UNSELECTED" = "true" ]; then
+            STOP_SERVICES="$STOP_SERVICES nautilus-sidecar"
+          fi
+
+          if [ "$ENABLE_IBKR" = "true" ]; then
+            PROFILES="$PROFILES --profile ibkr"
+            SERVICES="$SERVICES ibkr-gateway"
+          elif [ "$STOP_UNSELECTED" = "true" ]; then
+            STOP_SERVICES="$STOP_SERVICES ibkr-gateway"
+          fi
+
+          if [ "$DEPLOY_OPENBB" = "true" ]; then
+            PROFILES="$PROFILES --profile openbb"
+            SERVICES="$SERVICES openbb"
+          elif [ "$STOP_UNSELECTED" = "true" ]; then
+            STOP_SERVICES="$STOP_SERVICES openbb"
+          fi
+
+          if [ "$DEPLOY_TRADINGAGENTS" = "true" ]; then
+            PROFILES="$PROFILES --profile tradingagents"
+            SERVICES="$SERVICES tradingagents-sidecar"
+          elif [ "$STOP_UNSELECTED" = "true" ]; then
+            STOP_SERVICES="$STOP_SERVICES tradingagents-sidecar"
+          fi
+
+          if [ "$DEPLOY_KRONOS" = "true" ]; then
+            PROFILES="$PROFILES --profile kronos"
+            SERVICES="$SERVICES kronos-sidecar"
+          elif [ "$STOP_UNSELECTED" = "true" ]; then
+            STOP_SERVICES="$STOP_SERVICES kronos-sidecar"
+          fi
+
+          printf '%s' "${{ secrets.GITHUB_TOKEN }}" | ssh $SSH_OPTS "$TARGET" \
+            "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+
+          ssh $SSH_OPTS "$TARGET" "set -euo pipefail
+            cd /opt/alphaloop
+            if [ -n '${STOP_SERVICES}' ]; then
+              docker compose -f docker-compose.cloud.yml stop ${STOP_SERVICES} || true
+              docker compose -f docker-compose.cloud.yml rm -f ${STOP_SERVICES} || true
+            fi
+            if [ -n '${SERVICES}' ]; then
+              docker compose -f docker-compose.cloud.yml ${PROFILES} pull ${SERVICES}
+              docker compose -f docker-compose.cloud.yml ${PROFILES} up -d ${SERVICES}
+            fi
+            docker compose -f docker-compose.cloud.yml up -d api worker
+            curl -fsS --retry 15 --retry-delay 2 --retry-all-errors --retry-connrefused http://127.0.0.1:8000/readiness
+            if [ '${DEPLOY_NAUTILUS}' = 'true' ]; then
+              docker compose -f docker-compose.cloud.yml --profile nautilus exec -T nautilus-sidecar curl -fsS http://127.0.0.1:8900/health
+            fi
+          "

@@ -210,7 +210,8 @@ class QlibAlpha158Engine:
             import lightgbm  # type: ignore  # noqa: F401
 
             return True
-        except ImportError:
+        except (ImportError, OSError):
+            # A native library that fails to dlopen (missing libomp) raises OSError.
             return False
 
     async def _fetch_universe_ohlcv(
@@ -362,14 +363,29 @@ class QlibAlpha158Engine:
         ric_s = pd.Series(rank_ic_list, dtype=float)
         ls_s = pd.Series(ls_rets, dtype=float)
 
-        ic_mean = float(ic_s.mean()) if len(ic_s) else 0.0
-        ic_std = float(ic_s.std()) if len(ic_s) > 1 else 0.0
-        ic_ir = ic_mean / ic_std if ic_std > 1e-9 else 0.0
-        rank_ic_mean = float(ric_s.mean()) if len(ric_s) else 0.0
-        ls_cum = float((1.0 + ls_s).prod() - 1.0) if len(ls_s) else 0.0
-        ls_std = float(ls_s.std()) if len(ls_s) > 1 else 0.0
+        ic_mean = fr.finite_stat(ic_s.mean()) if len(ic_s) else None
+        ic_std = fr.finite_stat(ic_s.std()) if len(ic_s) > 1 else None
+        ic_std_hac = (
+            fr.finite_stat(fr.hac_std(ic_s.to_numpy(dtype=float), forward_days - 1))
+            if len(ic_s)
+            else None
+        )
+        ic_ir = (
+            ic_mean / ic_std_hac
+            if ic_mean is not None and ic_std_hac is not None and ic_std_hac > 1e-9
+            else None
+        )
+        rank_ic_mean = fr.finite_stat(ric_s.mean()) if len(ric_s) else None
+        ls_cum = float((1.0 + ls_s).prod() - 1.0) if len(ls_s) else None
+        ls_std = fr.finite_stat(ls_s.std()) if len(ls_s) > 1 else None
         ann_days = 365.0 if market == "crypto" else 252.0
-        ls_sharpe = (float(ls_s.mean()) / ls_std * math.sqrt(ann_days)) if ls_std > 1e-9 else 0.0
+        # Overlapping windows leave only every forward_days-th sample independent: annualise with ann_days / forward_days periods.
+        ls_mean = fr.finite_stat(ls_s.mean()) if len(ls_s) else None
+        ls_sharpe = (
+            ls_mean / ls_std * math.sqrt(ann_days / max(1, forward_days))
+            if ls_mean is not None and ls_std is not None and ls_std > 1e-9
+            else None
+        )
 
         # Build ranked live cross-sectional signals
         latest_norm["pred"] = latest_pred
@@ -430,14 +446,15 @@ class QlibAlpha158Engine:
             "test_days": len(test_dates),
             "feature_count": len(feature_cols),
             "metrics": {
-                "ic_mean": round(ic_mean, 4),
-                "ic_std": round(ic_std, 4),
-                "ic_ir": round(ic_ir, 4),
-                "rank_ic_mean": round(rank_ic_mean, 4),
-                "long_short_return": round(ls_cum, 4),
-                "long_short_sharpe": round(ls_sharpe, 4),
-                "ic_valid": ic_mean > 0.03,
-                "rank_ic_valid": rank_ic_mean > 0.04,
+                "ic_mean": fr.round_stat(ic_mean, 4),
+                "ic_std": fr.round_stat(ic_std, 4),
+                "ic_std_hac": fr.round_stat(ic_std_hac, 4),
+                "ic_ir": fr.round_stat(ic_ir, 4),
+                "rank_ic_mean": fr.round_stat(rank_ic_mean, 4),
+                "long_short_return": fr.round_stat(ls_cum, 4),
+                "long_short_sharpe": fr.round_stat(ls_sharpe, 4),
+                "ic_valid": ic_mean is not None and ic_mean > 0.03,
+                "rank_ic_valid": rank_ic_mean is not None and rank_ic_mean > 0.04,
             },
             "feature_importances": feature_importances,
             "rankings": rankings,
@@ -516,7 +533,7 @@ class QlibAdapter:
             import qlib  # type: ignore  # noqa: F401
 
             return True
-        except ImportError:
+        except (ImportError, OSError):
             return False
 
     def status(self) -> dict[str, Any]:

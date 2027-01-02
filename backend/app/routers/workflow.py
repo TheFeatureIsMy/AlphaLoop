@@ -2,8 +2,9 @@
 import logging
 from datetime import date
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.security.deps import get_current_tenant_id, parse_tenant_int
 from app.services.bff.workflow_aggregator import WorkflowAggregator
 
 router = APIRouter(prefix="/api/workflow", tags=["workflow-bff"])
@@ -13,18 +14,20 @@ _aggregator = WorkflowAggregator()
 
 
 @router.get("/daily")
-async def get_daily_workflow():
-    return await _aggregator.get_daily_workflow()
+async def get_daily_workflow(tenant_raw: str | None = Depends(get_current_tenant_id)):
+    return await _aggregator.get_daily_workflow(tenant_id=parse_tenant_int(tenant_raw))
 
 
 @router.get("/daily/{target_date}")
-async def get_daily_workflow_by_date(target_date: date):
-    return await _aggregator.get_daily_workflow(target_date)
+async def get_daily_workflow_by_date(target_date: date, tenant_raw: str | None = Depends(get_current_tenant_id)):
+    return await _aggregator.get_daily_workflow(target_date, tenant_id=parse_tenant_int(tenant_raw))
 
 
 @router.post("/daily/refresh")
-async def refresh_daily_workflow():
-    return await _aggregator.get_daily_workflow()
+async def refresh_daily_workflow(tenant_raw: str | None = Depends(get_current_tenant_id)):
+    return await _aggregator.get_daily_workflow(
+        tenant_id=parse_tenant_int(tenant_raw), force=True
+    )
 
 
 @router.post("/steps/{step}/action")

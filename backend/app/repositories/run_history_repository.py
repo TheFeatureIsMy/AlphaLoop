@@ -12,7 +12,9 @@ from app.domain.risk import StrategyRiskPolicyBinding, CapitalPool
 from app.domain.strategy import StrategyVersion
 from app.models.strategy import BacktestRun
 from app.models.dryrun import DryRunRun
+from app.repositories.overfitting_gate_repository import OverfittingGateRepository
 from app.schemas.live_small import RunHistoryStats
+from app.services.dsl_hasher import compute_dsl_hash
 
 
 def _utcnow() -> datetime:
@@ -29,6 +31,14 @@ class RunHistoryStatsRepository:
             return RunHistoryStats()
 
         vid_str = str(strategy_version_id)
+        effective_hash = (version.dsl_hash or "").strip()
+        if not effective_hash and isinstance(version.rule_dsl, dict):
+            effective_hash = compute_dsl_hash(version.rule_dsl)
+        gate_clearance = OverfittingGateRepository(self._s).check_gate_clearance(
+            dsl_hash=effective_hash,
+            strategy_version_id=version.id,
+            tenant_id=version.tenant_id,
+        )
 
         return RunHistoryStats(
             strategy_version_status=version.status,
@@ -39,6 +49,8 @@ class RunHistoryStatsRepository:
             has_risk_policy_binding=self._has_risk_binding(strategy_version_id),
             capital_pool_requires_human_confirm=self._pool_requires_confirm(strategy_version_id),
             active_live_small_run_exists=self._has_active_live_small(strategy_version_id),
+            overfitting_gate_passed=gate_clearance.cleared,
+            overfitting_gate_reason="" if gate_clearance.cleared else gate_clearance.reason,
         )
 
     def _count_backtests(self, vid_str: str) -> int:

@@ -49,6 +49,46 @@ def _timeframe_to_bars_per_day(tf: str) -> int:
     return mapping.get(tf, 24)
 
 
+_INTERVAL_MINUTES = {
+    "1m": 1.0,
+    "3m": 3.0,
+    "5m": 5.0,
+    "15m": 15.0,
+    "30m": 30.0,
+    "1h": 60.0,
+    "2h": 120.0,
+    "4h": 240.0,
+    "6h": 360.0,
+    "8h": 480.0,
+    "12h": 720.0,
+    "1d": 1440.0,
+    "1w": 10080.0,
+    "1M": 43200.0,
+}
+
+# Session length in minutes; crypto trades 24/7 and needs no entry.
+_EQUITY_SESSION_MINUTES = {"a_share": 240.0, "hk_stock": 330.0, "us_stock": 390.0}
+_EQUITY_DAYS_PER_YEAR = 252.0
+_CRYPTO_DAYS_PER_YEAR = 365.0
+
+
+def _periods_per_year(timeframe: str, market_kind: str = "") -> float:
+    """Bars per year used to annualize a per-bar statistic.
+
+    A weekly bar has ~52 periods a year and a monthly one ~12, and an equity session is
+    4-6.5 hours rather than 24, so neither may reuse the crypto bars-per-day table.
+    """
+    if timeframe == "1w":
+        return 52.0
+    if timeframe == "1M":
+        return 12.0
+    minutes = _INTERVAL_MINUTES.get(timeframe, 60.0)
+    kind = str(market_kind or "").lower()
+    if kind in _EQUITY_SESSION_MINUTES:
+        return max(1.0, _EQUITY_SESSION_MINUTES[kind] / minutes) * _EQUITY_DAYS_PER_YEAR
+    return (1440.0 / minutes) * _CRYPTO_DAYS_PER_YEAR
+
+
 def _rebalance_bars(timeframe: str, rebalance_interval: str) -> int:
     if timeframe == "1d":
         if rebalance_interval == "1w":
@@ -60,9 +100,22 @@ def _rebalance_bars(timeframe: str, rebalance_interval: str) -> int:
             return 1
         if rebalance_interval == "1M":
             return 4
-    bpd_tf = _timeframe_to_bars_per_day(timeframe)
-    bpd_reb = _timeframe_to_bars_per_day(rebalance_interval)
-    return max(1, round(bpd_tf / max(1, bpd_reb)))
+    tf_min = _INTERVAL_MINUTES.get(timeframe)
+    reb_min = _INTERVAL_MINUTES.get(rebalance_interval)
+    if tf_min is None or reb_min is None:
+        return 1
+    return max(1, round(reb_min / tf_min))
+
+
+def _contribution_pct(pnl: float, net_profit: float) -> float:
+    """Share of the run's net result, signed by the component's own PnL.
+
+    Dividing by the signed net result would flip a loser's sign whenever the run ends in a loss,
+    so a losing symbol would read as a positive contribution.
+    """
+    if abs(net_profit) <= 1e-6:
+        return 0.0
+    return round(pnl / abs(net_profit) * 100.0, 1)
 
 
 def generate_synthetic_universe_ohlcv(
@@ -381,7 +434,7 @@ class UniverseBacktestService:
         mom120_map: dict[str, pd.Series] = {}
         vol60_map: dict[str, pd.Series] = {}
         max20_map: dict[str, pd.Series] = {}
-        ann_factor = math.sqrt(252.0 if timeframe in ("1d", "1w", "1M") else _timeframe_to_bars_per_day(timeframe) * 365.0)
+        ann_factor = math.sqrt(_periods_per_year(timeframe, str(univ.get("market_id") or "")))
         mom_win = min(120, max(10, len(common_index) // 2))
         vol_win = min(60, max(8, len(common_index) // 3))
         max_win = min(20, max(5, len(common_index) // 6))
@@ -702,14 +755,17 @@ class UniverseBacktestService:
         benchmark_return_pct = ((btc_end - btc_start) / btc_start * 100.0) if btc_start > 0 else 0.0
         alpha_pct = total_return_pct - benchmark_return_pct
 
-        # Sharpe & drawdown (use 252 trading days for equities, 365 for crypto)
+        # Sharpe & drawdown (252 trading days for equities, 365 for crypto)
         eq_vals = np.array([p["equity"] for p in equity_curve], dtype=float)
         if len(eq_vals) >= 3:
             rets = np.diff(eq_vals) / np.maximum(eq_vals[:-1], 1e-6)
             std = float(np.std(rets))
             mkt_kind = str(univ.get("market_id") or "").lower()
-            ann_days = 252 if mkt_kind in ("a_share", "us_stock", "hk_stock") else 365
-            sharpe = (float(np.mean(rets)) / std * math.sqrt(_timeframe_to_bars_per_day(timeframe) * ann_days)) if std > 1e-9 else 0.0
+            sharpe = (
+                float(np.mean(rets)) / std * math.sqrt(_periods_per_year(timeframe, mkt_kind))
+                if std > 1e-9
+                else 0.0
+            )
         else:
             sharpe = 0.0
         max_dd_pct = max((p["drawdown"] * 100.0 for p in equity_curve), default=0.0)
@@ -727,7 +783,7 @@ class UniverseBacktestService:
         by_sym: dict[str, list[dict[str, Any]]] = {}
         for t in closed_trades:
             by_sym.setdefault(t["pair"], []).append(t)
-        total_abs_profit = final_equity - initial_capital
+        net_profit = final_equity - initial_capital
         symbol_breakdown: list[dict[str, Any]] = []
         by_sector: dict[str, dict[str, Any]] = {}
         for sym, sym_trades in by_sym.items():
@@ -743,7 +799,7 @@ class UniverseBacktestService:
                 "win_rate": round(s_wins / len(sym_trades) * 100.0, 1),
                 "total_profit": round(s_pnl, 2),
                 "avg_return_pct": round(sum(t["profit_pct"] for t in sym_trades) / len(sym_trades), 2),
-                "contribution_pct": round((s_pnl / total_abs_profit * 100.0) if abs(total_abs_profit) > 1e-6 else 0.0, 1),
+                "contribution_pct": _contribution_pct(s_pnl, net_profit),
             })
             sec_acc = by_sector.setdefault(
                 sec_id,
@@ -774,7 +830,7 @@ class UniverseBacktestService:
                 "wins": sec_acc["wins"],
                 "win_rate": round((sec_acc["wins"] / n_tr) * 100.0, 1) if n_tr else 0.0,
                 "total_profit": round(s_pnl, 2),
-                "contribution_pct": round((s_pnl / total_abs_profit * 100.0) if abs(total_abs_profit) > 1e-6 else 0.0, 1),
+                "contribution_pct": _contribution_pct(s_pnl, net_profit),
             })
         sector_breakdown.sort(key=lambda r: r["total_profit"], reverse=True)
 
@@ -793,7 +849,7 @@ class UniverseBacktestService:
                 "win_rate": round(win_rate, 1),
                 "profit_factor": round(profit_factor, 2) if profit_factor is not None else None,
                 "total_trades": len(closed_trades),
-                "absolute_profit": round(total_abs_profit, 2),
+                "absolute_profit": round(net_profit, 2),
                 "benchmark_return_pct": round(benchmark_return_pct, 2),
                 "alpha_pct": round(alpha_pct, 2),
                 "universe_size": len(all_symbols),

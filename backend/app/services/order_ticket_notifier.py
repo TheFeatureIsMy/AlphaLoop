@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.signal import Signal, SignalPayload
 from app.models.strategy import NotificationRecord
-from app.services.equity_market_data import infer_equity_market
+from app.services.equity_market_data import infer_equity_market, is_equity_symbol
 from app.services.notification_dispatcher import build_app_url, dispatch_notification
 from app.services.providers.base import ProviderCategory
 from app.services.providers.config_service import ProviderConfigService
@@ -105,8 +105,7 @@ def normalize_market_id(market: str | None, symbol: str = "") -> str:
     if raw in ("crypto", "spot", "perp", "futures"):
         return "crypto"
     if symbol:
-        su = symbol.strip().upper()
-        if "/" in su or su.endswith(("USDT", "USDC", "BUSD", "FDUSD", "-PERP")):
+        if not is_equity_symbol(symbol):
             return "crypto"
         eq = infer_equity_market(symbol)
         if eq:
@@ -253,11 +252,13 @@ def _resolve_live_price(symbol: str) -> float:
     except Exception:
         pass
     try:
-        from app.services.equity_market_data import is_equity_symbol
         import app.services.manipulation.data_adapter as da
+        from app.services.market_data import LIVE_QUOTE_MAX_STALE_S
 
         tf = "1d" if is_equity_symbol(symbol) else "15m"
-        candles = da.LiveMarketDataAdapter().get_ohlcv(symbol, tf, limit=2)
+        candles = da.LiveMarketDataAdapter().get_ohlcv(
+            symbol, tf, limit=2, max_stale_s=LIVE_QUOTE_MAX_STALE_S
+        )
         if candles:
             last = candles[-1]
             px = float(last["close"] if isinstance(last, dict) else last.close)

@@ -18,7 +18,7 @@ from app.domain.risk import (
     RiskPolicyVersion,
     StrategyRiskPolicyBinding,
 )
-from app.domain.strategy import StrategyV2, StrategyVersion
+from app.domain.strategy import OverfittingGateEvaluation, StrategyV2, StrategyVersion
 from app.models.dryrun import DryRunRun
 from app.models.strategy import BacktestRun
 from app.services.account_risk_firewall import AccountRiskFirewall
@@ -91,6 +91,21 @@ def _seed_live_small_ready(session) -> tuple[StrategyVersion, CapitalPool]:
         start_date="20260101",
         end_date="20260201",
         initial_capital=10000,
+    ))
+
+    # Passing overfitting gate for version.dsl_hash (required by live_small preconditions)
+    session.add(OverfittingGateEvaluation(
+        strategy_id=version.strategy_id,
+        strategy_version_id=version.id,
+        dsl_hash=version.dsl_hash,
+        passed=True,
+        status="PASSED",
+        verdict="ROBUST",
+        data_source_mode="exchange_live",
+        timeframe="1d",
+        n_trials=16,
+        summary_metrics={"dsr": 0.85, "pbo": 0.20},
+        blocking_reasons=[],
     ))
 
     # Dry-run record with >=72h duration and no failure

@@ -93,8 +93,13 @@ export function extractOrchestrationTrace(run: AIResearchRun | null | undefined)
 
 export function extractMarketSnapshot(run: AIResearchRun | null | undefined): LiveMarketSnapshot | null {
  const live = extractLiveStage(run);
- if (!live?.market_snapshot || typeof live.market_snapshot !== "object") return null;
- return live.market_snapshot;
+ const snap = live?.market_snapshot;
+ if (!snap || typeof snap !== "object") return null;
+ const s = snap as LiveMarketSnapshot;
+ // The backend seeds an all-zero placeholder (incl. vol_ratio 1.0) when every anchor feed failed;
+ // rendering it would present fabricated prices and ratios as measurements.
+ if (!(Number(s.bars) > 0) || !(Number(s.last_close) > 0)) return null;
+ return s;
 }
 
 export function mapBackendStageToStep(stage?: string | null, status?: string | null): number {
@@ -406,7 +411,7 @@ export function LiveReasoningPipeline({
             <span className="flex items-center gap-1.5 font-semibold text-text">
               <Database className="size-3.5 text-bull" /> 实时工具取证账本（{toolCalls.length} 条真实返回）
             </span>
-            <span className="text-bull">REAL TELEMETRY</span>
+            <span className="text-bull">真实遥测</span>
           </div>
           <div className="grid grid-cols-1 gap-1.5 lg:grid-cols-2">
             {toolCalls.map((tc) => (

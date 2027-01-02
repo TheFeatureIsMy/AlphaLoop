@@ -61,6 +61,12 @@ class ShadowWindowService:
 
     def __init__(self) -> None:
         self._windows: dict[str, ShadowWindowSnapshot] = {}
+        self._opened_total = 0
+
+    @property
+    def opened_total(self) -> int:
+        """Windows opened since this instance was created."""
+        return self._opened_total
 
     def open_window(
         self,
@@ -90,6 +96,7 @@ class ShadowWindowService:
             updated_at=now,
         )
         self._windows[window_id] = window
+        self._opened_total += 1
         logger.debug("shadow window opened: %s for %s %s→%s",
                       window_id, symbol, fast_timeframe, slow_timeframe)
         return window

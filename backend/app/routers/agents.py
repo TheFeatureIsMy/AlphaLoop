@@ -441,14 +441,19 @@ def get_runtimes():
 def list_agent_tasks(
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     """Agent task queue — run_agent_task commands from the Command Bus."""
-    commands = list(db.scalars(
+    tenant_id = _tenant_int(tenant_raw)
+    stmt = (
         select(CommandBusCommand)
         .where(CommandBusCommand.command_type == CommandType.RUN_AGENT_TASK.value)
         .order_by(CommandBusCommand.created_at.desc())
         .limit(limit)
-    ).all())
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(CommandBusCommand.tenant_id == tenant_id)
+    commands = list(db.scalars(stmt).all())
     return {
         "state": "healthy",
         "reason_codes": [],
@@ -651,15 +656,24 @@ def run_agent(
 
 
 @router.post("/tasks/{task_id}/cancel")
-def cancel_agent_task(task_id: str, db: Session = Depends(get_db)):
+def cancel_agent_task(
+    task_id: str,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     """Cancel a queued agent task (Command Bus cancel semantics)."""
     try:
         command_id = uuid.UUID(task_id)
     except ValueError:
         raise HTTPException(status_code=422, detail="Invalid task id")
 
+    tenant_id = _tenant_int(tenant_raw)
     cmd = db.get(CommandBusCommand, command_id)
-    if cmd is None or cmd.command_type != CommandType.RUN_AGENT_TASK.value:
+    if (
+        cmd is None
+        or cmd.command_type != CommandType.RUN_AGENT_TASK.value
+        or (tenant_id is not None and cmd.tenant_id != tenant_id)
+    ):
         raise HTTPException(status_code=404, detail="Agent task not found")
 
     bus = CommandBusService(db)

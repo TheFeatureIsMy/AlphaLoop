@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
-    DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event, func, select,
+    Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event, func, select,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy import func, JSON as JSONB
@@ -95,3 +95,54 @@ def _fill_canvas_draft_tenant(mapper, connection, target) -> None:
     target.tenant_id = connection.execute(
         select(StrategyV2.tenant_id).where(StrategyV2.id == target.strategy_id)
     ).scalar()
+
+
+class OverfittingGateEvaluation(UUIDMixin, Base):
+    """Persisted 5-pillar anti-overfitting gate verdict bound to an exact DSL hash.
+
+    Promotion (PAPER_RUNNING -> PAPER_PASSED), live_small preconditions, and live
+    managed deployments all require a passing evaluation matching the strategy's
+    current ``dsl_hash`` so any DSL edit automatically invalidates prior passes.
+    """
+    __tablename__ = "overfitting_gate_evaluations"
+
+    tenant_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    strategy_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("strategies_v2.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    strategy_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("strategy_versions.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    dsl_hash: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="FAILED")
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False, default="OVERFIT_RISK")
+    data_source_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
+    timeframe: Mapped[str] = mapped_column(String(16), nullable=False, default="1d")
+    n_trials: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    summary_metrics: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    blocking_reasons: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    report_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_overfitting_gate_dsl_eval", "dsl_hash", "evaluated_at"),
+        Index("idx_overfitting_gate_ver_eval", "strategy_version_id", "evaluated_at"),
+    )
+
+
+@event.listens_for(OverfittingGateEvaluation, "before_insert")
+def _fill_overfitting_gate_tenant(mapper, connection, target) -> None:
+    if target.tenant_id is not None:
+        return
+    if target.strategy_version_id is not None:
+        target.tenant_id = connection.execute(
+            select(StrategyVersion.tenant_id).where(StrategyVersion.id == target.strategy_version_id)
+        ).scalar()
+    if target.tenant_id is None and target.strategy_id is not None:
+        target.tenant_id = connection.execute(
+            select(StrategyV2.tenant_id).where(StrategyV2.id == target.strategy_id)
+        ).scalar()

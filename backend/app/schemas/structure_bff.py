@@ -34,10 +34,20 @@ class ShadowWindow(BaseModel):
     status: str = "active"
     violation_type: str | None = None
     reason_codes: list[str] = Field(default_factory=list)
+    fast_timeframe: str = ""
+    direction: str = ""
+    fast_candle_count: int = 0
+    fast_candle_max: int = 12
+    filled_ratio: float = 0.0
+    violation_count: int = 0
+    reclaim_count: int = 0
 
 
 class ShadowWindowsResponse(BaseModel):
     state: str = "healthy"
     reason_codes: list[str] = Field(default_factory=list)
     symbol: str = ""
+    # False until this process has opened at least one window, so an empty list is never read as
+    # "the market is calm" when the tracker simply has no history.
+    tracked: bool = False
     windows: list[ShadowWindow] = Field(default_factory=list)

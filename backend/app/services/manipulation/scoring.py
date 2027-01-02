@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+
+from app.services.manipulation.features import PRICE_FEATURE_KEYS
 
 
 @dataclass
@@ -48,6 +49,16 @@ def _risk_level(score: float) -> str:
     return "low"
 
 
+def _measured_avg(
+    features: dict[str, float], weights: tuple[tuple[str, float], ...]
+) -> tuple[float, bool]:
+    """Weighted average over the features that were measured, and whether any of them was."""
+    parts = [(features[key], weight) for key, weight in weights if key in features]
+    if not parts:
+        return 0.0, False
+    return _weighted_avg(parts), True
+
+
 def compute_manipulation_scores(
     features: dict[str, float],
     symbol: str = "",
@@ -57,68 +68,87 @@ def compute_manipulation_scores(
     onchain_features: dict[str, float] | None = None,
     social_features: dict[str, float] | None = None,
 ) -> ManipulationResult:
-    stop_hunt = _weighted_avg([
-        (features.get("wick_ratio_up", 0), 0.3),
-        (features.get("wick_ratio_down", 0), 0.3),
-        (features.get("volume_zscore", 0), 0.2),
-        (features.get("pinbar_score", 0), 0.2),
-    ])
+    stop_hunt, stop_hunt_known = _measured_avg(features, (
+        ("wick_ratio_up", 0.3),
+        ("wick_ratio_down", 0.3),
+        ("volume_zscore", 0.2),
+        ("pinbar_score", 0.2),
+    ))
 
-    pump_dump = _weighted_avg([
-        (features.get("pump_then_dump", 0), 0.5),
-        (features.get("volume_price_divergence", 0), 0.3),
-        (features.get("volume_zscore", 0), 0.2),
-    ])
+    pump_dump, pump_dump_known = _measured_avg(features, (
+        ("pump_then_dump", 0.5),
+        ("volume_price_divergence", 0.3),
+        ("volume_zscore", 0.2),
+    ))
 
-    liquidity_trap = _weighted_avg([
-        (features.get("price_range_spike", 0), 0.4),
-        (features.get("volume_zscore", 0), 0.3),
-        (features.get("dump_then_recover", 0), 0.3),
-    ])
+    liquidity_trap, liquidity_trap_known = _measured_avg(features, (
+        ("price_range_spike", 0.4),
+        ("volume_zscore", 0.3),
+        ("dump_then_recover", 0.3),
+    ))
 
     cm = cross_market_features or {}
     ob = orderbook_features or {}
     oc = onchain_features or {}
     sc = social_features or {}
 
-    funding_squeeze = cm.get("cross_market_squeeze_score", 0.0)
-    holder_conc = _weighted_avg([
-        (oc.get("holder_concentration_score", 0.0), 0.50),
-        (oc.get("holder_concentration_delta", 0.0), 0.20),
-        (oc.get("exchange_inflow_zscore", 0.0), 0.20),
-        (oc.get("whale_activity_score", 0.0), 0.10),
-    ]) if oc else 0.0
-
-    components: list[tuple[float, float]] = [
-        (stop_hunt, 0.30 if not cm else 0.22),
-        (pump_dump, 0.30 if not cm else 0.22),
-        (liquidity_trap, 0.25 if not cm else 0.18),
+    squeeze_known = "cross_market_squeeze_score" in cm
+    funding_squeeze = cm.get("cross_market_squeeze_score", 0.0) if squeeze_known else 0.0
+    # Only the components that were actually measured take part: an unmeasured component must not
+    # dilute the average towards a calm reading.
+    holder_parts = [
+        (oc[key], weight)
+        for key, weight in (
+            ("holder_concentration_score", 0.50),
+            ("holder_concentration_delta", 0.20),
+            ("exchange_inflow_zscore", 0.20),
+            ("whale_activity_score", 0.10),
+        )
+        if key in oc
     ]
-    if cm:
-        components.append((funding_squeeze, 0.25))
-    if oc:
-        components.append((holder_conc, 0.15))
-    if ob and ob.get("spoof_score", 0) > 0:
-        components.append((ob.get("spoof_score", 0), 0.10))
+    holder_known = bool(holder_parts)
+    holder_conc = _weighted_avg(holder_parts) if holder_known else 0.0
+    spoof_known = "spoof_score" in ob
 
+    price_weight = 0.22 if squeeze_known else 0.30
+    trap_weight = 0.18 if squeeze_known else 0.25
+    components: list[tuple[float, float]] = []
+    if stop_hunt_known:
+        components.append((stop_hunt, price_weight))
+    if pump_dump_known:
+        components.append((pump_dump, price_weight))
+    if liquidity_trap_known:
+        components.append((liquidity_trap, trap_weight))
+    if squeeze_known:
+        components.append((funding_squeeze, 0.25))
+    if holder_known:
+        components.append((holder_conc, 0.15))
+    # A measured spoof score of 0 is a real reading and takes no part, exactly as before.
+    if spoof_known and ob["spoof_score"] > 0:
+        components.append((ob["spoof_score"], 0.10))
+
+    assessed = bool(components)
     overall = _weighted_avg(components)
-    risk = _risk_level(overall)
+    risk = _risk_level(overall) if assessed else "unassessed"
 
     reasons = []
-    if stop_hunt > 60:
+    if stop_hunt_known and stop_hunt > 60:
         reasons.append(f"stop_hunt elevated ({stop_hunt:.0f})")
-    if pump_dump > 60:
+    if pump_dump_known and pump_dump > 60:
         reasons.append(f"pump_dump pattern detected ({pump_dump:.0f})")
-    if liquidity_trap > 60:
+    if liquidity_trap_known and liquidity_trap > 60:
         reasons.append(f"liquidity trap signals ({liquidity_trap:.0f})")
-    if funding_squeeze > 50:
+    if squeeze_known and funding_squeeze > 50:
         reasons.append(f"cross-market squeeze detected ({funding_squeeze:.0f})")
-    if holder_conc > 50:
+    if holder_known and holder_conc > 50:
         reasons.append(f"on-chain holder concentration elevated ({holder_conc:.0f})")
-    if ob.get("spoof_score", 0) > 50:
+    if spoof_known and ob["spoof_score"] > 50:
         reasons.append(f"orderbook spoofing elevated ({ob['spoof_score']:.0f})")
     if not reasons:
-        reasons.append("no significant manipulation signals")
+        reasons.append(
+            "no significant manipulation signals" if assessed
+            else "no manipulation layer could be measured"
+        )
 
     return ManipulationResult(
         symbol=symbol,
@@ -133,10 +163,20 @@ def compute_manipulation_scores(
         features=features,
         reasoning="; ".join(reasons),
         data_quality={
-            "layer_a": True,
+            "layer_a": any(key in features for key in PRICE_FEATURE_KEYS),
             "layer_b": bool(ob),
             "layer_c": bool(oc),
             "layer_d": bool(sc),
             "layer_e": bool(cm),
+            # Component-level measurement flags; `component_flags` marks rows that carry them, so a
+            # row persisted before they existed keeps its old reading instead of looking unmeasured.
+            "component_flags": True,
+            "stop_hunt": stop_hunt_known,
+            "pump_dump": pump_dump_known,
+            "liquidity_trap": liquidity_trap_known,
+            "holder_concentration": holder_known,
+            "funding_squeeze": squeeze_known,
+            "spoofing": spoof_known,
+            "assessed": assessed,
         },
     )

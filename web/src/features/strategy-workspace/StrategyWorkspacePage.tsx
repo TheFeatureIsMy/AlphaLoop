@@ -5,7 +5,6 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
-  Cpu,
   Flame,
   Plus,
   Sparkles,
@@ -22,13 +21,11 @@ import {
   useStrategyWorkspace,
 } from "@/lib/hooks";
 import { getSectorMeta, useMarketScope } from "@/lib/market";
-import { countPassedReadinessChecks } from "@/lib/readinessStatus";
-import type { ReadinessCheck } from "@/lib/types";
+import { countPassedReadinessSummary } from "@/lib/readinessStatus";
 import { useThesisStore } from "@/lib/thesisStore";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
-import { EmptyState } from "@/components/shell/EmptyState";
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { Skeleton } from "@/components/shell/Skeleton";
 import { VoltButton } from "@/components/shell/VoltButton";
@@ -1090,6 +1087,42 @@ function PaneLoader() {
   );
 }
 
+function BlueprintGallery({
+  onPick,
+}: {
+  onPick: (tpl: (typeof STARTER_TEMPLATES)[number]) => void;
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      {STARTER_TEMPLATES.map((tpl) => (
+        <button
+          key={tpl.id}
+          type="button"
+          onClick={() => onPick(tpl)}
+          className="group flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-5 text-left shadow-card transition-all hover:border-border-hover hover:shadow-elevated"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold", tpl.riskTone)}>
+                {tpl.risk}
+              </span>
+              <span className="text-[11.5px] font-medium text-text-3">{tpl.tag}</span>
+            </div>
+            <div className="mt-3 font-display text-[16px] font-bold text-text group-hover:text-accent-text">
+              {tpl.name}
+            </div>
+            <div className="mt-1.5 text-[13px] leading-relaxed text-text-2">{tpl.desc}</div>
+          </div>
+          <div className="flex items-center justify-between border-t border-border pt-3 text-[12.5px] font-semibold text-accent-text">
+            <span>克隆并进入研究台</span>
+            <ChevronRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+          </div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function resolveInitialPane(params: URLSearchParams): FactoryPane {
   const viewParam = params.get("view");
   const tabParam = params.get("tab");
@@ -1346,12 +1379,7 @@ export default function StrategyWorkspacePage() {
   const workspaceBindings = (ws?.bindings ?? []) as WorkspaceBindingItem[];
   const workspaceActivities = (ws?.activity ?? []) as WorkspaceActivityItem[];
   const readiness = ws?.readiness as Record<string, unknown> | undefined;
-  const readinessChecks = Array.isArray(readiness?.checks)
-    ? (readiness.checks as ReadinessCheck[])
-    : undefined;
-  const { passed: readinessPassed, total: readinessTotal } = readinessChecks
-    ? countPassedReadinessChecks(readinessChecks)
-    : { passed: Number(readiness?.passed_count ?? 0), total: Number(readiness?.total ?? 11) };
+  const { passed: readinessPassed, total: readinessTotal } = countPassedReadinessSummary(readiness);
 
   const selectPaneClean = (pane: FactoryPane) => {
     setActivePane(pane);
@@ -1381,6 +1409,13 @@ export default function StrategyWorkspacePage() {
     const next = new URLSearchParams(searchParams);
     next.delete("keyword");
     setSearchParams(next, { replace: true });
+  };
+
+  const pickBlueprint = (tpl: (typeof STARTER_TEMPLATES)[number]) => {
+    setTemplateId(tpl.id);
+    setShowTemplatePicker(true);
+    setNewName(tpl.name);
+    setShowNew(true);
   };
 
   const handleDuplicate = (s: StrategyCardBrief) => {
@@ -1549,25 +1584,19 @@ export default function StrategyWorkspacePage() {
                 <Skeleton className="h-64" />
               </div>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center p-8">
-                <EmptyState
-                  icon={<Cpu />}
-                  title="创建你的第一个量化策略"
-                  description="用自然语言生成策略规则，或从精选蓝图一键克隆并运行历史回测。"
-                  action={
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <VoltButton size="md" variant="primary" icon={<Plus />} onClick={() => setShowNew(true)}>
-                        新建策略
-                      </VoltButton>
-                      <VoltButton size="md" variant="secondary" icon={<Sparkles />} onClick={() => setShowAIBuilder(true)}>
-                        AI 生成策略
-                      </VoltButton>
-                      <VoltButton size="md" variant="ghost" onClick={() => selectPaneClean("blueprints")}>
-                        浏览蓝图库
-                      </VoltButton>
-                    </div>
-                  }
-                />
+              <div className="min-h-0 flex-1 overflow-y-auto p-5 lg:p-6">
+                <div className="border-b border-border pb-5">
+                  <h2 className="font-display text-[20px] font-bold tracking-tight text-text">
+                    创建你的第一个量化策略
+                  </h2>
+                  <p className="mt-1 text-[13px] text-text-2">
+                    用自然语言生成策略规则，或从下方精选蓝图一键克隆并运行历史回测。
+                  </p>
+                </div>
+
+                <div className="mt-5">
+                  <BlueprintGallery onPick={pickBlueprint} />
+                </div>
               </div>
             )}
           </>
@@ -1600,37 +1629,8 @@ export default function StrategyWorkspacePage() {
               </div>
             </div>
 
-            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-              {STARTER_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => {
-                    setTemplateId(tpl.id);
-                    setShowTemplatePicker(true);
-                    setNewName(tpl.name);
-                    setShowNew(true);
-                  }}
-                  className="group flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-5 text-left shadow-card transition-all hover:border-border-hover hover:shadow-elevated"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold", tpl.riskTone)}>
-                        {tpl.risk}
-                      </span>
-                      <span className="text-[11.5px] font-medium text-text-3">{tpl.tag}</span>
-                    </div>
-                    <div className="mt-3 font-display text-[16px] font-bold text-text group-hover:text-accent-text">
-                      {tpl.name}
-                    </div>
-                    <div className="mt-1.5 text-[13px] leading-relaxed text-text-2">{tpl.desc}</div>
-                  </div>
-                  <div className="flex items-center justify-between border-t border-border pt-3 text-[12.5px] font-semibold text-accent-text">
-                    <span>克隆并进入研究台</span>
-                    <ChevronRight className="size-4 transition-transform group-hover:translate-x-0.5" />
-                  </div>
-                </button>
-              ))}
+            <div className="mt-5">
+              <BlueprintGallery onPick={pickBlueprint} />
             </div>
           </div>
         )}
@@ -1647,10 +1647,11 @@ export default function StrategyWorkspacePage() {
         {/* PANE 5: ACCOUNT-WIDE ATTRIBUTION & EVOLUTION */}
         {activePane === "evolve" && (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-5">
-              <div className="font-display text-[15px] font-bold text-text">全局归因与影子进化</div>
+            <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-card px-5 py-2">
+              <div className="whitespace-nowrap font-display text-[15px] font-bold text-text">全局归因与影子进化</div>
               <SpringPillTabs
                 size="sm"
+                className="max-w-full flex-wrap"
                 items={[
                   { id: "clusters", label: "失败聚类与补丁" },
                   { id: "shadow", label: "影子对比与升级" },

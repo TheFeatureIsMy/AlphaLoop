@@ -26,6 +26,7 @@ import { useQueries } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { MARKET_LIST, useMarketScope } from "@/lib/market";
 import { statusTone } from "@/lib/statusTone";
+import { formatSignedPct, signedTone } from "@/lib/format";
 import type { StrategyGroup } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
@@ -37,7 +38,7 @@ export type FactoryPane = "catalog" | "strategy" | "groups" | "blueprints" | "ru
 
 interface WorkspaceMini {
   versions?: Array<{ version_no?: number }>;
-  recent_backtests?: Array<{ total_return?: number | null }>;
+  recent_backtests?: Array<{ status?: string | null; total_return?: number | null }>;
 }
 
 /**
@@ -143,7 +144,9 @@ export function FactoryTopBar({
     const map = new Map<string, number | null>();
     strategies.slice(0, 40).forEach((s, i) => {
       const ws = previews[i]?.data;
-      const ret = ws?.recent_backtests?.[0]?.total_return;
+      // A run that has not completed carries no metrics, so only a completed run can report
+      // a return.
+      const ret = ws?.recent_backtests?.find((b) => b.status === "completed")?.total_return;
       map.set(s.id, ret != null ? Number(ret) : null);
     });
     return map;
@@ -229,9 +232,17 @@ export function FactoryTopBar({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {ret != null ? (
-              <span className={cn("tnum font-mono text-[11.5px] font-bold", ret >= 0 ? "text-bull" : "text-bear")}>
-                {ret >= 0 ? "+" : ""}
-                {ret.toFixed(1)}%
+              <span
+                className={cn(
+                  "tnum font-mono text-[11.5px] font-bold",
+                  signedTone(ret, 1) === "bull"
+                    ? "text-bull"
+                    : signedTone(ret, 1) === "bear"
+                      ? "text-bear"
+                      : "text-text-2"
+                )}
+              >
+                {formatSignedPct(ret, 1)}
               </span>
             ) : (
               <span className="text-[11px] text-text-3">未测</span>
@@ -291,16 +302,16 @@ export function FactoryTopBar({
           </span>
         </button>
 
-        <span className="select-none text-border-hover">/</span>
+        <span className="select-none text-text-3">/</span>
 
         <div ref={menuRef} className="relative min-w-0">
           <button
             type="button"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((v) => !v)}
-            title="快速切换策略 (⌘J)"
+            title={activeStrategy ? `${activeStrategy.name} · 快速切换策略 (⌘J)` : "快速切换策略 (⌘J)"}
             className={cn(
-              "flex h-8 max-w-[180px] items-center gap-1.5 rounded-[8px] border px-2 text-left transition-colors xl:max-w-[220px] 2xl:max-w-[280px]",
+              "flex h-8 max-w-[200px] min-w-0 items-center gap-1.5 rounded-[8px] border px-2 text-left transition-colors xl:max-w-[320px] 2xl:max-w-[400px]",
               activePane === "strategy"
                 ? "border-border bg-surface/75 hover:border-border-hover hover:bg-surface"
                 : "border-transparent bg-transparent hover:border-border hover:bg-surface/60",
@@ -325,16 +336,19 @@ export function FactoryTopBar({
                   <span
                     className={cn(
                       "tnum hidden shrink-0 font-mono text-[11.5px] font-bold sm:inline",
-                      activeRet >= 0 ? "text-bull" : "text-bear",
+                      signedTone(activeRet, 1) === "bull"
+                        ? "text-bull"
+                        : signedTone(activeRet, 1) === "bear"
+                          ? "text-bear"
+                          : "text-text-2",
                     )}
                   >
-                    {activeRet >= 0 ? "+" : ""}
-                    {activeRet.toFixed(1)}%
+                    {formatSignedPct(activeRet, 1)}
                   </span>
                 )}
               </>
             ) : (
-              <span className="font-display text-[13.5px] font-semibold text-text-2">切换策略</span>
+              <span className="truncate font-display text-[13.5px] font-semibold text-text-2">切换策略</span>
             )}
             <ChevronDown className={cn("size-3.5 shrink-0 text-text-3 transition-transform", menuOpen && "rotate-180")} />
           </button>
@@ -484,7 +498,7 @@ export function FactoryTopBar({
       </div>
 
       {/* CENTER: Single-Row Compact Horizontal Workspace Utility Links (Never Wraps to 2 Rows) */}
-      <nav aria-label="策略工坊视图" className="hidden min-w-0 items-center gap-0.5 overflow-x-auto lg:flex">
+      <nav aria-label="策略工坊视图" className="hidden shrink-0 items-center gap-0.5 overflow-x-auto lg:flex">
         {navTools.map((tool) => {
           const Icon = tool.icon;
           const active = activePane === tool.id;
@@ -629,10 +643,11 @@ export function FactoryTopBar({
         <button
           type="button"
           onClick={onNewStrategy}
-          className="quant-btn-primary inline-flex h-8 items-center gap-1.5 rounded-[8px] px-3.5 text-[12px] font-bold"
+          aria-label="新建策略"
+          className="quant-btn-primary inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 text-[12px] font-bold sm:px-3.5"
         >
           <Plus className="size-3.5" />
-          新建策略
+          <span className="hidden sm:inline">新建策略</span>
         </button>
       </div>
     </header>

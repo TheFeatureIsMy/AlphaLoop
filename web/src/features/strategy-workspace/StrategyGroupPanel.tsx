@@ -33,6 +33,7 @@ import {
   useUpdateStrategyGroupMember,
 } from "@/lib/hooks";
 import { useToast } from "@/lib/toast";
+import { formatAmount, formatDrawdownPct, formatPct, formatSignedPct, formatStatusCn, numOrNull, signedTone } from "@/lib/format";
 import type {
   CompareModesResponse,
   EquityCompareResponse,
@@ -68,6 +69,25 @@ const ROLE_OPTIONS: Array<{ value: StrategyGroupRoleKey; label: string }> = [
   { value: "satellite", label: "Satellite 卫星" },
   { value: "custom", label: "Custom" },
 ];
+
+const REGIME_LABELS: Record<string, string> = {
+  BULL: "进攻档",
+  RANGE: "均衡档",
+  BEAR: "防御档",
+};
+
+/** An audit row stores the enum; the reader needs the same wording the selector offers. */
+const RUN_KIND_LABELS: Record<string, string> = {
+  preview: "预览",
+  compare: "模式对比",
+  paper: "模拟运行",
+  live: "实盘",
+};
+
+const allocationLabel = (mode: string): string =>
+  MODE_OPTIONS.find((m) => m.value === mode)?.label ?? mode;
+const regimeLabel = (regime: string): string => REGIME_LABELS[regime.toUpperCase()] ?? regime;
+const runKindLabel = (mode: string): string => RUN_KIND_LABELS[mode.toLowerCase()] ?? mode;
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
 
@@ -126,9 +146,8 @@ function GroupEquityChart({ series }: { series: EquityCurvePoint[] }) {
                 />
                 <span>{s.label}</span>
                 {pctVal != null && (
-                  <strong className={cn("font-mono", pctVal >= 0 ? "text-text" : "text-bear")}>
-                    {pctVal >= 0 ? "+" : ""}
-                    {pctVal.toFixed(1)}%
+                  <strong className={cn("font-mono", signedTone(pctVal, 1) === "bear" ? "text-bear" : "text-text")}>
+                    {formatSignedPct(pctVal, 1)}
                   </strong>
                 )}
               </span>
@@ -345,7 +364,7 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
             {groups.map((g) => {
               const selected = active?.id === g.id;
               const modeMeta = MODE_OPTIONS.find((m) => m.value === g.allocation_mode);
-              const savedPct = Number(g.latest_run?.metrics_summary?.netting_saved_pct ?? 0);
+              const savedPct = numOrNull(g.latest_run?.metrics_summary?.netting_saved_pct);
               return (
                 <button
                   key={g.id}
@@ -383,7 +402,9 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
                     </div>
                     <div>
                       <div className="text-text-3">轧差省费</div>
-                      <div className="mt-0.5 font-display font-bold text-bull">{savedPct.toFixed(1)}%</div>
+                      <div className={cn("mt-0.5 font-display font-bold", savedPct != null ? "text-bull" : "text-text-3")}>
+                        {savedPct != null ? `${savedPct.toFixed(1)}%` : "—"}
+                      </div>
                     </div>
                   </div>
                 </button>
@@ -743,10 +764,10 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-bull">
                       <ShieldCheck className="size-3.5" />
-                      Command Bus 已入队 · {dispatchResult.mode}
+                      Command Bus 已入队 · {runKindLabel(dispatchResult.mode)}
                     </span>
                     <span className="font-mono text-[11px] text-text-2">
-                      {dispatchResult.deduplicated ? "幂等去重命中" : "新建任务"} · {dispatchResult.status}
+                      {dispatchResult.deduplicated ? "幂等去重命中" : "新建任务"} · {formatStatusCn(dispatchResult.status)}
                     </span>
                   </div>
                   <div className="font-mono text-[11px] text-text-2">
@@ -801,15 +822,31 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
                         {equityResult.mode_metrics.map((m) => (
                           <tr key={m.allocation_mode}>
                             <td className="px-3 py-1.5 text-text">{m.label}</td>
-                            <td className={cn("px-3 py-1.5 font-semibold", m.total_return_pct >= 0 ? "text-bull" : "text-bear")}>
-                              {m.total_return_pct >= 0 ? "+" : ""}{m.total_return_pct.toFixed(2)}%
+                            <td
+                              className={cn(
+                                "px-3 py-1.5 font-semibold",
+                                signedTone(m.total_return_pct, 2) === "bull"
+                                  ? "text-bull"
+                                  : signedTone(m.total_return_pct, 2) === "bear"
+                                    ? "text-bear"
+                                    : "text-text-2"
+                              )}
+                            >
+                              {formatSignedPct(m.total_return_pct, 2)}
                             </td>
-                            <td className="px-3 py-1.5 text-text-2">{m.cagr_pct.toFixed(2)}%</td>
-                            <td className="px-3 py-1.5 text-bear">{m.max_drawdown_pct.toFixed(2)}%</td>
-                            <td className="px-3 py-1.5 text-text">{m.sharpe.toFixed(2)}</td>
-                            <td className="px-3 py-1.5 text-text-2">{m.avg_exposure_pct.toFixed(1)}%</td>
-                            <td className="px-3 py-1.5 text-text-2">{m.turnover_x_per_year.toFixed(1)}x</td>
-                            <td className="px-3 py-1.5 text-bull">{m.netting_saved_pct.toFixed(1)}%</td>
+                            <td className="px-3 py-1.5 text-text-2">{formatPct(m.cagr_pct, 2)}</td>
+                            <td
+                              className={cn(
+                                "px-3 py-1.5",
+                                signedTone(-Math.abs(m.max_drawdown_pct), 2) === "bear" ? "text-bear" : "text-text-2"
+                              )}
+                            >
+                              {formatDrawdownPct(m.max_drawdown_pct, 2)}
+                            </td>
+                            <td className="px-3 py-1.5 text-text">{formatAmount(m.sharpe, "", 2)}</td>
+                            <td className="px-3 py-1.5 text-text-2">{formatPct(m.avg_exposure_pct, 1)}</td>
+                            <td className="px-3 py-1.5 text-text-2">{formatAmount(m.turnover_x_per_year, "", 1)}x</td>
+                            <td className="px-3 py-1.5 text-bull">{formatPct(m.netting_saved_pct, 1)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -822,7 +859,7 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
                 <VoltCard className="space-y-3 p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-accent-text">
-                      轧差预览 · {previewResult.allocation_mode}
+                      轧差预览 · {allocationLabel(previewResult.allocation_mode)}
                     </span>
                     <span className="font-mono text-[11px] text-text-2">
                       净敞口 {pct(previewResult.net_exposure_total)} · 现金保留 {pct(previewResult.cash_reserve)} · 省费 {previewResult.netting_saved_pct.toFixed(1)}%
@@ -864,7 +901,7 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
                 <VoltCard className="space-y-3 p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-text-2">
-                      4 模式对比 · 宏观态 {compareResult.macro_regime}
+                      4 模式对比 · 宏观态 {regimeLabel(compareResult.macro_regime)}
                     </span>
                     <span className="font-mono text-[11px] text-text-3">
                       基准 {compareResult.resolved_benchmark_symbol ?? "—"}
@@ -910,10 +947,19 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
                         {recentRuns.map((r) => (
                           <tr key={r.id}>
                             <td className="px-3 py-1.5 text-text-2">{r.as_of}</td>
-                            <td className="px-3 py-1.5 text-accent-text">{r.mode}</td>
-                            <td className="px-3 py-1.5 text-text">{r.allocation_mode}</td>
-                            <td className={cn("px-3 py-1.5 font-semibold", r.status === "blocked" ? "text-bear" : "text-bull")}>
-                              {r.status}
+                            <td className="px-3 py-1.5 text-accent-text">{runKindLabel(r.mode)}</td>
+                            <td className="px-3 py-1.5 text-text">{allocationLabel(r.allocation_mode)}</td>
+                            <td
+                              className={cn(
+                                "px-3 py-1.5 font-semibold",
+                                r.status === "blocked" || r.status === "failed"
+                                  ? "text-bear"
+                                  : r.status === "completed"
+                                    ? "text-bull"
+                                    : "text-text-2"
+                              )}
+                            >
+                              {formatStatusCn(r.status)}
                             </td>
                             <td className="px-3 py-1.5 text-text-3">{r.created_by}</td>
                           </tr>
@@ -1012,13 +1058,13 @@ export function StrategyGroupPanel({ strategies }: { strategies: StrategyOption[
           onClose={() => setConfirmDispatch(false)}
           tone="amber"
           title="确认派发 Paper 组合调仓"
-          subtitle={`将通过 Command Bus 为「${active.name}」派发当前模式 (${active.allocation_mode}) 下的净额调仓命令。`}
+          subtitle={`将通过 Command Bus 为「${active.name}」派发当前模式（${allocationLabel(active.allocation_mode)}）下的净额调仓命令。`}
         >
           <div className="space-y-3">
             <div className="rounded-xl border border-border bg-surface p-3.5 font-mono text-[12px] text-text-2">
-              调度模式：<span className="font-semibold text-text">{active.allocation_mode}</span>
+              调度模式：<span className="font-semibold text-text">{allocationLabel(active.allocation_mode)}</span>
               <br />
-              宏观状态：<span className="font-semibold text-text">{previewRegime}</span>
+              宏观状态：<span className="font-semibold text-text">{regimeLabel(previewRegime)}</span>
               <br />
               启用成员：<span className="font-semibold text-text">{active.members.filter((m) => m.enabled).length} / {active.members.length} 腿</span>
             </div>

@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+> **Direction (2027-01-02+): single-user personal cross-market platform (Crypto / US Equities / FX / Polymarket); NautilusTrader is the sole target backtest & execution engine; Freqtrade & multi-tenant SaaS are frozen.** See `docs/superpowers/specs/2027-01-02-nautilus-first-two-layer-architecture-design.md` and `AGENTS.md`.
+
 ## Commands
 
 ### Backend (backend/)

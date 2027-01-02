@@ -165,7 +165,14 @@ class TradeIntentService:
         position_sizing = dsl.get("position_sizing", {})
 
         # Layer 1: DSL position_pct
-        dsl_pct = position_sizing.get("position_pct", intent.requested_position_pct)
+        requested_pct = intent.requested_position_pct
+        dsl_pct = position_sizing.get("position_pct", requested_pct)
+        # risk_checks is a JSON column: a Numeric attribute reloads as Decimal, which the JSON
+        # serializer rejects and which cannot be mixed with floats in the clip arithmetic.
+        if dsl_pct is not None:
+            dsl_pct = float(dsl_pct)
+        if requested_pct is not None:
+            requested_pct = float(requested_pct)
 
         # Layer 2: Risk policy limit
         risk_policy_pct = self._get_risk_policy_limit(intent)
@@ -186,7 +193,7 @@ class TradeIntentService:
             "capital_pool_pct": capital_pool_pct,
             "freqtrade_limit_pct": freqtrade_limit_pct,
             "final_pct": final_pct,
-            "requested": intent.requested_position_pct,
+            "requested": requested_pct,
         }
         codes: list[str] = []
 
@@ -271,7 +278,9 @@ class TradeIntentService:
             symbol=intent.symbol,
             side=intent.side,
             order_type="market",
-            amount=decision.final_position_pct,
+            # A percentage of equity is not a quantity, and no price or equity is
+            # available here to convert it, so the quantity stays unmeasured.
+            amount=None,
             status="pending",
             opened_at=now,
         )
@@ -290,7 +299,7 @@ class TradeIntentService:
                 "trade_intent_id": str(intent.id),
                 "symbol": intent.symbol,
                 "side": intent.side,
-                "amount": float(decision.final_position_pct),
+                "final_position_pct": float(decision.final_position_pct),
             },
         )
 

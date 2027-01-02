@@ -210,7 +210,7 @@ export function PlatformObservatoryPage() {
   return (
     <div className="w-full space-y-4 px-5 py-4 xl:px-7 2xl:px-8">
       <PageHeader
-        eyebrow="SUPERADMIN PLATFORM OBSERVATORY"
+        eyebrow="超级管理员 · 平台观测台"
         title="平台用户在线状态、功能使用与异常日志"
         subtitle="超级管理员专属视角：实时掌握所有受邀用户的在线活跃度、各模块使用热度与前后端报错（严格脱敏，绝不记录或展示任何用户密钥与持仓隐私）。"
         trailing={

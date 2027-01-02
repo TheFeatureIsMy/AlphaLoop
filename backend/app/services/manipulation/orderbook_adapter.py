@@ -18,6 +18,9 @@ class OrderbookSnapshot:
     spoof_pattern_count: int = 0      # large orders placed then cancelled quickly
     liquidity_void_depth: float = 0.0 # largest gap in orderbook (% from mid)
     data_quality: float = 0.80
+    # Fields the producer never published for this instant; they keep their numeric defaults but
+    # must not be read as measurements.
+    unmeasured: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()

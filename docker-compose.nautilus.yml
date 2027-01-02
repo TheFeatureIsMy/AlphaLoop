@@ -1,15 +1,18 @@
-# Per-Tenant Isolated NautilusTrader Sidecar Overlay
+# Personal Cross-Market NautilusTrader Sidecar v2 (Crypto + IBKR US Equities/FX + Polymarket CLOB)
 # Usage:
-#   TENANT_ID=1 NAUTILUS_SIDECAR_SECRET=<32-byte-hex> \
-#   ALPHALOOP_CONTROL_PLANE_URL=https://api.alphaloop.example.com \
+#   NAUTILUS_SIDECAR_SECRET=<32-byte-hex> \
+#   ALPHALOOP_CONTROL_PLANE_URL=http://api:8000 \
 #   docker compose -f docker-compose.nautilus.yml up -d --build
+#
+# Optional IBKR Gateway profile (for US Equities & FX IDEALPRO):
+#   docker compose -f docker-compose.nautilus.yml --profile ibkr up -d --build
 
 services:
   nautilus-sidecar:
     build:
       context: ./sidecar/nautilus
       dockerfile: Dockerfile
-    container_name: alphaloop-nautilus-t${TENANT_ID:-1}
+    container_name: alphaloop-nautilus
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -18,23 +21,53 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "2.0"
-          memory: 2G
+          cpus: "4.0"
+          memory: 4G
     environment:
       TENANT_ID: "${TENANT_ID:-1}"
       NAUTILUS_SIDECAR_SECRET: "${NAUTILUS_SIDECAR_SECRET:?NAUTILUS_SIDECAR_SECRET is required}"
       ALPHALOOP_CONTROL_PLANE_URL: "${ALPHALOOP_CONTROL_PLANE_URL:-http://api:8000}"
+      NAUTILUS_CATALOG_DIR: "/var/lib/nautilus/catalog"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
-      # Exchange credentials for this single isolated tenant ONLY (trade-only, IP-whitelisted, no withdraw)
+      # Crypto CEX/DEX credentials (trade-only, IP-whitelisted, no withdraw; never stored in main DB)
+      BINANCE_API_KEY: "${BINANCE_API_KEY:-}"
+      BINANCE_API_SECRET: "${BINANCE_API_SECRET:-}"
       OKX_API_KEY: "${OKX_API_KEY:-}"
       OKX_API_SECRET: "${OKX_API_SECRET:-}"
       OKX_API_PASSPHRASE: "${OKX_API_PASSPHRASE:-}"
-      BINANCE_API_KEY: "${BINANCE_API_KEY:-}"
-      BINANCE_API_SECRET: "${BINANCE_API_SECRET:-}"
+      BYBIT_API_KEY: "${BYBIT_API_KEY:-}"
+      BYBIT_API_SECRET: "${BYBIT_API_SECRET:-}"
+      HYPERLIQUID_PK: "${HYPERLIQUID_PK:-}"
+      # Polymarket CLOB (isolated Polygon signing key + L2 CLOB credentials)
+      POLYMARKET_PK: "${POLYMARKET_PK:-}"
+      POLYMARKET_API_KEY: "${POLYMARKET_API_KEY:-}"
+      POLYMARKET_API_SECRET: "${POLYMARKET_API_SECRET:-}"
+      POLYMARKET_PASSPHRASE: "${POLYMARKET_PASSPHRASE:-}"
+      # Interactive Brokers (US Equities / FX IDEALPRO / Futures / Options)
+      IBKR_HOST: "${IBKR_HOST:-ib-gateway}"
+      IBKR_PORT: "${IBKR_PORT:-4002}"
+      IBKR_CLIENT_ID: "${IBKR_CLIENT_ID:-1}"
     ports:
       - "127.0.0.1:${NAUTILUS_PORT:-8900}:8900"
     volumes:
-      - nautilus_tenant_data:/var/lib/nautilus/strategies
+      - nautilus_strategy_data:/var/lib/nautilus/strategies
+      - nautilus_parquet_catalog:/var/lib/nautilus/catalog
+      - ./nautilus_strategies:/app/nautilus_strategies:ro
+
+  ib-gateway:
+    profiles: ["ibkr"]
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    container_name: alphaloop-ib-gateway
+    restart: unless-stopped
+    environment:
+      TWS_USERID: "${IBKR_USERID:-}"
+      TWS_PASSWORD: "${IBKR_PASSWORD:-}"
+      TRADING_MODE: "${IBKR_TRADING_MODE:-paper}"
+      TWS_ACCEPT_INCOMING: "accept"
+      READ_ONLY_API: "${IBKR_READ_ONLY:-no}"
+    ports:
+      - "127.0.0.1:4002:4002"
 
 volumes:
-  nautilus_tenant_data:
+  nautilus_strategy_data:
+  nautilus_parquet_catalog:

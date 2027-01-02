@@ -30,7 +30,14 @@ class LiveMarketDataAdapter(MarketDataAdapter):
             self._market = MarketDataService()
         return self._market
 
-    def get_ohlcv(self, symbol: str, timeframe: str, limit: int = 100) -> list[dict[str, Any]]:
+    def get_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 100,
+        *,
+        max_stale_s: float | None = None,
+    ) -> list[dict[str, Any]]:
         import asyncio
         import concurrent.futures
         from app.services.equity_market_data import is_equity_symbol
@@ -40,7 +47,11 @@ class LiveMarketDataAdapter(MarketDataAdapter):
             raise RuntimeError("ccxt not installed — live market data unavailable")
 
         def _fetch() -> list[dict[str, Any]]:
-            return asyncio.run(market.get_ohlcv(symbol, timeframe=timeframe, limit=limit))
+            return asyncio.run(
+                market.get_ohlcv(
+                    symbol, timeframe=timeframe, limit=limit, max_stale_s=max_stale_s
+                )
+            )
 
         try:
             asyncio.get_running_loop()

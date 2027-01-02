@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.scanner import MarketUniverseSnapshot
+from app.services.equity_market_data import snapshot_source_mode
 from app.services.sector_catalog import enrich_items_with_sector, resolve_symbol_sector
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,15 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _published_float(val: Any) -> float | None:
+    """The number the upstream ticker actually published, or None when it published none."""
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def normalize_ccxt_tickers(
     raw_tickers: dict[str, dict[str, Any]],
     *,
@@ -111,18 +121,40 @@ def normalize_ccxt_tickers(
         bid = _safe_float(t.get("bid"), last)
         ask = _safe_float(t.get("ask"), last)
         spread_bps = ((ask - bid) / last * 10_000.0) if (ask > 0 and bid > 0 and ask >= bid) else 0.0
-        quote_vol = _safe_float(t.get("quoteVolume"))
+        # Without a published two-sided book both sides fall back to `last`, so the 0.0 above is a
+        # placeholder, not a measured perfectly-tight book.
+        published_bid = _published_float(t.get("bid"))
+        published_ask = _published_float(t.get("ask"))
+        spread_known = (
+            published_bid is not None
+            and published_bid > 0
+            and published_ask is not None
+            and published_ask > 0
+            and published_ask >= published_bid
+        )
+        published_quote_vol = _published_float(t.get("quoteVolume"))
+        published_base_vol = _published_float(t.get("baseVolume"))
+        quote_vol = published_quote_vol if published_quote_vol is not None else 0.0
+        # Unknown only when the ticker published neither turnover field; the 0.0 below is then
+        # a placeholder, not a measured zero.
+        volume_known = published_quote_vol is not None or published_base_vol is not None
         if quote_vol <= 0:
-            base_vol = _safe_float(t.get("baseVolume"))
+            base_vol = published_base_vol if published_base_vol is not None else 0.0
             quote_vol = base_vol * last
         high_24h = _safe_float(t.get("high"), last)
         low_24h = _safe_float(t.get("low"), last)
         range_24h_pct = ((high_24h - low_24h) / low_24h * 100.0) if low_24h > 0 else 0.0
-        change_pct = _safe_float(t.get("percentage"))
+        # A ticker that published neither `percentage` nor an `open` has no 24h change; the
+        # 0.0 below is a placeholder for the scoring maths, flagged so no surface shows it as
+        # a measured flat day.
+        published_pct = _published_float(t.get("percentage"))
+        change_pct = published_pct if published_pct is not None else 0.0
+        change_known = published_pct is not None
         if change_pct == 0.0:
-            open_p = _safe_float(t.get("open"))
-            if open_p > 0:
+            open_p = _published_float(t.get("open"))
+            if open_p is not None and open_p > 0:
                 change_pct = (last - open_p) / open_p * 100.0
+                change_known = True
 
         compact_sym = f"{base}{quote}"
         fr = funding.get(symbol)
@@ -142,9 +174,12 @@ def normalize_ccxt_tickers(
             "bid": round(bid, 8),
             "ask": round(ask, 8),
             "spread_bps": round(spread_bps, 2),
+            "spread_bps_known": spread_known,
             "change_24h_pct": round(change_pct, 4),
+            "change_24h_known": change_known,
             "range_24h_pct": round(range_24h_pct, 4),
             "quote_volume_24h": round(quote_vol, 2),
+            "quote_volume_24h_known": volume_known,
             "funding_rate": round(float(fr), 6) if fr is not None else None,
             "volume_ratio": round(max(0.2, min(8.0, 1.0 + abs(change_pct) / 4.5 + range_24h_pct / 15.0)), 2),
             "ts": int(t.get("timestamp") or time.time() * 1000),
@@ -245,6 +280,9 @@ def build_offline_benchmark_universe(
                 "funding_rate": fr,
                 "volume_ratio": vol_ratio,
                 "ts": now_ms,
+                # Deterministic seed values, not measurements: a caller that mixes these rows into
+                # a live payload must be able to tell them apart.
+                "offline_benchmark": True,
             })
         return rows
 
@@ -342,11 +380,12 @@ class MarketSnapshotService:
         market_id: str = "crypto",
         exchange: str = "binance",
         source_mode: str = "live_exchange",
+        captured_at: float | None = None,
     ) -> None:
         import json
 
         key = self.cache_key(market_id, exchange)
-        now = time.time()
+        now = captured_at if captured_at is not None else time.time()
         _SNAPSHOT_CACHE[key] = (now, items, source_mode)
         r = _get_redis()
         if r is not None:
@@ -407,84 +446,139 @@ class MarketSnapshotService:
             return json.loads(resp.read().decode("utf-8"))
 
     def _fetch_binance_rest_tickers(self) -> list[dict[str, Any]]:
-        """Lightweight REST fetch combining Binance Futures (USDT-M Perps) + Spot (zero CCXT RAM spike)."""
+        """Lightweight REST fetch combining Binance Futures (USDT-M Perps) + Spot (zero CCXT RAM spike).
+
+        The four upstream payloads are independent, so they are fetched concurrently.
+        Run back to back they took 22-30s on a normal network, which starved the
+        WebSocket tick pusher for longer than the client's 30s quote-freshness window.
+        """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        def _pull_premium() -> Any:
+            try:
+                return self._rest_get_json("https://fapi.binance.com/fapi/v1/premiumIndex", timeout=6.0)
+            except Exception as exc:
+                logger.debug("Binance premiumIndex fetch skipped: %s", exc)
+                return None
+
+        def _pull_spot() -> Any:
+            """Race the two spot mirrors and keep the first usable payload.
+
+            ``data-api.binance.vision`` is the geo-safe mirror but measured 4x slower
+            (22s vs 5s for the same 3779 rows), and a slow bulk download is what starves
+            the WebSocket quote pusher.
+            """
+            urls = (
+                "https://api.binance.com/api/v3/ticker/24hr",
+                "https://data-api.binance.vision/api/v3/ticker/24hr",
+            )
+
+            def _one(url: str) -> Any:
+                try:
+                    rows = self._rest_get_json(url, timeout=12.0)
+                    return rows if isinstance(rows, list) and rows else None
+                except Exception as exc:
+                    logger.debug("Binance Spot ticker fetch skipped (%s): %s", url, exc)
+                    return None
+
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                futures = [pool.submit(_one, url) for url in urls]
+                rows = None
+                for fut in as_completed(futures):
+                    rows = fut.result()
+                    if rows:
+                        break
+            finally:
+                # The losing mirror keeps downloading in the background; waiting for it
+                # would put the slow path back on the critical path.
+                pool.shutdown(wait=False, cancel_futures=True)
+            return rows
+
+        def _pull_perp_allowlist() -> set[str]:
+            try:
+                from app.services.apex_monster_engine import fetch_binance_crypto_perp_symbols_sync
+
+                return fetch_binance_crypto_perp_symbols_sync() or set()
+            except Exception as exc:
+                logger.debug("Binance fapi crypto-perp allowlist skipped: %s", exc)
+                return set()
+
+        def _pull_fapi() -> Any:
+            try:
+                return self._rest_get_json("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout=8.0)
+            except Exception as exc:
+                logger.debug("Binance FAPI 24h ticker fetch skipped: %s", exc)
+                return None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            fut_premium = pool.submit(_pull_premium)
+            fut_spot = pool.submit(_pull_spot)
+            fut_allowlist = pool.submit(_pull_perp_allowlist)
+            fut_fapi = pool.submit(_pull_fapi)
+            prem = fut_premium.result()
+            spot_rows = fut_spot.result()
+            crypto_perp_set = fut_allowlist.result()
+            fapi_rows = fut_fapi.result()
+
         raw_tickers: dict[str, dict[str, Any]] = {}
         funding_map: dict[str, float] = {}
 
         # 1. Funding rates from Binance Futures premiumIndex
-        try:
-            prem = self._rest_get_json("https://fapi.binance.com/fapi/v1/premiumIndex", timeout=6.0)
-            if isinstance(prem, list):
-                for row in prem:
-                    sym = row.get("symbol")
-                    fr = row.get("lastFundingRate")
-                    if sym and fr is not None:
-                        try:
-                            funding_map[str(sym).upper()] = float(fr)
-                        except (TypeError, ValueError):
-                            pass
-        except Exception as exc:
-            logger.debug("Binance premiumIndex fetch skipped: %s", exc)
+        if isinstance(prem, list):
+            for row in prem:
+                sym = row.get("symbol")
+                fr = row.get("lastFundingRate")
+                if sym and fr is not None:
+                    try:
+                        funding_map[str(sym).upper()] = float(fr)
+                    except (TypeError, ValueError):
+                        pass
 
         # 2. Binance Spot 24h tickers (base layer)
-        for spot_url in (
-            "https://data-api.binance.vision/api/v3/ticker/24hr",
-            "https://api.binance.com/api/v3/ticker/24hr",
-        ):
-            try:
-                rows = self._rest_get_json(spot_url, timeout=8.0)
-                if isinstance(rows, list) and rows:
-                    for r in rows:
-                        sym = str(r.get("symbol") or "").upper()
-                        if not sym.endswith("USDT") or len(sym) <= 4:
-                            continue
-                        pair = f"{sym[:-4]}/USDT"
-                        raw_tickers[pair] = {
-                            "last": _safe_float(r.get("lastPrice")),
-                            "bid": _safe_float(r.get("bidPrice")),
-                            "ask": _safe_float(r.get("askPrice")),
-                            "high": _safe_float(r.get("highPrice")),
-                            "low": _safe_float(r.get("lowPrice")),
-                            "percentage": _safe_float(r.get("priceChangePercent")),
-                            "quoteVolume": _safe_float(r.get("quoteVolume")),
-                            "timestamp": int(r.get("closeTime") or time.time() * 1000),
-                        }
-                    break
-            except Exception as exc:
-                logger.debug("Binance Spot ticker fetch skipped (%s): %s", spot_url, exc)
+        if isinstance(spot_rows, list):
+            for r in spot_rows:
+                sym = str(r.get("symbol") or "").upper()
+                if not sym.endswith("USDT") or len(sym) <= 4:
+                    continue
+                pair = f"{sym[:-4]}/USDT"
+                raw_tickers[pair] = {
+                    "last": _safe_float(r.get("lastPrice")),
+                    "bid": _safe_float(r.get("bidPrice")),
+                    "ask": _safe_float(r.get("askPrice")),
+                    "high": _safe_float(r.get("highPrice")),
+                    "low": _safe_float(r.get("lowPrice")),
+                    "percentage": _safe_float(r.get("priceChangePercent")),
+                    "quoteVolume": _safe_float(r.get("quoteVolume")),
+                    "timestamp": int(r.get("closeTime") or time.time() * 1000),
+                }
 
         # 3. Binance Futures 24h tickers (strictly pure Crypto COIN perpetuals — exclude TradFi stock/commodity perps)
-        try:
-            from app.services.apex_monster_engine import fetch_binance_crypto_perp_symbols_sync
-
-            crypto_perp_set = fetch_binance_crypto_perp_symbols_sync()
-            fapi_rows = self._rest_get_json("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout=8.0)
-            if isinstance(fapi_rows, list) and fapi_rows:
-                for r in fapi_rows:
-                    sym = str(r.get("symbol") or "").upper()
-                    if not sym.endswith("USDT") or len(sym) <= 4:
-                        continue
-                    if crypto_perp_set and sym not in crypto_perp_set:
-                        continue
-                    pair = f"{sym[:-4]}/USDT"
-                    last = _safe_float(r.get("lastPrice"))
-                    if last <= 0:
-                        continue
-                    if sym not in funding_map:
-                        funding_map[sym] = 0.0
-                    existing = raw_tickers.get(pair) or {}
-                    raw_tickers[pair] = {
-                        "last": last,
-                        "bid": existing.get("bid") or last,
-                        "ask": existing.get("ask") or last,
-                        "high": _safe_float(r.get("highPrice")),
-                        "low": _safe_float(r.get("lowPrice")),
-                        "percentage": _safe_float(r.get("priceChangePercent")),
-                        "quoteVolume": _safe_float(r.get("quoteVolume")),
-                        "timestamp": int(r.get("closeTime") or time.time() * 1000),
-                    }
-        except Exception as exc:
-            logger.debug("Binance FAPI 24h ticker fetch skipped: %s", exc)
+        if isinstance(fapi_rows, list):
+            for r in fapi_rows:
+                sym = str(r.get("symbol") or "").upper()
+                if not sym.endswith("USDT") or len(sym) <= 4:
+                    continue
+                if crypto_perp_set and sym not in crypto_perp_set:
+                    continue
+                pair = f"{sym[:-4]}/USDT"
+                last = _safe_float(r.get("lastPrice"))
+                if last <= 0:
+                    continue
+                if sym not in funding_map:
+                    funding_map[sym] = 0.0
+                existing = raw_tickers.get(pair) or {}
+                raw_tickers[pair] = {
+                    "last": last,
+                    # An absent spot book stays absent so the normalizer flags the spread as unmeasured.
+                    "bid": existing.get("bid") or None,
+                    "ask": existing.get("ask") or None,
+                    "high": _safe_float(r.get("highPrice")),
+                    "low": _safe_float(r.get("lowPrice")),
+                    "percentage": _safe_float(r.get("priceChangePercent")),
+                    "quoteVolume": _safe_float(r.get("quoteVolume")),
+                    "timestamp": int(r.get("closeTime") or time.time() * 1000),
+                }
 
         if not raw_tickers:
             return []
@@ -523,8 +617,9 @@ class MarketSnapshotService:
             pair = f"{base}/USDT"
             raw_tickers[pair] = {
                 "last": last,
-                "bid": _safe_float(r.get("bidPx")) or last,
-                "ask": _safe_float(r.get("askPx")) or last,
+                # An absent quote stays absent so the normalizer flags the spread as unmeasured.
+                "bid": _safe_float(r.get("bidPx")) or None,
+                "ask": _safe_float(r.get("askPx")) or None,
                 "high": _safe_float(r.get("high24h")) or last,
                 "low": _safe_float(r.get("low24h")) or last,
                 "percentage": pct,
@@ -632,7 +727,7 @@ class MarketSnapshotService:
                                 sub,
                                 market_id=eq_mkt,
                                 exchange=exchange,
-                                source_mode="live_exchange",
+                                source_mode=snapshot_source_mode(sub),
                             )
                     return live_equities
             except Exception as exc:
@@ -672,18 +767,19 @@ class MarketSnapshotService:
                 )
                 if live_parts:
                     _FAILED_FETCH_UNTIL.pop(cache_k, None)
+                    live_mode = snapshot_source_mode(live_parts)
                     self.set_cached_snapshot(
                         live_parts,
                         market_id=market_id,
                         exchange=used_exchange,
-                        source_mode="live_exchange",
+                        source_mode=live_mode,
                     )
                     if used_exchange != exchange:
                         self.set_cached_snapshot(
                             live_parts,
                             market_id=market_id,
                             exchange=exchange,
-                            source_mode="live_exchange",
+                            source_mode=live_mode,
                         )
                 else:
                     _FAILED_FETCH_UNTIL[cache_k] = time.time() + 45.0
@@ -731,7 +827,7 @@ class MarketSnapshotService:
 
             if live_parts:
                 items = live_parts
-                mode = "live_exchange"
+                mode = snapshot_source_mode(items)
                 ts = time.time()
                 exchange = used_exchange
                 _FAILED_FETCH_UNTIL.pop(cache_k, None)
@@ -747,9 +843,18 @@ class MarketSnapshotService:
             if db_items:
                 items = db_items
                 mode = "cached_snapshot"
-                ts = time.time()
-                self.set_cached_snapshot(items, market_id=market_id, exchange=exchange, source_mode=mode)
+                # The rows carry the capture time of the persisted snapshot; stamping `now` here
+                # would report a stale replay as freshly updated.
+                ts = float(db_items[0].get("ts") or 0) / 1000.0 or None
+                self.set_cached_snapshot(
+                    items,
+                    market_id=market_id,
+                    exchange=exchange,
+                    source_mode=mode,
+                    captured_at=ts,
+                )
 
+        contains_offline_benchmark = False
         if not items and allow_offline_benchmark:
             items = build_offline_benchmark_universe(
                 market_id=market_id,
@@ -758,6 +863,7 @@ class MarketSnapshotService:
             )
             mode = "offline_benchmark"
             ts = time.time()
+            contains_offline_benchmark = True
         elif items and market_id == "all" and allow_offline_benchmark:
             present = {str(it.get("market_id") or "crypto") for it in items}
             missing = [m for m in ("crypto", "a_share", "us_stock", "hk_stock") if m not in present]
@@ -766,17 +872,34 @@ class MarketSnapshotService:
                 for m in missing:
                     merged.extend(build_offline_benchmark_universe(market_id=m, exchange=exchange, quote_asset=quote_asset))
                 items = merged
+                # Measured rows now sit next to deterministic seed rows, so the payload can no
+                # longer be described as a live exchange snapshot.
+                mode = "mixed"
+                contains_offline_benchmark = True
 
         return {
             "market_id": market_id,
             "exchange": exchange,
             "source_mode": mode,
+            "contains_offline_benchmark": contains_offline_benchmark,
             "updated_at": datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts else None,
             "items": enrich_items_with_sector(items),
         }
 
     def persist_snapshot(self, db: Session, items: list[dict[str, Any]], *, limit: int = 100) -> int:
-        ranked = sorted(items, key=lambda x: _safe_float(x.get("quote_volume_24h")), reverse=True)[:limit]
+        # The table has no column for "unknown", so an unmeasured row cannot be stored without
+        # its placeholder 0.0 becoming a claim: a flat day, a zero-turnover market or a perfectly
+        # tight book. A row the upstream could not measure is therefore not persisted at all.
+        measured = [
+            row
+            for row in items
+            if row.get("change_24h_known") is not False
+            and row.get("quote_volume_24h_known") is not False
+            and row.get("spread_bps_known") is not False
+            and _safe_float(row.get("price")) > 0
+            and _safe_float(row.get("quote_volume_24h")) > 0
+        ]
+        ranked = sorted(measured, key=lambda x: _safe_float(x.get("quote_volume_24h")), reverse=True)[:limit]
         now = datetime.now(timezone.utc)
         for row in ranked:
             db.add(
@@ -846,12 +969,19 @@ class MarketSnapshotService:
                 "base_asset": r.symbol.split("/", 1)[0] if "/" in r.symbol else r.symbol,
                 "quote_asset": r.quote_asset,
                 "price": r.price,
-                "bid": r.price,
-                "ask": r.price,
+                # The table stores no book and no high/low, so a replayed row has neither. It used
+                # to stand `price` in for both sides and invent a range from the 24h change, which
+                # claimed a zero-spread book and a range that was never observed.
+                "bid": None,
+                "ask": None,
+                "bid_ask_known": False,
                 "spread_bps": r.spread_bps,
+                "spread_bps_known": r.spread_bps > 0,
                 "change_24h_pct": r.change_24h_pct,
-                "range_24h_pct": max(abs(r.change_24h_pct), 1.5),
+                "range_24h_pct": None,
+                "range_24h_pct_known": False,
                 "quote_volume_24h": r.quote_volume_24h,
+                "quote_volume_24h_known": r.quote_volume_24h > 0,
                 "funding_rate": r.funding_rate,
                 "volume_ratio": r.volume_ratio,
                 "ts": int(latest_ts.timestamp() * 1000) if latest_ts else int(time.time() * 1000),

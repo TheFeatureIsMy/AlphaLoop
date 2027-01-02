@@ -55,6 +55,7 @@ services:
       - "8000:8000"
     volumes:
       - ./backend:/app
+      - ./nautilus_strategies:/app/nautilus_strategies:ro
       - ./freqtrade/user_data:/freqtrade/user_data
     environment:
       # Defaults to the owner for compatibility; set to alphaloop_app after the

@@ -28,9 +28,12 @@ class RiskStateResponse(BaseModel):
     allowed: bool
     decision: str
     reason_code: str
-    daily_pnl: float
-    weekly_pnl: float
-    consecutive_losses: int
+    # None = never recorded / unknown. Unknown is never reported as 0.0.
+    daily_pnl: Optional[float] = None
+    weekly_pnl: Optional[float] = None
+    consecutive_losses: Optional[int] = None
+    # Account equity the loss fractions are measured against (None when unknown).
+    equity: Optional[float] = None
 
 
 class KillSwitchRequest(BaseModel):

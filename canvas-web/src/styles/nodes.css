@@ -1,9 +1,11 @@
 /* Canvas node visuals — ProofAlpha aligned.
-   Compact 188px tabular cards with category dot header. No glow, no uppercase.
+   Compact tabular cards with category dot header. No glow, no uppercase.
+   Titles and values wrap instead of truncating: a clipped value reads as a
+   different number than the strategy declares.
    Spec ref: docs/superpowers/specs/2026-06-17-strategy-workbench-canvas-first-design.md §4.3 */
 
 .pa-node {
-  width: 188px;
+  width: 208px;
   background: var(--pa-card);
   border: 1px solid var(--pa-border);
   border-radius: var(--pa-radius-md);
@@ -42,7 +44,8 @@
 .pa-node-header {
   display: flex;
   align-items: center;
-  gap: var(--pa-space-2);
+  flex-wrap: wrap;
+  gap: 2px var(--pa-space-2);
   padding: 8px 12px;
   border-bottom: 1px solid var(--pa-border);
 }
@@ -54,21 +57,14 @@
   flex-shrink: 0;
 }
 
-.pa-node-type {
-  font-size: 10px;
-  color: var(--pa-text-muted);
-  font-weight: 500;
-}
-
 .pa-node-title {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   color: var(--pa-text-primary);
   font-weight: 500;
   letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .pa-node-body {
@@ -92,9 +88,7 @@
   font-family: var(--pa-font-mono);
   font-variant-numeric: tabular-nums;
   text-align: right;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .pa-node-error {

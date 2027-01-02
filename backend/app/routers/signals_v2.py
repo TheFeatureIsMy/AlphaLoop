@@ -267,7 +267,7 @@ async def create_signal(
     except Exception:
         pass
     db.commit()
-    return signal
+    return svc.to_summary(signal)
 
 
 @router.get("", response_model=list[SignalSummary])
@@ -283,11 +283,13 @@ def list_signals(
     db: Session = Depends(get_db),
 ):
     svc = SignalService(db)
-    return svc.list_signals(
+    signals = svc.list_signals(
         source_type=source_type, symbol=symbol, direction=direction,
         status=status, risk_level=risk_level, days=days,
         limit=limit, offset=offset,
     )
+    # One batched payload read for the whole page (no N+1).
+    return svc.to_summaries(signals)
 
 
 @router.get("/{signal_id}", response_model=SignalView)
@@ -307,7 +309,7 @@ def transition_signal(signal_id: uuid.UUID, body: SignalTransitionRequest, db: S
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     db.commit()
-    return signal
+    return svc.to_summary(signal)
 
 
 @router.post("/{signal_id}/archive", response_model=SignalSummary)
@@ -318,7 +320,7 @@ def archive_signal(signal_id: uuid.UUID, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     db.commit()
-    return signal
+    return svc.to_summary(signal)
 
 
 @router.post("/{signal_id}/publish-to-strategy", status_code=201)
@@ -350,7 +352,7 @@ def observe_paper(
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     db.commit()
-    return signal
+    return svc.to_summary(signal)
 
 
 @router.post("/{signal_id}/close-paper")
@@ -358,11 +360,13 @@ def close_paper_position(
     signal_id: uuid.UUID,
     body: ClosePaperRequest | None = None,
     db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
 ):
     svc = PaperSignalService(db)
     try:
         pos = svc.close_position(
             signal_id,
+            tenant_id=_tenant_int(tenant_raw),
             exit_price=body.exit_price if body else None,
             reason=body.reason if body else "manual_close",
         )
@@ -376,6 +380,9 @@ def close_paper_position(
 def conflict_check(body: SignalConflictCheckRequest, db: Session = Depends(get_db)):
     svc = SignalService(db)
     result = svc.conflict_check(body.symbol, body.direction)
+    conflicts = result.get("conflicting_signals") or []
+    if conflicts:
+        result = {**result, "conflicting_signals": svc.to_summaries(list(conflicts))}
     return result
 
 

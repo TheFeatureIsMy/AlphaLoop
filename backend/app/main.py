@@ -12,6 +12,7 @@ from app.database.models_registry import register_all_models
 from app.logging import setup_logging
 from app.middleware import (
     ErrorHandlerMiddleware,
+    NonFiniteJsonGuard,
     RateLimitMiddleware,
     RequestLoggerMiddleware,
     SecurityHeadersMiddleware,
@@ -36,6 +37,8 @@ from app.routers import market_structure_bff, failure_clustering_bff
 from app.routers import workflow
 from app.routers import trading
 from app.routers import trace
+from app.routers import depth
+from app.routers import trades_tape
 from app.routers import state_leases, canvas
 from app.routers import agents as agents_router_module
 from app.routers.admin.execution_profile import router as admin_execution_profile_router
@@ -132,6 +135,8 @@ app.add_middleware(
 # CORS headers on 401), but outside the routers.
 app.add_middleware(AuthMiddleware)
 app.add_middleware(RequestLoggerMiddleware)
+# Inside CORS so a browser can read the 422, outside auth so a malformed body costs nothing.
+app.add_middleware(NonFiniteJsonGuard)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -218,6 +223,8 @@ app.include_router(shadow_strategy.router)
 app.include_router(workflow.router)
 app.include_router(trading.router)
 app.include_router(trace.router)
+app.include_router(depth.router)
+app.include_router(trades_tape.router)
 app.include_router(state_leases.router)
 app.include_router(canvas.router)
 app.include_router(agents_router_module.router)
@@ -240,6 +247,10 @@ app.include_router(risk_lookup_router)
 # AlphaLoop V3 unified platform (managed DSL deployments, R-sizer, journal, alerts-v2, robustness)
 from app.routers import v3_platform as v3_platform_router_module
 app.include_router(v3_platform_router_module.router)
+
+# P1 #4 + P1 #5: Polymarket event-probability edge vertical & Daily Decision Card
+from app.routers import polymarket_and_daily_card as polymarket_daily_card_router_module
+app.include_router(polymarket_daily_card_router_module.router)
 
 # Superadmin Platform Observatory & Frontend Crash/Error Beacon
 from app.routers import platform_observatory as platform_observatory_router_module

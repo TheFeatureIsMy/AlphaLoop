@@ -4,8 +4,8 @@ import type {
   SignalInputData, IndicatorConditionData, FilterData,
   PositionSizingData, RiskPolicyData, ExecutionOutputData,
   StructureDefenseData, AccountRiskData, MTFGuardNodeData, MTFGuardEdgeData,
-  MTFGuardRuleDSL,
 } from '../types'
+import { cloneDsl } from './clone'
 
 let idCounter = 0
 function nextId(): string {
@@ -16,9 +16,15 @@ export function resetIdCounter() {
   idCounter = 0
 }
 
+const RANGE_OPERATORS = ['between', 'not_between']
+
 /**
  * Convert any DSL version to React Flow graph.
  * Accepts both v2.5 RulePackageDSL and v3.0 RulePackageDSLV3.
+ *
+ * Every node keeps a verbatim copy of the DSL fragment it was built from
+ * (`sourceDsl` / `sourceRule` / `sourceGuard`) so that `graphToDsl` can rebuild
+ * the package without dropping the fields the canvas does not model.
  */
 export function dslToGraph(dsl: AnyRulePackageDSL): { nodes: Node[]; edges: Edge[] } {
   if (dsl.schema_version === '3.0') {
@@ -27,7 +33,7 @@ export function dslToGraph(dsl: AnyRulePackageDSL): { nodes: Node[]; edges: Edge
   return dslV25ToGraph(dsl as RulePackageDSL)
 }
 
-// ─── v2.5 converter (unchanged logic) ────────────────────────────────
+// ─── v2.5 converter ─────────────────────────────────────────────────
 
 function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
   resetIdCounter()
@@ -50,7 +56,8 @@ function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
     data: {
       entryLogic: dsl.entry.logic,
       exitLogic: dsl.exit.logic,
-      schemaVersion: '2.5',
+      schemaVersion: dsl.schema_version,
+      sourceDsl: cloneDsl(dsl),
     } satisfies ExecutionOutputData,
   })
 
@@ -109,6 +116,7 @@ function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
     position: { x: 550, y: Math.max(yFilter, yExit) + 30 },
     data: {
       type: 'fixed_pct',
+      mode: 'position_pct',
       positionPct: dsl.position_sizing.position_pct,
     } satisfies PositionSizingData,
   })
@@ -122,6 +130,7 @@ function dslV25ToGraph(dsl: RulePackageDSL): { nodes: Node[]; edges: Edge[] } {
   const riskData: RiskPolicyData = {
     stoploss: dsl.risk.stoploss,
     maxOpenTrades: dsl.risk.max_open_trades,
+    schemaVersion: dsl.schema_version,
   }
   if (dsl.risk.trailing_stop != null) riskData.trailingStop = dsl.risk.trailing_stop
   if (dsl.risk.trailing_stop_positive != null) riskData.trailingStopPositive = dsl.risk.trailing_stop_positive
@@ -171,7 +180,8 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
     data: {
       entryLogic: dsl.entry_logic.logic,
       exitLogic: dsl.exit_logic.logic,
-      schemaVersion: '3.0',
+      schemaVersion: dsl.schema_version,
+      sourceDsl: cloneDsl(dsl),
     } satisfies ExecutionOutputData,
   })
 
@@ -226,7 +236,7 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
     yFilter += 140
   }
 
-  // Position sizing
+  // Position policy — `risk_per_trade` is not a position size, so the node says so.
   const sizingId = nextId()
   nodes.push({
     id: sizingId,
@@ -234,7 +244,9 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
     position: { x: 550, y: Math.max(yFilter, yExit) + 30 },
     data: {
       type: 'fixed_pct',
+      mode: 'risk_per_trade',
       positionPct: dsl.position_policy.risk_per_trade,
+      maxPositionPct: dsl.position_policy.max_position_pct,
     } satisfies PositionSizingData,
   })
   edges.push({
@@ -243,7 +255,7 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
     sourceHandle: 'sizing', targetHandle: 'sizing',
   })
 
-  // Risk policy (from stop_policy)
+  // Stop policy — v3 has no `max_open_trades`, so the node must not invent one.
   const riskId = nextId()
   nodes.push({
     id: riskId,
@@ -251,7 +263,8 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
     position: { x: 550, y: Math.max(yFilter, yExit) + 180 },
     data: {
       stoploss: -dsl.stop_policy.fallback_stop_pct,
-      maxOpenTrades: 1,
+      schemaVersion: dsl.schema_version,
+      stopMode: dsl.stop_policy.mode,
     } satisfies RiskPolicyData,
   })
   edges.push({
@@ -260,18 +273,22 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
     sourceHandle: 'risk', targetHandle: 'risk',
   })
 
-  // Structure defense placeholder (from stop_policy.mode if structural)
+  // v3-only nodes continue the sizing/risk column so their edges reach the output
+  // without crossing the condition column.
+  //
+  // Structure defense — only when the stop policy really is structure driven. Any
+  // other mode (including one the backend does not accept) is left alone so that
+  // saving cannot rewrite `stop_policy.mode`.
   let yExtra = Math.max(yFilter, yExit) + 340
-  if (dsl.stop_policy.mode === 'structure_based' || dsl.stop_policy.priority?.includes('structure')) {
+  const priority = dsl.stop_policy.priority ?? []
+  const structureDriven = dsl.stop_policy.mode === 'structure_invalidated'
+  if (structureDriven && priority.length > 0) {
     const sdId = nextId()
     nodes.push({
       id: sdId,
       type: 'structureDefense',
-      position: { x: 150, y: yExtra },
-      data: {
-        structures: dsl.stop_policy.priority ?? ['order_block'],
-        minStructureScore: 70,
-      } satisfies StructureDefenseData,
+      position: { x: 550, y: yExtra },
+      data: { structures: [...priority] } satisfies StructureDefenseData,
     })
     edges.push({
       id: `e_${sdId}_${outputId}`,
@@ -286,7 +303,7 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
   nodes.push({
     id: arId,
     type: 'accountRisk',
-    position: { x: 150, y: yExtra },
+    position: { x: 550, y: yExtra },
     data: {
       maxDailyLoss: dsl.account_risk_policy.max_daily_loss,
       maxWeeklyLoss: dsl.account_risk_policy.max_weekly_loss,
@@ -305,6 +322,8 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
   const mtfGuards = dsl.mtf_guards ?? []
   for (const guard of mtfGuards) {
     const guardNodeId = nextId()
+    const shadowWindow = guard.shadow_window ?? {}
+    const violationPolicy = guard.violation_policy ?? {}
     const guardData: MTFGuardNodeData = {
       guardId: guard.guard_id,
       name: guard.name,
@@ -314,23 +333,24 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
       targetNode: guard.target_node,
       structureType: guard.structure_type,
       shadowWindow: {
-        mode: guard.shadow_window.mode,
-        maxFastCandles: guard.shadow_window.max_fast_candles,
-        allowLowTfTouch: guard.shadow_window.allow_low_tf_touch,
-        allowLowTfUpdateFilledRatio: guard.shadow_window.allow_low_tf_update_filled_ratio,
+        mode: shadowWindow.mode as string,
+        maxFastCandles: shadowWindow.max_fast_candles as number,
+        allowLowTfTouch: shadowWindow.allow_low_tf_touch as boolean,
+        allowLowTfUpdateFilledRatio: shadowWindow.allow_low_tf_update_filled_ratio as boolean,
       },
       violationPolicy: {
-        temporaryViolation: guard.violation_policy.temporary_violation,
-        reclaimPending: guard.violation_policy.reclaim_pending,
-        confirmedReclaim: guard.violation_policy.confirmed_reclaim,
-        confirmedBreak: guard.violation_policy.confirmed_break,
+        temporaryViolation: violationPolicy.temporary_violation as string,
+        reclaimPending: violationPolicy.reclaim_pending as string,
+        confirmedReclaim: violationPolicy.confirmed_reclaim as string,
+        confirmedBreak: violationPolicy.confirmed_break as string,
       },
+      sourceGuard: cloneDsl(guard),
     }
 
     nodes.push({
       id: guardNodeId,
       type: 'mtfGuard',
-      position: { x: 350, y: yExtra },
+      position: { x: 550, y: yExtra },
       data: guardData,
     })
 
@@ -371,42 +391,56 @@ function dslV3ToGraph(dsl: RulePackageDSLV3): { nodes: Node[]; edges: Edge[] } {
 // ─── Shared helpers ──────────────────────────────────────────────────
 
 function ruleToConditionData(rule: DSLRule): IndicatorConditionData {
-  if (rule.type === 'indicator_cross') {
-    return {
-      ruleType: 'indicator_cross',
-      indicator: rule.indicator ?? 'ema',
-      params: (rule.params ?? {}) as Record<string, number>,
-      operator: 'crosses_above',
-      crossIndicator: rule.cross_indicator,
-      crossParams: (rule.cross_params ?? {}) as Record<string, number>,
-      direction: (rule.direction as 'crosses_above' | 'crosses_below') ?? 'crosses_above',
-    }
-  }
   const data: IndicatorConditionData = {
-    ruleType: 'indicator_threshold',
-    indicator: rule.indicator ?? 'rsi',
-    params: (rule.params ?? {}) as Record<string, number>,
-    operator: rule.operator ?? '>',
+    ruleType: rule.type,
+    sourceRule: cloneDsl(rule),
   }
-  if (['between', 'not_between'].includes(rule.operator ?? '')) {
-    data.minValue = rule.min_value
-    data.maxValue = rule.max_value
-  } else {
-    data.value = rule.value
+
+  if (rule.type === 'indicator_cross') {
+    data.indicator = rule.indicator
+    if (rule.params != null) data.params = rule.params as Record<string, number>
+    data.crossIndicator = rule.cross_indicator
+    if (rule.cross_params != null) data.crossParams = rule.cross_params as Record<string, number>
+    data.direction = (rule.direction as 'crosses_above' | 'crosses_below') ?? 'crosses_above'
+    return data
   }
+
+  if (rule.type === 'indicator_threshold') {
+    data.indicator = rule.indicator
+    if (rule.params != null) data.params = rule.params as Record<string, number>
+    data.operator = rule.operator
+    if (RANGE_OPERATORS.includes(rule.operator ?? '')) {
+      data.minValue = rule.min_value
+      data.maxValue = rule.max_value
+    } else {
+      data.value = rule.value
+    }
+    if (rule.rhs_indicator != null) data.rhsIndicator = rule.rhs_indicator
+    if (rule.rhs_params != null) data.rhsParams = rule.rhs_params as Record<string, number>
+    return data
+  }
+
+  // Rule types the canvas cannot edit: show what the node can render and never
+  // invent an indicator or operator the strategy does not declare.
+  if (rule.indicator != null) data.indicator = rule.indicator
+  if (rule.params != null) data.params = rule.params as Record<string, number>
+  if (rule.operator != null) data.operator = rule.operator
+  if (rule.value != null) data.value = rule.value
   return data
 }
 
 function ruleToFilterData(rule: DSLRule): FilterData {
-  const data: FilterData = { ruleType: rule.type }
-  if (rule.indicator) data.indicator = rule.indicator
-  if (rule.params) data.params = rule.params as Record<string, number>
-  if (rule.operator) data.operator = rule.operator
+  const data: FilterData = { ruleType: rule.type, sourceRule: cloneDsl(rule) }
+  if (rule.indicator != null) data.indicator = rule.indicator
+  if (rule.params != null) data.params = rule.params as Record<string, number>
+  if (rule.operator != null) data.operator = rule.operator
   if (rule.value != null) data.value = rule.value
+  if (rule.min_value != null) data.minValue = rule.min_value
+  if (rule.max_value != null) data.maxValue = rule.max_value
   if (rule.max_score != null) data.maxScore = rule.max_score
   if (rule.candles != null) data.candles = rule.candles
   if (rule.max_exposure_pct != null) data.maxExposurePct = rule.max_exposure_pct
-  if (rule.min_confidence != null) data.minConfidence = Number(rule.min_confidence)
-  if (rule.missing_data_policy) data.missingDataPolicy = rule.missing_data_policy
+  if (rule.min_confidence != null) data.minConfidence = rule.min_confidence
+  if (rule.missing_data_policy != null) data.missingDataPolicy = rule.missing_data_policy
   return data
 }

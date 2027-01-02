@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { ArrowRightLeft, GitCompareArrows } from "lucide-react";
+import { formatSignedNumber, formatSignedPct, formatStatusCn, numOrNull } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { computeDslDiffs } from "./InteractiveLogicTree";
 
@@ -26,8 +27,7 @@ function DeltaChip({
           neutral ? "text-text-2" : favorable ? "text-bull" : "text-bear",
         )}
       >
-        {delta > 0 ? "+" : ""}
-        {delta.toFixed(2)}
+        {formatSignedNumber(delta, 2)}
         {suffix}
       </span>
     </div>
@@ -73,7 +73,6 @@ export function RunCompareStrip({
 
   if (candidates.length === 0 && versionDiffs.length === 0) return null;
 
-  const numOrNull = (v: unknown) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
   const retDelta =
     numOrNull(currentRun?.total_return) != null && numOrNull(baseRun?.total_return) != null
       ? Number(currentRun!.total_return) - Number(baseRun!.total_return)
@@ -105,7 +104,12 @@ export function RunCompareStrip({
               className="cursor-pointer rounded-lg border border-border bg-card px-2 py-0.5 font-mono text-[11.5px] font-semibold text-accent-text focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               {candidates.map((c) => {
-                const r = c.total_return != null ? `${Number(c.total_return) >= 0 ? "+" : ""}${Number(c.total_return).toFixed(1)}%` : "—";
+                const completed = c.status === "completed";
+                const r = !completed
+                  ? formatStatusCn(String(c.status ?? "unknown"))
+                  : c.total_return != null
+                    ? formatSignedPct(Number(c.total_return), 1)
+                    : "—";
                 return (
                   <option key={String(c.id)} value={String(c.id)}>
                     基线 #{String(c.id)} ({r})

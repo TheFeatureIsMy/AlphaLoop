@@ -22,7 +22,8 @@ class SHAPService:
             import shap  # noqa: F401
             import lightgbm  # noqa: F401
             return True
-        except ImportError:
+        except Exception:
+            # A native library that fails to dlopen raises OSError, not ImportError.
             return False
 
     def _ensure_model(self, features: list[str], values: list[float]) -> bool:
@@ -309,21 +310,18 @@ def calculate_decision_path(features, values, thresholds=None):
     return shap_service.calculate_decision_path(features, values, thresholds)
 
 def get_attribution_summary(strategy_id: int) -> dict[str, Any]:
-    features = [
-        "RSI_14", "MACD_signal", "BB_upper", "BB_lower",
-        "volume_ma_ratio", "price_momentum", "volatility_20d",
-        "support_distance", "resistance_distance", "trend_strength",
-    ]
-    values = [55.2, 0.023, 68500, 64200, 1.35, 0.018, 0.42, 0.05, 0.08, 0.72]
-    importance = shap_service.calculate_feature_importance(features, values)
-    decision_path = shap_service.calculate_decision_path(features, values)
+    """Summary for a strategy that has no stored attribution report.
+
+    Importances and a decision path can only come from a computed attribution. Without
+    one there is nothing to summarise, so the payload says so — running a fixed demo
+    vector through the pipeline would publish invented numbers as this strategy's
+    attribution.
+    """
     return {
         "strategy_id": strategy_id,
-        "feature_importance": importance,
-        "decision_path": decision_path,
-        "top_factors": [
-            {"feature": importance["features"][0], "impact": "positive", "weight": importance["importances"][0]},
-            {"feature": importance["features"][1], "impact": "positive", "weight": importance["importances"][1]},
-            {"feature": importance["features"][2], "impact": "negative", "weight": importance["importances"][2]},
-        ],
+        "data_source": "unavailable",
+        "available": False,
+        "reason": "attribution_not_computed",
+        "feature_importance": {"features": [], "importances": []},
+        "top_factors": [],
     }

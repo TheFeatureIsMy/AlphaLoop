@@ -8,7 +8,7 @@ import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { FadeIn } from "@/components/effects/FadeIn";
-import { formatStatusCn } from "@/lib/format";
+import { formatSourceTypeCn, formatStatusCn } from "@/lib/format";
 import {
   useObservePaper,
   usePublishToStrategy,
@@ -34,26 +34,6 @@ const SOURCE_MATCHERS: Record<string, string[]> = {
   "手动": ["manual", "manual_combat", "combat_terminal"],
   Canvas: ["canvas"],
 };
-const SOURCE_DISPLAY: Record<string, string> = {
-  manipulation_radar: "反操纵雷达",
-  manipulation: "反操纵雷达",
-  ai_research: "AI 投研",
-  research: "AI 投研",
-  trading_agents: "AI 投研代理",
-  tradingagents: "AI 投研代理",
-  scanner: "全市场扫描",
-  market_scanner: "全市场扫描",
-  strategy_paper: "策略模拟盘",
-  strategy: "策略信号",
-  manual_combat: "作战终端自选",
-  combat_terminal: "作战终端",
-  manual: "手动",
-  canvas: "画布",
-};
-function sourceLabel(src?: string | null): string {
-  if (!src) return "未知来源";
-  return SOURCE_DISPLAY[src.toLowerCase()] ?? src;
-}
 
 const DIRECTIONS = [
   { id: "全部", label: "全部" },
@@ -70,6 +50,19 @@ const STATUS_OPTIONS = [
   { id: "used_in_strategy", label: "已入策略" },
   { id: "rejected", label: "已驳回" },
 ];
+
+function formatExpiryCn(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
 
 const SORTS = ["评分 高→低", "置信度 高→低", "有效期 近→远"];
 
@@ -166,7 +159,7 @@ function FilterRow({
 export default function SignalCenterPage() {
   const { market, meta } = useMarketScope();
   const { zenMode } = useZenMode();
-  const { data: signals } = useSignals();
+  const { data: signals, isLoading, isError, error, refetch } = useSignals();
   const [source, setSource] = useState("全部");
   const [symbol, setSymbol] = useState("全部");
   const [direction, setDirection] = useState("全部");
@@ -190,7 +183,10 @@ export default function SignalCenterPage() {
     () => (signals ?? []).filter((s) => market === "all" || symbolMatchesMarket(s.symbol, market)),
     [signals, market]
   );
+  // A read that has not succeeded yet must never render as an empty signal book.
+  const unknown = isLoading || isError;
   const stats = useMemo(() => {
+    if (unknown) return { total: null, active: null, pending: null, expired: null, rejected: null };
     const count = (pred: (s: SignalSummary) => boolean) => all.filter(pred).length;
     return {
       total: all.length,
@@ -199,9 +195,10 @@ export default function SignalCenterPage() {
       expired: count((s) => s.status === "expired"),
       rejected: count((s) => s.status === "rejected"),
     };
-  }, [all]);
+  }, [all, unknown]);
 
   const conflicts = useMemo(() => {
+    if (unknown) return null;
     const bySymbol = new Map<string, Set<string>>();
     all
       .filter((s) => s.status === "active")
@@ -211,7 +208,7 @@ export default function SignalCenterPage() {
         bySymbol.set(s.symbol, set);
       });
     return [...bySymbol.entries()].filter(([, dirs]) => dirs.has("long") && dirs.has("short")).length;
-  }, [all]);
+  }, [all, unknown]);
 
   const filtered = useMemo(() => {
     let list = [...all];
@@ -231,13 +228,13 @@ export default function SignalCenterPage() {
     return list;
   }, [all, source, symbol, direction, status, sort]);
 
-  const statCards: { label: string; value: number; color?: string }[] = [
+  const statCards: { label: string; value: number | null; color?: string }[] = [
     { label: "在场信号", value: stats.total, color: "var(--accent-text)" },
     { label: "活跃中", value: stats.active, color: "var(--bull)" },
     { label: "待裁决", value: stats.pending, color: "var(--warn)" },
     { label: "已过期", value: stats.expired },
     { label: "已驳回", value: stats.rejected, color: "var(--bear)" },
-    { label: "多空冲突", value: conflicts, color: conflicts > 0 ? "var(--bear)" : "var(--accent-text)" },
+    { label: "多空冲突", value: conflicts, color: conflicts != null && conflicts > 0 ? "var(--bear)" : "var(--accent-text)" },
   ];
 
   return (
@@ -258,9 +255,9 @@ export default function SignalCenterPage() {
                 <div className="font-mono text-[11px] font-medium text-text-2">{c.label}</div>
                 <div
                   className="tnum mt-1 font-display text-[24px] font-bold leading-none"
-                  style={{ color: c.color ?? "var(--text)" }}
+                  style={{ color: c.value == null ? "var(--text-3)" : c.color ?? "var(--text)" }}
                 >
-                  <CountUp to={c.value} from={0} />
+                  {c.value == null ? "—" : <CountUp to={c.value} from={0} />}
                 </div>
               </VoltCard>
             ))}
@@ -297,21 +294,37 @@ export default function SignalCenterPage() {
         </FadeIn>
       )}
 
-      {(!zenMode || conflicts > 0) && (
+      {(!zenMode || (conflicts ?? 0) > 0) && (
         <FadeIn index={3}>
           <VoltCard
             className={cn(
               "flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px]",
-              conflicts > 0 && "border-bear/35 bg-bear-soft/30"
+              (conflicts ?? 0) > 0 && "border-bear/35 bg-bear-soft/30"
             )}
           >
             <div className="flex items-center gap-2.5">
-              <AlertTriangle className={cn("size-4", conflicts > 0 ? "text-bear" : "text-bull")} />
+              <AlertTriangle
+                className={cn(
+                  "size-4",
+                  conflicts == null ? "text-text-3" : conflicts > 0 ? "text-bear" : "text-bull"
+                )}
+              />
               <span className="font-semibold text-text">多空冲突裁决监控</span>
-              <span className="tnum font-mono text-[12px] text-text-3">{conflicts} 组待裁决</span>
+              <span className="tnum font-mono text-[12px] text-text-3">
+                {conflicts == null ? "—" : `${conflicts} 组待裁决`}
+              </span>
             </div>
-            <span className={cn("font-mono text-[12px] font-medium", conflicts > 0 ? "text-bear" : "text-bull")}>
-              {conflicts > 0 ? "存在同标的相反方向活跃信号，请点开详情人工裁定" : "当前活跃信号无多空冲突"}
+            <span
+              className={cn(
+                "font-mono text-[12px] font-medium",
+                conflicts == null ? "text-text-3" : conflicts > 0 ? "text-bear" : "text-bull"
+              )}
+            >
+              {conflicts == null
+                ? "信号列表尚未读取成功，冲突状态待确认"
+                : conflicts > 0
+                  ? "存在同标的相反方向活跃信号，请点开详情人工裁定"
+                  : "当前活跃信号无多空冲突"}
             </span>
           </VoltCard>
         </FadeIn>
@@ -319,7 +332,24 @@ export default function SignalCenterPage() {
 
       <FadeIn index={4}>
         <VoltCard className="overflow-hidden">
-          {filtered.length === 0 ? (
+          {isLoading ? (
+            <div className="space-y-2 p-5">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-12 animate-pulse rounded-xl bg-surface" />
+              ))}
+            </div>
+          ) : isError ? (
+            <div className="flex flex-col items-center gap-3 py-16">
+              <AlertTriangle className="size-8 text-bear" />
+              <div className="text-[15px] font-semibold text-text">信号列表读取失败</div>
+              <div className="text-[13px] text-text-2">
+                {error instanceof Error ? error.message : "无法连接信号服务，当前无法确认是否存在信号。"}
+              </div>
+              <VoltButton size="sm" variant="secondary" onClick={() => refetch()}>
+                重试
+              </VoltButton>
+            </div>
+          ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center gap-3 py-16">
               <Radio className="size-8 text-accent-text" />
               <div className="text-[15px] font-semibold text-text">暂无匹配信号</div>
@@ -369,7 +399,16 @@ export default function SignalCenterPage() {
                         {s.score != null ? s.score.toFixed(1) : "—"}
                       </td>
                       <td className="tnum px-3 py-3 font-mono text-text-2">
-                        {Math.round(s.confidence * 100)}%
+                        {s.score != null && Math.abs(s.score - s.confidence * 100) < 0.5 ? (
+                          <span
+                            className="text-text-3"
+                            title="该来源的置信度由评分换算（评分 ÷ 100），与评分同值"
+                          >
+                            同评分
+                          </span>
+                        ) : (
+                          `${Math.round(s.confidence * 100)}%`
+                        )}
                       </td>
                       <td className="px-3 py-3">
                         <span className={cn("rounded-md px-2 py-0.5 text-[11.5px] font-semibold", riskChip(s.risk_level))}>
@@ -381,9 +420,9 @@ export default function SignalCenterPage() {
                           {signalStatusLabel(s.status)}
                         </span>
                       </td>
-                      <td className="px-3 py-3 text-text-2">{sourceLabel(s.source_type)}</td>
+                      <td className="px-3 py-3 text-text-2">{formatSourceTypeCn(s.source_type)}</td>
                       <td className="tnum px-5 py-3 font-mono text-[12px] text-text-3">
-                        {new Date(s.expires_at).toLocaleDateString("zh-CN")}
+                        {formatExpiryCn(s.expires_at)}
                       </td>
                     </tr>
                   ))}
@@ -416,13 +455,12 @@ function SignalDetailDrawer({ signalId, onClose }: { signalId: string; onClose: 
   const d = detail as Record<string, unknown> | undefined;
   const status = String(d?.status ?? "");
 
-  const rawScore = d?.score != null ? Number(d.score) : null;
-  const isFiveScale = rawScore != null && rawScore <= 5;
-  const scorePct =
-    rawScore != null
-      ? Math.min(100, Math.max(0, Math.round(isFiveScale ? (rawScore / 5) * 100 : rawScore)))
-      : 0;
-  const confPct = Math.min(100, Math.max(0, Math.round(Number(d?.confidence ?? 0) * 100)));
+  // Every in-app producer writes score on 0..100 (scanner, AI research, paper, manipulation radar).
+  const rawScore = d?.score != null && Number.isFinite(Number(d.score)) ? Number(d.score) : null;
+  const scorePct = rawScore != null ? Math.min(100, Math.max(0, Math.round(rawScore))) : 0;
+  const confNum = d?.confidence != null && Number.isFinite(Number(d.confidence)) ? Number(d.confidence) : null;
+  const confPct = confNum != null ? Math.min(100, Math.max(0, Math.round(confNum * 100))) : null;
+  const confFromScore = rawScore != null && confPct != null && Math.abs(rawScore - confPct) < 0.5;
 
   const evidenceObj =
     d?.evidence && typeof d.evidence === "object" ? (d.evidence as Record<string, unknown>) : null;
@@ -480,7 +518,7 @@ function SignalDetailDrawer({ signalId, onClose }: { signalId: string; onClose: 
       maxWidth="max-w-[480px]"
       eyebrow="SIGNAL VERDICT"
       title={d ? `${String(d.symbol ?? "—")} · ${directionLabel(String(d.direction ?? ""))}` : "信号详情"}
-      subtitle={d ? `状态：${signalStatusLabel(status)} · 来源：${sourceLabel(String(d.source_type ?? "—"))}` : undefined}
+      subtitle={d ? `状态：${signalStatusLabel(status)} · 来源：${formatSourceTypeCn(String(d.source_type ?? "—"))}` : undefined}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <VoltButton
@@ -553,7 +591,7 @@ function SignalDetailDrawer({ signalId, onClose }: { signalId: string; onClose: 
                 <div className="font-mono text-[11px] uppercase tracking-wider text-text-3">信号评分</div>
                 <div className="tnum mt-1 font-display text-2xl font-bold text-accent-text">
                   {rawScore != null ? rawScore.toFixed(1) : "—"}
-                  {isFiveScale && <span className="ml-1 font-mono text-xs font-normal text-text-3">/ 5.0</span>}
+                  <span className="ml-1 font-mono text-xs font-normal text-text-3">/ 100</span>
                 </div>
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
                   <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${scorePct}%` }} />
@@ -561,10 +599,15 @@ function SignalDetailDrawer({ signalId, onClose }: { signalId: string; onClose: 
               </div>
               <div className="rounded-xl border border-border bg-surface p-3.5">
                 <div className="font-mono text-[11px] uppercase tracking-wider text-text-3">模型置信度</div>
-                <div className="tnum mt-1 font-display text-2xl font-bold text-bull">{confPct}%</div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-                  <div className="h-full rounded-full bg-bull transition-all" style={{ width: `${confPct}%` }} />
+                <div className="tnum mt-1 font-display text-2xl font-bold text-bull">
+                  {confPct != null ? `${confPct}%` : "—"}
                 </div>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                  <div className="h-full rounded-full bg-bull transition-all" style={{ width: `${confPct ?? 0}%` }} />
+                </div>
+                {confFromScore && (
+                  <div className="mt-1.5 font-mono text-[10.5px] text-text-3">由评分换算（评分 ÷ 100）</div>
+                )}
               </div>
             </div>
 
@@ -581,9 +624,9 @@ function SignalDetailDrawer({ signalId, onClose }: { signalId: string; onClose: 
               <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 rounded-xl border border-border bg-surface p-3.5">
                 {[
                   ["评分", rawScore != null ? rawScore.toFixed(1) : "—"],
-                  ["置信度", d.confidence != null ? `${confPct}%` : "—"],
+                  ["置信度", confPct != null ? `${confPct}%${confFromScore ? "（由评分换算）" : ""}` : "—"],
                   ["风险等级", riskLabel(String(d.risk_level ?? "—"))],
-                  ["来源", sourceLabel(String(d.source_type ?? "—"))],
+                  ["来源", formatSourceTypeCn(String(d.source_type ?? "—"))],
                   ["创建时间", d.created_at ? new Date(String(d.created_at)).toLocaleString("zh-CN", { hour12: false }) : "—"],
                   ["有效期", d.expires_at ? new Date(String(d.expires_at)).toLocaleString("zh-CN", { hour12: false }) : "—"],
                 ].map(([k, v]) => (

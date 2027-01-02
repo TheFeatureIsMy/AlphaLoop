@@ -12,6 +12,7 @@ from app.security.execution_access import get_execution_client
 from app.security.secret_redactor import redact_secrets
 from app.services.broker_execution_service import BrokerExecutionService
 from app.services.freqtrade_client import FreqtradeClient
+from app.services.providers.base import published_number
 from app.schemas.execution_bff import (
     BatchActionResponse, CancelResponse, CloseResponse, ExecutionCenterResponse,
     ExecutionSession, OrdersPositionsResponse, OrderResponse, PositionResponse,
@@ -21,6 +22,36 @@ from app.schemas.common import AvailableAction
 
 router = APIRouter(prefix="/api/execution", tags=["execution-bff"])
 logger = logging.getLogger(__name__)
+
+
+def _freqtrade_position(trade: dict, trade_id: str, pair: str, side: str) -> PositionResponse:
+    """One open freqtrade trade as a position.
+
+    ``current_rate`` is the mark price; when freqtrade omits it the entry price must not
+    stand in for it, so the mark price stays unknown instead of echoing the cost basis.
+    """
+    entry_price = float(trade.get("open_rate") or 0)
+    amount = float(trade.get("amount") or 0)
+    current_rate = published_number(trade.get("current_rate"))
+    profit_abs = published_number(trade.get("profit_abs"))
+    profit_ratio = published_number(trade.get("profit_ratio"))
+    return PositionResponse(
+        id=f"pos-ft-{trade_id}",
+        symbol=pair,
+        side=side,
+        avg_entry_price=entry_price,
+        current_price=current_rate if current_rate is not None else 0.0,
+        current_price_known=current_rate is not None,
+        quantity=amount,
+        unrealized_pnl=profit_abs if profit_abs is not None else 0.0,
+        unrealized_pnl_known=profit_abs is not None,
+        # freqtrade publishes profit_ratio as a fraction; the wire field is a percent.
+        unrealized_pnl_pct=profit_ratio * 100 if profit_ratio is not None else 0.0,
+        unrealized_pnl_pct_known=profit_ratio is not None,
+        stop_loss=trade.get("stop_loss"),
+        take_profit=trade.get("take_profit"),
+        freqtrade_trade_id=trade_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -47,6 +78,47 @@ async def _direct_broker_fallback_center(
         o for o in orders
         if str(o.get("status") or "").lower() in ("open", "live", "new", "submitted", "accepted", "partially_filled")
     ]
+
+    provider_counts: dict[str, int] = {}
+    for acc in accounts:
+        key = str(acc.get("provider") or "")
+        provider_counts[key] = provider_counts.get(key, 0) + 1
+
+    def _matches(item: dict, acc: dict) -> bool:
+        """Match a position/order to its owning account.
+
+        Every adapter stamps ``provider``; only some stamp an ``account_id``.  When
+        the item carries one it must match the account's, otherwise provider-only
+        matching makes two accounts on the same exchange count each other's rows.
+        """
+        if str(item.get("provider") or "") != str(acc.get("provider") or ""):
+            return False
+        item_account = str(item.get("account_id") or "")
+        if item_account:
+            return item_account == str(acc.get("account_id") or "")
+        return True
+
+    def _ambiguous(provider: str) -> bool:
+        """True when >1 account shares this provider and no row carries an account id.
+
+        ``BrokerExecutionService.get_overview`` flattens all configured accounts into
+        one list, and the adapters emit no per-account discriminator on positions or
+        orders, so the rows cannot be split without inventing one.
+        """
+        if provider_counts.get(provider, 0) <= 1:
+            return False
+        return not any(
+            str(item.get("account_id") or "")
+            for item in (*positions, *open_orders)
+            if str(item.get("provider") or "") == provider
+        )
+
+    reason_codes = ["direct_broker_active"]
+    for provider, count in provider_counts.items():
+        if count > 1 and _ambiguous(provider):
+            reason_codes.append("session_attribution_ambiguous")
+            break
+
     sessions = [
         ExecutionSession(
             run_id=f"broker-{acc.get('provider', 'cex')}-{i}",
@@ -54,14 +126,14 @@ async def _direct_broker_fallback_center(
             mode=str(acc.get("mode") or "live"),
             status="running",
             symbol=str(acc.get("currency") or "USD"),
-            open_positions=sum(1 for p in positions if p.get("provider") == acc.get("provider")),
-            pending_orders=sum(1 for o in open_orders if o.get("provider") == acc.get("provider")),
+            open_positions=sum(1 for p in positions if _matches(p, acc)),
+            pending_orders=sum(1 for o in open_orders if _matches(o, acc)),
         )
         for i, acc in enumerate(accounts)
     ]
     return ExecutionCenterResponse(
         state="healthy",
-        reason_codes=["direct_broker_active"],
+        reason_codes=reason_codes,
         available_actions=[
             AvailableAction(type="emergency_stop", enabled=True, label="紧急停止", confirm_required=True),
         ],
@@ -89,17 +161,24 @@ async def _direct_broker_fallback_orders(
     positions: list[PositionResponse] = []
     for i, p in enumerate(overview.get("positions") or []):
         entry = float(p.get("avg_entry_price") or 0)
-        curr = float(p.get("current_price") or 0)
         qty = float(p.get("qty") or 0)
-        upnl = float(p.get("unrealized_pnl") or 0)
         side = str(p.get("side") or "long")
-        upnl_pct = float(p.get("unrealized_pnl_pct") or 0)
-        if upnl_pct == 0.0 and entry > 0:
-            if curr > 0:
-                raw_pct = ((curr - entry) / entry) * 100.0
+        published_curr = published_number(p.get("current_price"))
+        published_upnl = published_number(p.get("unrealized_pnl"))
+        published_pct = published_number(p.get("unrealized_pnl_pct"))
+        curr = published_curr if published_curr is not None else 0.0
+        upnl = published_upnl if published_upnl is not None else 0.0
+        upnl_pct = published_pct if published_pct is not None else 0.0
+        pct_known = published_pct is not None
+        if not pct_known and entry > 0:
+            # Only a published figure may be derived from; an unknown input stays unknown.
+            if published_curr is not None and published_curr > 0:
+                raw_pct = ((published_curr - entry) / entry) * 100.0
                 upnl_pct = -raw_pct if side == "short" else raw_pct
-            elif qty > 0 and upnl != 0.0:
-                upnl_pct = (upnl / (entry * abs(qty))) * 100.0
+                pct_known = True
+            elif qty > 0 and published_upnl is not None and published_upnl != 0.0:
+                upnl_pct = (published_upnl / (entry * abs(qty))) * 100.0
+                pct_known = True
         positions.append(
             PositionResponse(
                 id=f"pos-{p.get('provider', 'cex')}-{i}",
@@ -107,9 +186,12 @@ async def _direct_broker_fallback_orders(
                 side=side,
                 avg_entry_price=entry,
                 current_price=curr,
+                current_price_known=published_curr is not None,
                 quantity=qty,
                 unrealized_pnl=upnl,
+                unrealized_pnl_known=published_upnl is not None,
                 unrealized_pnl_pct=round(upnl_pct, 2),
+                unrealized_pnl_pct_known=pct_known,
             )
         )
     orders = [
@@ -271,25 +353,7 @@ async def get_orders_positions(
 
             if is_open:
                 side = "long" if trade.get("is_short", False) is False else "short"
-                entry_price = float(trade.get("open_rate", 0))
-                current_price = float(trade.get("current_rate", entry_price))
-                amount = float(trade.get("amount", 0))
-                profit_abs = float(trade.get("profit_abs", 0))
-                profit_pct = float(trade.get("profit_ratio", 0)) * 100
-
-                positions.append(PositionResponse(
-                    id=f"pos-ft-{trade_id}",
-                    symbol=pair,
-                    side=side,
-                    avg_entry_price=entry_price,
-                    current_price=current_price,
-                    quantity=amount,
-                    unrealized_pnl=profit_abs,
-                    unrealized_pnl_pct=profit_pct,
-                    stop_loss=trade.get("stop_loss"),
-                    take_profit=trade.get("take_profit"),
-                    freqtrade_trade_id=trade_id,
-                ))
+                positions.append(_freqtrade_position(trade, trade_id, pair, side))
 
             for order in trade.get("orders", []):
                 order_status = order.get("status", "unknown")
@@ -362,25 +426,7 @@ async def get_positions(
 
             if is_open:
                 side = "long" if trade.get("is_short", False) is False else "short"
-                entry_price = float(trade.get("open_rate", 0))
-                current_price = float(trade.get("current_rate", entry_price))
-                amount = float(trade.get("amount", 0))
-                profit_abs = float(trade.get("profit_abs", 0))
-                profit_pct = float(trade.get("profit_ratio", 0)) * 100
-
-                positions.append(PositionResponse(
-                    id=f"pos-ft-{trade_id}",
-                    symbol=pair,
-                    side=side,
-                    avg_entry_price=entry_price,
-                    current_price=current_price,
-                    quantity=amount,
-                    unrealized_pnl=profit_abs,
-                    unrealized_pnl_pct=profit_pct,
-                    stop_loss=trade.get("stop_loss"),
-                    take_profit=trade.get("take_profit"),
-                    freqtrade_trade_id=trade_id,
-                ))
+                positions.append(_freqtrade_position(trade, trade_id, pair, side))
 
         return OrdersPositionsResponse(
             state="healthy",

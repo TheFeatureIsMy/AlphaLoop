@@ -20,6 +20,25 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 
+def _opt_float(value: Any) -> float | None:
+    """A number the upstream feed actually published, or None when it published nothing.
+
+    Coercing a missing field to 0.0 turns "not published" into "measured at zero", which the
+    research agent would then report as a fact.
+    """
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(value: Any) -> int | None:
+    number = _opt_float(value)
+    return int(number) if number is not None else None
+
+
 @dataclass
 class EvidenceEntry:
     evidence_id: str
@@ -1142,7 +1161,7 @@ class ResearchToolRegistry:
                 "symbol": h.symbol,
                 "direction": h.direction,
                 "score": float(h.score or 0.0),
-                "volume_ratio": float(h.volume_ratio or 1.0),
+                "volume_ratio_est": float(h.volume_ratio or 1.0),
                 "funding_rate": h.funding_rate,
             }
             for h in hits
@@ -1153,6 +1172,7 @@ class ResearchToolRegistry:
         summary = (
             f"信号中心近7日 {len(sig_list)} 条信号（多 {longs} / 空 {shorts}"
             f"{' · 存在多空冲突' if conflict else ''}），全市场扫描命中 {len(hit_list)} 次"
+            "（volume_ratio_est 为涨跌幅/振幅推算的估算值，非实测成交量比）"
         )
         return {
             "symbol": symbol,
@@ -1447,7 +1467,7 @@ class ResearchToolRegistry:
                         "price": row["price"],
                         "change_pct": round(float(row.get("change_24h_pct") or 0.0), 2),
                         "turnover": row.get("quote_volume_24h"),
-                        "volume_ratio": row.get("volume_ratio"),
+                        "volume_ratio_est": row.get("volume_ratio"),
                     })
             except Exception as exc:
                 logger.debug("Eastmoney active board scan skipped: %s", exc)
@@ -1466,7 +1486,7 @@ class ResearchToolRegistry:
                 "preset": h.preset_id,
                 "direction": h.direction,
                 "score": round(float(h.score or 0.0), 2),
-                "volume_ratio": round(float(h.volume_ratio or 1.0), 2),
+                "volume_ratio_est": round(float(h.volume_ratio or 1.0), 2),
             }
             for h in hits_q.order_by(MarketScannerHit.detected_at.desc()).limit(limit).all()
         ]
@@ -1497,6 +1517,7 @@ class ResearchToolRegistry:
         ) or "、".join(f"{h['symbol']}(扫描分{h['score']})" for h in scanner_hits[:4])
         summary = (
             f"榜单扫描({market}/{board_type}) 捕获 {len(board_rows)} 只活跃榜标的 + {len(scanner_hits)} 条扫描异动 + {len(trap_symbols)} 条雷达陷阱预警；头部：{top_str or '暂无'}"
+            "（volume_ratio_est 为涨跌幅/振幅推算的估算值，非实测成交量比）"
         )
         return {
             "market": market,
@@ -1530,23 +1551,27 @@ class ResearchToolRegistry:
                 async with session.get(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={pair_bn}", headers=headers) as r:
                     if r.status == 200:
                         d = await r.json(content_type=None)
-                        mark = float(d.get("markPrice") or 0)
-                        idx = float(d.get("indexPrice") or 0)
-                        fr = float(d.get("lastFundingRate") or 0) * 100.0
-                        basis_bps = ((mark - idx) / idx * 10000.0) if idx > 0 else 0.0
-                        out["mark_price"] = round(mark, 6 if mark < 1 else 2)
-                        out["funding_rate_pct"] = round(fr, 4)
-                        out["basis_bps"] = round(basis_bps, 2)
+                        mark = _opt_float(d.get("markPrice"))
+                        idx = _opt_float(d.get("indexPrice"))
+                        fr = _opt_float(d.get("lastFundingRate"))
+                        if mark is not None:
+                            out["mark_price"] = round(mark, 6 if mark < 1 else 2)
+                        if fr is not None:
+                            out["funding_rate_pct"] = round(fr * 100.0, 4)
+                        # A missing index price has no basis; 0.0 would report "no premium".
+                        if mark is not None and idx is not None and idx > 0:
+                            out["basis_bps"] = round((mark - idx) / idx * 10000.0, 2)
             except Exception:
                 pass
             try:
                 async with session.get(f"https://fapi.binance.com/fapi/v1/openInterest?symbol={pair_bn}", headers=headers) as r:
                     if r.status == 200:
                         d = await r.json(content_type=None)
-                        oi = float(d.get("openInterest") or 0)
-                        out["open_interest_qty"] = round(oi, 2)
-                        if out.get("mark_price"):
-                            out["open_interest_usd"] = round(oi * float(out["mark_price"]), 2)
+                        oi = _opt_float(d.get("openInterest"))
+                        if oi is not None:
+                            out["open_interest_qty"] = round(oi, 2)
+                            if out.get("mark_price"):
+                                out["open_interest_usd"] = round(oi * float(out["mark_price"]), 2)
             except Exception:
                 pass
             return out
@@ -1592,26 +1617,28 @@ class ResearchToolRegistry:
                 tx24 = ((chosen.get("txns") or {}).get("h24") or {})
                 vol = chosen.get("volume") or {}
                 chg = chosen.get("priceChange") or {}
-                liq = float(((chosen.get("liquidity") or {}).get("usd") or 0))
-                fdv = float(chosen.get("fdv") or 0)
-                vol24 = float(vol.get("h24") or 0)
+                liq = _opt_float((chosen.get("liquidity") or {}).get("usd"))
+                fdv = _opt_float(chosen.get("fdv"))
+                vol24 = _opt_float(vol.get("h24"))
                 return {
                     "token_name": bt.get("name") or base,
                     "token_symbol": bt.get("symbol") or base,
                     "chain_id": chosen.get("chainId") or chain_id,
                     "dex_id": chosen.get("dexId") or "",
                     "pair_address": chosen.get("pairAddress") or pair_addr,
-                    "price_usd": float(chosen.get("priceUsd") or 0),
-                    "change_1h_pct": float(chg.get("h1") or 0),
-                    "change_6h_pct": float(chg.get("h6") or 0),
-                    "change_24h_pct": float(chg.get("h24") or 0),
-                    "liquidity_usd": round(liq, 2),
-                    "fdv_usd": round(fdv, 2),
-                    "volume_24h_usd": round(vol24, 2),
-                    "vol_to_liq_ratio": round(vol24 / liq, 2) if liq > 0 else None,
-                    "liq_to_fdv_pct": round(liq / fdv * 100.0, 2) if fdv > 0 else None,
-                    "buys_24h": int(tx24.get("buys") or 0),
-                    "sells_24h": int(tx24.get("sells") or 0),
+                    # A field the pool does not publish stays None: the research agent must never
+                    # read a fabricated $0 price or a fabricated 0.00% move as a measurement.
+                    "price_usd": _opt_float(chosen.get("priceUsd")),
+                    "change_1h_pct": _opt_float(chg.get("h1")),
+                    "change_6h_pct": _opt_float(chg.get("h6")),
+                    "change_24h_pct": _opt_float(chg.get("h24")),
+                    "liquidity_usd": round(liq, 2) if liq is not None else None,
+                    "fdv_usd": round(fdv, 2) if fdv is not None else None,
+                    "volume_24h_usd": round(vol24, 2) if vol24 is not None else None,
+                    "vol_to_liq_ratio": round(vol24 / liq, 2) if vol24 is not None and liq else None,
+                    "liq_to_fdv_pct": round(liq / fdv * 100.0, 2) if liq is not None and fdv else None,
+                    "buys_24h": _opt_int(tx24.get("buys")),
+                    "sells_24h": _opt_int(tx24.get("sells")),
                 }
             except Exception:
                 return {}
@@ -1624,15 +1651,29 @@ class ResearchToolRegistry:
         parts: list[str] = []
         if perp_data:
             oi_m = f"${perp_data['open_interest_usd'] / 1e6:.1f}M" if perp_data.get("open_interest_usd") else "-"
+            fr_pct = perp_data.get("funding_rate_pct")
+            basis = perp_data.get("basis_bps")
             parts.append(
-                f"Binance永续 资金费率={perp_data.get('funding_rate_pct', 0):+.4f}% / 基差={perp_data.get('basis_bps', 0):+.1f}bps / OI={oi_m}"
+                "Binance永续 "
+                f"资金费率={f'{fr_pct:+.4f}%' if fr_pct is not None else '-'} / "
+                f"基差={f'{basis:+.1f}bps' if basis is not None else '-'} / OI={oi_m}"
             )
         if dex_data:
+            px = dex_data.get("price_usd")
+            c24 = dex_data.get("change_24h_pct")
+            liq_usd = dex_data.get("liquidity_usd")
+            vol_usd = dex_data.get("volume_24h_usd")
+            fdv_usd = dex_data.get("fdv_usd")
+            buys = dex_data.get("buys_24h")
+            sells = dex_data.get("sells_24h")
             parts.append(
                 f"链上DEX({dex_data.get('chain_id','').upper()}/{dex_data.get('dex_id','')}) "
-                f"{dex_data.get('token_name')} 现价=${dex_data.get('price_usd', 0):.6g} (24h {dex_data.get('change_24h_pct', 0):+.2f}%) "
-                f"流动性=${dex_data.get('liquidity_usd', 0):,.0f} / 24h量=${dex_data.get('volume_24h_usd', 0):,.0f} "
-                f"/ FDV=${dex_data.get('fdv_usd', 0):,.0f} / 买卖笔数 {dex_data.get('buys_24h', 0)}:{dex_data.get('sells_24h', 0)}"
+                f"{dex_data.get('token_name')} 现价={f'${px:.6g}' if px is not None else '-'} "
+                f"(24h {f'{c24:+.2f}%' if c24 is not None else '-'}) "
+                f"流动性={f'${liq_usd:,.0f}' if liq_usd is not None else '-'} / "
+                f"24h量={f'${vol_usd:,.0f}' if vol_usd is not None else '-'} / "
+                f"FDV={f'${fdv_usd:,.0f}' if fdv_usd is not None else '-'} / "
+                f"买卖笔数 {buys if buys is not None else '-'}:{sells if sells is not None else '-'}"
             )
         summary = "；".join(parts) if parts else f"{symbol} 暂未检索到 Binance 永续合约或链上 DEX 实时池数据"
         return {"symbol": symbol, "perp": perp_data, "dex": dex_data}, summary

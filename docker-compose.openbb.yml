@@ -1,0 +1,27 @@
+# AGPL-3.0 Process-Isolated OpenBB Data & MCP Sidecar Overlay (P2 #7)
+# Keeps AGPL-3.0 dependencies strictly out of AlphaLoop's main backend process.
+# Usage:
+#   docker compose -f docker-compose.openbb.yml up -d
+# Then set in AlphaLoop backend .env:
+#   OPENBB_API_URL=http://127.0.0.1:6900
+
+services:
+  openbb-api:
+    image: ghcr.io/openbb-finance/openbb-platform:latest
+    container_name: alphaloop-openbb-api
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OPENBB_API_USERNAME: "${OPENBB_API_USERNAME:-}"
+      OPENBB_API_PASSWORD: "${OPENBB_API_PASSWORD:-}"
+      FMP_API_KEY: "${FMP_API_KEY:-}"
+      POLYGON_API_KEY: "${POLYGON_API_KEY:-}"
+      BENZINGA_API_KEY: "${BENZINGA_API_KEY:-}"
+    ports:
+      - "127.0.0.1:${OPENBB_PORT:-6900}:6900"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G

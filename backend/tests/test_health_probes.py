@@ -97,6 +97,17 @@ class TestOverviewSystemProbes:
         assert system["exchange_state"] == "ok"
 
 
+class TestLatencySentinel:
+    def test_unmeasured_probe_is_never_a_zero_millisecond_reading(self):
+        from app.schemas.overview import SystemOverview
+
+        unmeasured = SystemOverview(fast_track_latency_ms=None, redis_rtt_ms=None)
+        assert unmeasured.fast_track_latency_ms == -1
+        assert unmeasured.redis_rtt_ms == -1
+        assert SystemOverview(fast_track_latency_ms="n/a").fast_track_latency_ms == -1
+        assert SystemOverview(fast_track_latency_ms=12.6).fast_track_latency_ms == 13
+
+
 class TestLiveReadinessRealProbes:
     def _svc(self):
         from app.services.live_readiness_service import LiveReadinessService
@@ -151,3 +162,89 @@ class TestLiveReadinessRealProbes:
         assert by_key["exchange"].status == "warning"  # no cex configured
         assert by_key["notification"].status == "healthy"  # optional
         assert by_key["emergency_stop"].status == "healthy"
+
+    @staticmethod
+    def _break_provider_reads(monkeypatch):
+        from app.services import live_readiness_service as mod
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("provider table unreadable")
+
+        monkeypatch.setattr(mod.LiveReadinessService, "_provider_rows", staticmethod(_boom))
+
+    def test_exchange_read_failure_marks_the_surface_unavailable(self, session, monkeypatch):
+        """A failed read is not "unconfigured": the surface was never verified."""
+        self._break_provider_reads(monkeypatch)
+        c = self._svc()._check_exchange("binance")
+        assert c.status == "failed"
+        assert "probe_error" in c.value
+
+    def test_data_source_read_failure_marks_the_surface_unavailable(self, session, monkeypatch):
+        self._break_provider_reads(monkeypatch)
+        c = self._svc()._check_data_source()
+        assert c.status == "failed"
+        assert c.value == "probe_error"
+
+    def test_notification_read_failure_is_never_healthy(self, session, monkeypatch):
+        self._break_provider_reads(monkeypatch)
+        c = self._svc()._check_notification()
+        assert c.status == "warning"
+        assert c.value == "probe_error"
+
+    def test_probe_system_gates_read_failure_is_never_healthy(self, session):
+        class _UnreadableSession:
+            def scalars(self, *args, **kwargs):
+                raise RuntimeError("provider table unreadable")
+
+            def query(self, *args, **kwargs):
+                raise RuntimeError("settings table unreadable")
+
+        by_key = {g.key: g for g in self._svc()._probe_system_gates(_UnreadableSession())}
+        assert by_key["exchange"].status == "failed"
+        assert "cex_probe_failed" in by_key["exchange"].reason_codes
+        assert by_key["data_source"].status == "failed"
+        assert "market_data_probe_failed" in by_key["data_source"].reason_codes
+        assert by_key["notification"].status == "warning"
+        # The emergency state could not be read either, so it must not claim availability.
+        assert by_key["emergency_stop"].status == "unknown"
+        assert "emergency_stop_unverified" in by_key["emergency_stop"].reason_codes
+
+    def test_probe_system_gates_are_tenant_scoped(self, session):
+        from app.models.tenant import Tenant
+
+        t_a = Tenant(name="probe-a", slug="probe-a")
+        t_b = Tenant(name="probe-b", slug="probe-b")
+        session.add_all([t_a, t_b])
+        session.flush()
+        session.add(ProviderConfig(
+            category="cex", provider_name="binance", config={},
+            enabled=True, status="active", is_active=True, tenant_id=t_a.id,
+        ))
+        session.commit()
+
+        own = {g.key: g for g in self._svc()._probe_system_gates(session, tenant_id=t_a.id)}
+        other = {g.key: g for g in self._svc()._probe_system_gates(session, tenant_id=t_b.id)}
+        unknown = {g.key: g for g in self._svc()._probe_system_gates(session)}
+
+        assert own["exchange"].status == "healthy"
+        assert other["exchange"].status == "warning"  # another tenant's row must not leak
+        assert "cex_unconfigured" in other["exchange"].reason_codes
+        assert unknown["exchange"].status == "warning"
+
+    def test_probe_system_gates_read_the_persisted_emergency_block(self, session):
+        from app.models.tenant import Tenant
+        from app.services.account_risk_firewall import AccountRiskFirewall
+
+        t_a = Tenant(name="probe-stop-a", slug="probe-stop-a")
+        t_b = Tenant(name="probe-stop-b", slug="probe-stop-b")
+        session.add_all([t_a, t_b])
+        session.flush()
+        AccountRiskFirewall.activate_manual_block(reason="drill", db=session, tenant_id=t_a.id)
+        session.commit()
+
+        blocked = {g.key: g for g in self._svc()._probe_system_gates(session, tenant_id=t_a.id)}
+        free = {g.key: g for g in self._svc()._probe_system_gates(session, tenant_id=t_b.id)}
+
+        assert blocked["emergency_stop"].status == "failed"
+        assert "emergency_stop_engaged" in blocked["emergency_stop"].reason_codes
+        assert free["emergency_stop"].status == "healthy"

@@ -53,6 +53,11 @@ class PositionResponse(BaseModel):
     quantity: float = 0
     unrealized_pnl: float = 0
     unrealized_pnl_pct: float = 0
+    # False when the broker published no mark price / PnL; the zeros above are then
+    # placeholders, never a measured zero.
+    current_price_known: bool = True
+    unrealized_pnl_known: bool = True
+    unrealized_pnl_pct_known: bool = True
     stop_loss: float | None = None
     take_profit: float | None = None
     state_difference: str | None = None

@@ -108,7 +108,21 @@ def test_robustness_suite_and_python_export():
     assert res["ok"] is True
     assert "in_sample" in res and "out_of_sample" in res
     assert len(res["param_grid"]["cells"]) == 4
-    assert res["verdict"] in ("ROBUST", "CAUTION", "OVERFIT_RISK", "INSUFFICIENT_OOS_TRADES")
+    assert res["verdict"] in (
+        "ROBUST",
+        "CAUTION",
+        "OVERFIT_RISK",
+        "INSUFFICIENT_OOS_TRADES",
+        "INSUFFICIENT_IS_EDGE",
+        "DATA_UNAVAILABLE",
+    )
+    for slice_metrics in (res["in_sample"], res["out_of_sample"]):
+        assert slice_metrics["available"] is True
+        if slice_metrics["total_trades"] == 0:
+            assert slice_metrics["sharpe_ratio"] is None
+            assert slice_metrics["win_rate"] is None
+    assert res["plateau_cells_total"] == 4
+    assert 0 <= res["plateau_cells_evaluated"] <= 4
 
     py_code = export_dsl_to_python("Momentum Alpha", dsl)
     assert "class MomentumAlpha:" in py_code
@@ -316,6 +330,38 @@ def test_serialize_deployment_universe_defaults_and_profile():
     assert apex["engine_profile"] == "apex_512_monster_4h"
 
 
+@pytest.mark.parametrize("mode", ["live", "broker_demo"])
+def test_serialize_deployment_marks_broker_pnl_as_realized_only(mode):
+    """Only the paper ledger is aggregated, so a broker/live deployment's unrealized 0.0 and the
+    "total" built from it are placeholders rather than measurements."""
+    from app.routers.v3_platform import _serialize_deployment
+
+    paper = _serialize_deployment(
+        _deployment_stub(None),
+        {
+            "realized_pnl": 12.5,
+            "unrealized_pnl": -3.0,
+            "total_pnl": 9.5,
+            "open_positions_count": 2,
+            "closed_trades_count": 4,
+            "win_rate": 50.0,
+        },
+    )
+    assert paper["unrealized_pnl_known"] is True
+    assert paper["total_pnl_known"] is True
+    assert paper["total_pnl"] == 9.5
+
+    broker = _deployment_stub(None)
+    broker.execution_mode = mode
+    broker.realized_pnl = 40.0
+    out = _serialize_deployment(broker, None)
+    assert out["unrealized_pnl_known"] is False
+    assert out["total_pnl_known"] is False
+    assert out["realized_pnl"] == 40.0
+    assert out["unrealized_pnl"] == 0.0
+    assert out["total_pnl"] == 40.0
+
+
 def test_deployments_api_exposes_universe_and_engine_metadata(client):
     created = client.post(
         "/api/v2/execution/deployments",
@@ -420,3 +466,41 @@ def test_v3_strict_tenant_isolation_blocks_cross_tenant_and_null_bleed(session):
     assert "t1-trade" in refs
     assert "t2-trade" not in refs
     assert "null-trade" not in refs
+
+
+def test_mismatched_broker_provider_and_execution_mode_is_rejected(client):
+    """Order routing treats `broker_provider == "paper" or execution_mode == "paper"` as paper,
+    while the risk gate only runs when `execution_mode != "paper"`.
+
+    Before: `paper` + `live` created a deployment that is refused forever (nothing publishes
+    paper equity to the firewall), and `okx` + `paper` created one that trades on the paper
+    broker while claiming a real one.
+    """
+    base = {
+        "name": "Mismatch",
+        "symbols": ["BTC/USDT"],
+        "timeframe": "1h",
+        "dsl": {
+            "entry": {"logic": "AND", "rules": [{"type": "indicator_threshold", "indicator": "rsi", "params": {"period": 14}, "operator": "<", "value": 30}]},
+            "exit": {"logic": "AND", "rules": [{"type": "indicator_threshold", "indicator": "rsi", "params": {"period": 14}, "operator": ">", "value": 70}]},
+        },
+    }
+
+    paper_live = client.post(
+        "/api/v2/execution/deployments",
+        json={**base, "broker_provider": "paper", "execution_mode": "live"},
+    )
+    assert paper_live.status_code == 422
+
+    okx_paper = client.post(
+        "/api/v2/execution/deployments",
+        json={**base, "broker_provider": "okx", "execution_mode": "paper"},
+    )
+    assert okx_paper.status_code == 422
+
+    # The consistent combinations stay creatable.
+    ok = client.post(
+        "/api/v2/execution/deployments",
+        json={**base, "broker_provider": "paper", "execution_mode": "paper"},
+    )
+    assert ok.status_code == 201

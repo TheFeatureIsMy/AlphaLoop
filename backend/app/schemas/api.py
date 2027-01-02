@@ -98,9 +98,14 @@ class PositionResponse(BaseModel):
 # --- Dashboard ---
 class DashboardKPIsResponse(BaseModel):
     total_pnl: float
+    # The numbers stay non-null for decoder compatibility; each `*_known` flag says
+    # whether it is a measurement. An unknown ratio is never rendered as a real 0.
     pnl_change_pct: float
+    pnl_change_pct_known: bool = True
     sharpe_ratio: float
+    sharpe_ratio_known: bool = True
     max_drawdown: float
+    max_drawdown_known: bool = True
     win_rate: float
     active_strategies: int
     todays_trades: int
@@ -211,11 +216,14 @@ class AttributionReportResponse(AttributionReportCreate):
 
 class SlippageAttributionCreate(BaseModel):
     trade_id: int
-    signal_price: float
-    filled_price: float
-    spread_cost: float = 0
-    market_impact: float = 0
-    latency_cost: float = 0
+    # A non-positive price makes slippage_pct undefined, and NaN/inf poisons every
+    # derived number in the row.  Both are rejected at the boundary instead of
+    # being stored as a fabricated 0% slippage.
+    signal_price: float = Field(gt=0, allow_inf_nan=False)
+    filled_price: float = Field(gt=0, allow_inf_nan=False)
+    spread_cost: float = Field(default=0, allow_inf_nan=False)
+    market_impact: float = Field(default=0, allow_inf_nan=False)
+    latency_cost: float = Field(default=0, allow_inf_nan=False)
 
 
 class SlippageAttributionResponse(BaseModel):

@@ -17,6 +17,7 @@ from app.services.providers.base import (
     ProviderCategory,
     ProviderStatus,
     RateLimitInfo,
+    published_number,
 )
 from app.services.system_trust import client_ssl_context
 
@@ -410,9 +411,9 @@ class FutuProvider:
                             "side": "long",
                             "qty": float(r.get("qty") or 0),
                             "avg_entry_price": float(r.get("cost_price") or 0),
-                            "current_price": float(r.get("nominal_price") or 0),
-                            "unrealized_pnl": float(r.get("pl_val") or 0),
-                            "market_value": float(r.get("market_val") or 0),
+                            "current_price": published_number(r.get("nominal_price")),
+                            "unrealized_pnl": published_number(r.get("pl_val")),
+                            "market_value": published_number(r.get("market_val")),
                         }
                         for r in df.to_dict("records")
                     ]

@@ -191,8 +191,10 @@ export default function AIResearchRoomPage() {
     [llmProviders]
   );
   const chosenModelKey = String(activeLlmProvider?.provider_name ?? "packyapi");
+  // Empty when the provider carries no pinned model — the server then picks its own default, so
+  // the provider key must never be presented as if it were a model id.
   const savedDefaultModel = String(
-    (activeLlmProvider?.config as Record<string, unknown> | undefined)?.model || chosenModelKey
+    (activeLlmProvider?.config as Record<string, unknown> | undefined)?.model || ""
   );
   const activeModelDisplay = selectedModelOverride || savedDefaultModel;
   const isLlmHealthy = Boolean(
@@ -207,7 +209,7 @@ export default function AIResearchRoomPage() {
     const curated = [
       savedDefaultModel,
       ...discovered,
-    ].filter((m, idx, arr) => m && m !== "packyapi" && arr.indexOf(m) === idx);
+    ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
     return curated.slice(0, 24);
   }, [researchModelsData, chosenModelKey, savedDefaultModel]);
 
@@ -309,7 +311,7 @@ export default function AIResearchRoomPage() {
         analysis_date: today,
         selected_analysts: analysts,
         llm_provider: chosenModelKey,
-        llm_model: activeModelDisplay !== chosenModelKey ? activeModelDisplay : undefined,
+        llm_model: activeModelDisplay || undefined,
         max_debate_rounds: debateRounds,
         max_risk_rounds: riskRounds,
         user_prompt: params.prompt,
@@ -532,6 +534,7 @@ export default function AIResearchRoomPage() {
                 type="text"
                 value={railFilter}
                 onChange={(e) => setRailFilter(e.target.value)}
+                aria-label="搜索历史线程"
                 placeholder="搜索历史线程…"
                 className="w-full rounded-lg border border-border bg-surface/60 py-1.5 pr-2.5 pl-8 text-[12px] text-text placeholder:text-text-3 focus:border-accent/55 focus:outline-none"
               />
@@ -602,7 +605,7 @@ export default function AIResearchRoomPage() {
                               e.stopPropagation();
                               handleDeleteRun(r.id);
                             }}
-                            className="shrink-0 rounded bg-bear px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                            className="shrink-0 rounded bg-bear px-1.5 py-0.5 text-[10px] font-semibold text-on-bear"
                           >
                             删除
                           </button>
@@ -767,6 +770,7 @@ export default function AIResearchRoomPage() {
                         }
                       }}
                       placeholder={activeModeMeta.placeholder}
+                      aria-label={`${activeModeMeta.label} · 研究问题`}
                       className="w-full resize-none bg-transparent px-1.5 py-1 text-[14.5px] leading-relaxed text-text placeholder:text-text-3 focus:outline-none"
                     />
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
@@ -790,7 +794,7 @@ export default function AIResearchRoomPage() {
                               isLlmHealthy ? "bg-bull" : activeLlmProvider ? "bg-bear" : "bg-warn"
                             )}
                           />
-                          <span>{activeModelDisplay}</span>
+                          <span>{activeModelDisplay || "服务端默认模型"}</span>
                           <ChevronDown className="size-3 opacity-70" />
                         </button>
 
@@ -807,6 +811,11 @@ export default function AIResearchRoomPage() {
                               </Link>
                             </div>
                             <div className="max-h-[240px] space-y-0.5 overflow-y-auto pr-0.5">
+                              {modelChoices.length === 0 && (
+                                <p className="px-2 py-2 text-[11.5px] text-text-3">
+                                  该渠道未返回可选模型，本次推演将使用服务端默认模型。
+                                </p>
+                              )}
                               {modelChoices.map((mid) => {
                                 const isCurrent = activeModelDisplay === mid;
                                 const isSavedDefault = savedDefaultModel === mid;
@@ -890,7 +899,13 @@ export default function AIResearchRoomPage() {
                         className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 text-[13px] font-semibold text-on-accent transition hover:bg-accent-light disabled:opacity-40"
                       >
                         {busy ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-                        <span>{resolveTarget.isPending ? "核验标的中…" : "开始研究"}</span>
+                        <span>
+                          {resolveTarget.isPending
+                            ? "核验标的中…"
+                            : !draftPrompt.trim()
+                              ? "请先输入问题"
+                              : "开始研究"}
+                        </span>
                       </button>
                     </div>
 
@@ -1040,6 +1055,7 @@ export default function AIResearchRoomPage() {
                       }
                     }}
                     placeholder={`继续围绕 ${focusedRun.symbol} 追问（如：「如果跌破关键支撑位怎么应对？」「横向对比同类龙头估值」）…`}
+                    aria-label={`围绕 ${focusedRun.symbol} 追问`}
                     className="min-w-0 flex-1 bg-transparent text-[13.5px] text-text placeholder:text-text-3 focus:outline-none"
                   />
                   <button

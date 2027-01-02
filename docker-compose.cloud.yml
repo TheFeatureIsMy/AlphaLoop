@@ -106,6 +106,15 @@ services:
       COMPUTE_CLOUDRUN_URL: ${COMPUTE_CLOUDRUN_URL:-}
       COMPUTE_CLOUDRUN_SECRET: ${COMPUTE_CLOUDRUN_SECRET:-}
       COMPUTE_CLOUDRUN_TIMEOUT_S: ${COMPUTE_CLOUDRUN_TIMEOUT_S:-120}
+      NAUTILUS_SIDECAR_URL: ${NAUTILUS_SIDECAR_URL:-}
+      NAUTILUS_SIDECAR_SECRET: ${NAUTILUS_SIDECAR_SECRET:-}
+      OPENBB_API_URL: ${OPENBB_API_URL:-}
+      OPENBB_MCP_URL: ${OPENBB_MCP_URL:-}
+      OPENBB_API_TOKEN: ${OPENBB_API_TOKEN:-}
+      KRONOS_SERVICE_URL: ${KRONOS_SERVICE_URL:-}
+      KRONOS_SERVICE_TOKEN: ${KRONOS_SERVICE_TOKEN:-}
+      TRADINGAGENTS_SIDECAR_URL: ${TRADINGAGENTS_SIDECAR_URL:-}
+      TRADINGAGENTS_SIDECAR_TOKEN: ${TRADINGAGENTS_SIDECAR_TOKEN:-}
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
@@ -114,6 +123,7 @@ services:
       LOG_FORMAT: json
     volumes:
       - ./freqtrade/user_data:/freqtrade/user_data
+      - ./nautilus_strategies:/app/nautilus_strategies:ro
       - tenantdata:/var/lib/alphaloop/tenants
       - ./deploy-state:/var/lib/alphaloop/deploy:ro
     healthcheck:
@@ -161,6 +171,15 @@ services:
       COMPUTE_CLOUDRUN_URL: ${COMPUTE_CLOUDRUN_URL:-}
       COMPUTE_CLOUDRUN_SECRET: ${COMPUTE_CLOUDRUN_SECRET:-}
       COMPUTE_CLOUDRUN_TIMEOUT_S: ${COMPUTE_CLOUDRUN_TIMEOUT_S:-120}
+      NAUTILUS_SIDECAR_URL: ${NAUTILUS_SIDECAR_URL:-}
+      NAUTILUS_SIDECAR_SECRET: ${NAUTILUS_SIDECAR_SECRET:-}
+      OPENBB_API_URL: ${OPENBB_API_URL:-}
+      OPENBB_MCP_URL: ${OPENBB_MCP_URL:-}
+      OPENBB_API_TOKEN: ${OPENBB_API_TOKEN:-}
+      KRONOS_SERVICE_URL: ${KRONOS_SERVICE_URL:-}
+      KRONOS_SERVICE_TOKEN: ${KRONOS_SERVICE_TOKEN:-}
+      TRADINGAGENTS_SIDECAR_URL: ${TRADINGAGENTS_SIDECAR_URL:-}
+      TRADINGAGENTS_SIDECAR_TOKEN: ${TRADINGAGENTS_SIDECAR_TOKEN:-}
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
@@ -169,6 +188,7 @@ services:
       LOG_FORMAT: json
     volumes:
       - ./freqtrade/user_data:/freqtrade/user_data
+      - ./nautilus_strategies:/app/nautilus_strategies:ro
       - tenantdata:/var/lib/alphaloop/tenants
       - ./deploy-state:/var/lib/alphaloop/deploy:ro
     depends_on:
@@ -178,6 +198,111 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ── Optional Sidecars (deployed one-click via .github/workflows/deploy-sidecars.yml) ──
+
+  nautilus-sidecar:
+    image: ${NAUTILUS_IMAGE:-ghcr.io/alphaloop/alphaloop-nautilus-sidecar:latest}
+    profiles: ["nautilus"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 768m
+    environment:
+      TENANT_ID: ${NAUTILUS_TENANT_ID:-1}
+      NAUTILUS_SIDECAR_SECRET: ${NAUTILUS_SIDECAR_SECRET:-}
+      ALPHALOOP_CONTROL_PLANE_URL: http://api:8000
+      NAUTILUS_STORAGE_DIR: /var/lib/nautilus/strategies
+      NAUTILUS_CATALOG_DIR: /var/lib/nautilus/catalog
+      NAUTILUS_SPAWN_PROCESSES: ${NAUTILUS_SPAWN_PROCESSES:-true}
+      IBKR_HOST: ${IBKR_HOST:-ibkr-gateway}
+      IBKR_PORT: ${IBKR_PORT:-4002}
+      IBKR_CLIENT_ID: ${IBKR_CLIENT_ID:-1}
+      LOG_LEVEL: INFO
+    volumes:
+      - nautilusdata:/var/lib/nautilus
+      - ./nautilus_strategies:/app/nautilus_strategies:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8900/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    logging: *default-logging
+
+  ibkr-gateway:
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    profiles: ["ibkr"]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    environment:
+      TWS_USERID: ${IBKR_TWS_USERID:-}
+      TWS_PASSWORD: ${IBKR_TWS_PASSWORD:-}
+      TRADING_MODE: ${IBKR_TRADING_MODE:-paper}
+      READ_ONLY_API: ${IBKR_READ_ONLY_API:-no}
+    restart: unless-stopped
+    logging: *default-logging
+
+  openbb:
+    image: ${OPENBB_IMAGE:-ghcr.io/openbb-finance/openbb-platform:latest}
+    profiles: ["openbb"]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1024m
+    command: ["uvicorn", "openbb_core.api.rest_api:app", "--host", "0.0.0.0", "--port", "6900"]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:6900/api/v1/system', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    logging: *default-logging
+
+  tradingagents-sidecar:
+    image: ${TRADINGAGENTS_IMAGE:-ghcr.io/alphaloop/alphaloop-tradingagents-sidecar:latest}
+    profiles: ["tradingagents"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    environment:
+      TRADINGAGENTS_SIDECAR_TOKEN: ${TRADINGAGENTS_SIDECAR_TOKEN:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8910/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    logging: *default-logging
+
+  kronos-sidecar:
+    image: ${KRONOS_IMAGE:-ghcr.io/alphaloop/alphaloop-kronos-sidecar:latest}
+    profiles: ["kronos"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 2048m
+    environment:
+      KRONOS_SERVICE_TOKEN: ${KRONOS_SERVICE_TOKEN:-}
+      KRONOS_MODEL_ID: ${KRONOS_MODEL_ID:-NeoQuasar/Kronos-small}
+      KRONOS_TOKENIZER_ID: ${KRONOS_TOKENIZER_ID:-NeoQuasar/Kronos-Tokenizer-base}
+      KRONOS_DEVICE: ${KRONOS_DEVICE:-cpu}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8920/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     restart: unless-stopped
     logging: *default-logging
 
@@ -224,3 +349,4 @@ volumes:
   pgdata:
   redisdata:
   tenantdata:
+  nautilusdata:

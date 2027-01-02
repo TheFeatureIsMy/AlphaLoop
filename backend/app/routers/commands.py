@@ -1,4 +1,10 @@
-"""Command Bus API — enqueue and query commands."""
+"""Command Bus API — enqueue and query commands.
+
+Raw bus passthrough: it can enqueue any command type with a caller-supplied
+payload (and therefore a caller-supplied ``tenant_id``), so it is platform-admin
+only. Product flows must go through their own routers, which validate the
+request and derive the tenant from the authenticated context.
+"""
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -6,9 +12,14 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.command import CommandCreate, CommandResponse, CommandCancelResponse
+from app.security.deps import require_platform_admin
 from app.services.command_bus import CommandBusService
 
-router = APIRouter(prefix="/api/v2/commands", tags=["command-bus"])
+router = APIRouter(
+    prefix="/api/v2/commands",
+    tags=["command-bus"],
+    dependencies=[Depends(require_platform_admin)],
+)
 
 
 @router.post("", response_model=CommandResponse, status_code=201)

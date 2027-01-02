@@ -14,6 +14,7 @@ from app.domain.paper_signal import PaperSignalPosition
 from app.domain.signal import SignalIdentity
 from app.services.market_data_bus import market_data_bus
 from app.services.paper_signal_service import (
+    LADDER_PARTIAL_EXIT_REASON,
     PAPER_MAKER_FEE_RATE,
     PAPER_SLIPPAGE_RATE,
     PAPER_TAKER_FEE_RATE,
@@ -25,8 +26,10 @@ from app.services.paper_signal_service import (
     apply_execution_slippage,
     calc_liquidation_price,
     clear_funding_ledger,
+    get_position_entry_fee_rate,
     get_position_funding_usdt,
     round_price,
+    set_position_entry_fee_rate,
     transfer_partial_funding_usdt,
 )
 from app.services.system_settings import SystemSettingsService
@@ -216,6 +219,9 @@ class PaperBrokerService:
         all_rows = self._tenant_filter(db.query(PaperSignalPosition), tenant_id).all()
         starting_equity = self.get_starting_equity(db, tenant_id=tenant_id)
         closed_rows = [r for r in all_rows if r.status == "closed"]
+        # Ladder partial-TP tranches are slices of ONE position: keep their realized
+        # PnL, but never count them as closed trades or wins.
+        closed_trade_rows = [r for r in closed_rows if r.exit_reason != LADDER_PARTIAL_EXIT_REASON]
         open_rows = [r for r in all_rows if r.status == "open"]
         pending_rows = [r for r in all_rows if r.status == "pending"]
         cancelled_rows = [r for r in all_rows if r.status == "cancelled"]
@@ -228,8 +234,10 @@ class PaperBrokerService:
         frozen_margin = sum(float(r.size_usdt or 0.0) / lev_map.get(str(r.id), 1.0) for r in pending_rows)
         equity = starting_equity + realized + unrealized
         buying_power = max(0.0, equity - used_margin - frozen_margin)
-        wins = sum(1 for r in closed_rows if float(r.pnl_usdt or 0.0) > 0)
-        win_rate_pct = round((wins / len(closed_rows)) * 100.0, 2) if closed_rows else None
+        wins = sum(1 for r in closed_trade_rows if float(r.pnl_usdt or 0.0) > 0)
+        win_rate_pct = (
+            round((wins / len(closed_trade_rows)) * 100.0, 2) if closed_trade_rows else None
+        )
         funding_ledger = _load_funding_ledger(db, tenant_id)
         open_ids = {str(r.id) for r in open_rows}
         funding_pnl_usdt = round(
@@ -260,7 +268,7 @@ class PaperBrokerService:
             "total_pnl": round(realized + unrealized, 2),
             "open_count": len(open_rows),
             "pending_count": len(pending_rows),
-            "closed_count": len(closed_rows),
+            "closed_count": len(closed_trade_rows),
             "cancelled_count": len(cancelled_rows),
             "win_rate_pct": win_rate_pct,
             "fee_model": {
@@ -403,6 +411,7 @@ class PaperBrokerService:
                     entry = float(target.entry_price or exec_price)
                     cur_size_usdt = float(target.size_usdt or 1000.0)
                     open_qty = (cur_size_usdt / entry) if entry > 0 else 0.0
+                    target_entry_fee_rate = get_position_entry_fee_rate(db, tenant_id, str(target.id))
 
                     # Support partial reduce-only close (e.g. APEX resting limit ladder TP tranches)
                     if reduce_only and open_qty > 0 and 0.0 < float(qty) < (open_qty * 0.98):
@@ -422,6 +431,7 @@ class PaperBrokerService:
                                 entry,
                                 partial_fill_px,
                                 closed_entry_notional,
+                                entry_fee_rate=target_entry_fee_rate,
                                 exit_fee_rate=PAPER_MAKER_FEE_RATE,
                                 funding_usdt=partial_funding,
                                 include_exit_fee=True,
@@ -432,6 +442,7 @@ class PaperBrokerService:
                                 entry,
                                 partial_fill_px,
                                 remaining_entry_notional,
+                                entry_fee_rate=target_entry_fee_rate,
                                 funding_usdt=rem_funding,
                                 include_exit_fee=False,
                             )
@@ -488,6 +499,7 @@ class PaperBrokerService:
                         entry,
                         close_fill_px,
                         cur_size_usdt,
+                        entry_fee_rate=target_entry_fee_rate,
                         exit_fee_rate=PAPER_MAKER_FEE_RATE if is_maker_order else PAPER_TAKER_FEE_RATE,
                         funding_usdt=close_funding,
                         include_exit_fee=True,
@@ -537,6 +549,10 @@ class PaperBrokerService:
                 resolved_margin_mode = "isolated" if eff_leverage > 1.0 else "cash"
 
         size_usdt = round(max(10.0, float(qty) * exec_price), 2)
+        # The ledger is notional-denominated and enforces a $10 dust floor, so the
+        # response must report the quantity that was actually booked — never the
+        # requested one, which would make qty * fill_price disagree with notional_usd.
+        effective_qty = round(size_usdt / exec_price, 8)
         required_margin = round(size_usdt / eff_leverage, 2)
         est_liq = calc_liquidation_price(clean_side, exec_price, eff_leverage)
 
@@ -561,6 +577,7 @@ class PaperBrokerService:
             effective_source = f"unified_paper:{resolved_margin_mode}:{eff_leverage:g}x"
 
         row_status = "pending" if is_pending_limit else "open"
+        entry_fee_rate = PAPER_MAKER_FEE_RATE if is_maker_order else PAPER_TAKER_FEE_RATE
         init_pnl_pct, init_pnl_usdt = (0.0, 0.0)
         if row_status == "open":
             init_pnl_pct, init_pnl_usdt = PaperSignalService._calc_pnl(
@@ -568,7 +585,7 @@ class PaperBrokerService:
                 exec_price,
                 ref_market_price,
                 size_usdt,
-                entry_fee_rate=PAPER_MAKER_FEE_RATE if is_maker_order else PAPER_TAKER_FEE_RATE,
+                entry_fee_rate=entry_fee_rate,
                 include_exit_fee=False,
             )
         pos = PaperSignalPosition(
@@ -588,6 +605,9 @@ class PaperBrokerService:
         )
         db.add(pos)
         db.flush()
+        if row_status == "open":
+            # A pending limit row records its rate when it fills, not here.
+            set_position_entry_fee_rate(db, tenant_id, str(pos.id), entry_fee_rate)
         return {
             "provider": "paper",
             "order_id": f"paper-{pos.id}",
@@ -596,7 +616,8 @@ class PaperBrokerService:
             "symbol": clean_sym,
             "side": side,
             "order_type": clean_order_type,
-            "qty": qty,
+            "qty": effective_qty,
+            "requested_qty": qty,
             "limit_price": explicit_limit if clean_order_type == "limit" else None,
             "fill_price": None if is_pending_limit else exec_price,
             "stop_loss": sl,

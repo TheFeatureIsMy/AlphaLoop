@@ -2,20 +2,21 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    NAUTILUS_STORAGE_DIR=/var/lib/nautilus/strategies
+    NAUTILUS_STORAGE_DIR=/var/lib/nautilus/strategies \
+    NAUTILUS_CATALOG_DIR=/var/lib/nautilus/catalog
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl build-essential \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 10001 -s /bin/bash nautilus \
-    && mkdir -p /var/lib/nautilus/strategies \
+    && mkdir -p /var/lib/nautilus/strategies /var/lib/nautilus/catalog \
     && chown -R nautilus:nautilus /var/lib/nautilus
 
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY server.py /app/server.py
+COPY adapters.py catalog_ingest.py runtime_manager.py node_runner.py server.py /app/
 RUN chown -R nautilus:nautilus /app
 
 USER nautilus

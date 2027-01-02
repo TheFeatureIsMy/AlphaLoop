@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -33,14 +33,22 @@ import {
 import { api } from "@/lib/api";
 import { useAppMode } from "@/lib/appMode";
 import { backtestRequestBody } from "@/lib/backtest-request";
-import { formatExitReasonCn, formatStatusCn } from "@/lib/format";
+import {
+  formatDrawdownPct,
+  formatExitReasonCn,
+  formatSignedCurrency,
+  formatSignedPct,
+  formatStatusCn,
+  numOrNull,
+  signedTone,
+} from "@/lib/format";
 import { useBacktestDetail, useControlStrategyRun, useCreateVersion, useValidateDSL } from "@/lib/hooks";
 import { useStrategyDeployments } from "@/lib/v3Hooks";
 import { inferMarketFromSymbol, useMarketScope } from "@/lib/market";
-import { countPassedReadinessChecks } from "@/lib/readinessStatus";
-import type { ReadinessCheck } from "@/lib/types";
+import { countPassedReadinessSummary } from "@/lib/readinessStatus";
 import { statusTone } from "@/lib/statusTone";
 import { useToast } from "@/lib/toast";
+import { useDialogFocus } from "@/lib/useDialogFocus";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
@@ -76,6 +84,18 @@ import { VersionTimeline, type VersionItem } from "./VersionTimeline";
 
 type ChartMode = "equity" | "dd";
 type TicketTab = "tune" | "deploy";
+
+const RUN_STATUS_CN: Record<string, string> = {
+  pending: "排队中",
+  running: "运行中",
+  completed: "已完成",
+  failed: "已失败",
+  stopped: "已停止",
+};
+
+/** A stored win rate in (0, 1] that the run's own trades cannot resolve to percent or fraction. */
+const WIN_RATE_UNIT_UNKNOWN_HINT =
+  "该回测记录的胜率单位无法判定（历史记录可能按 0–1 的比例存储），因此不展示数值";
 
 export interface StrategyStudioViewProps {
   strategyId: string;
@@ -143,11 +163,13 @@ function DiagnosticLamp({
   value,
   caption,
   tone,
+  hint,
 }: {
   label: string;
   value: string;
   caption: string;
   tone: LampTone;
+  hint?: string;
 }) {
   const dotClass =
     tone === "good"
@@ -164,15 +186,22 @@ function DiagnosticLamp({
         ? "text-bear"
         : "text-text";
   return (
-    <div className="min-w-0 rounded-xl border border-border bg-surface px-2.5 py-2">
+    <div className="min-w-0 rounded-xl border border-border bg-surface px-2.5 py-2" title={hint}>
       <div className="flex items-center justify-between gap-1 text-[10.5px] text-text-3">
-        <span className="truncate">{label}</span>
-        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[9.5px]">
+        <span className="truncate" title={label}>
+          {label}
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px]">
           <span className={cn("size-1.5 rounded-full", dotClass, tone !== "idle" && "animate-pulse")} />
-          <span className="hidden md:inline">{caption}</span>
+          <span className="hidden md:inline" title={caption}>
+            {caption}
+          </span>
         </span>
       </div>
-      <div className={cn("tnum mt-1 font-mono text-[16px] font-bold leading-tight tracking-tight", valueClass)}>
+      <div
+        className={cn("tnum mt-1 font-mono text-[16px] font-bold leading-tight tracking-tight", valueClass)}
+        title={tone === "idle" ? caption : undefined}
+      >
         {value}
       </div>
     </div>
@@ -388,6 +417,8 @@ export function StrategyStudioView({
   const [leftView, setLeftView] = useState<"blocks" | "params">("blocks");
   const [rightBottomTab, setRightBottomTab] = useState<"heatmap" | "compare" | "trades" | "tearsheet">("heatmap");
   const [deployDrawerOpen, setDeployDrawerOpen] = useState(initialTicketTab === "deploy");
+  const deployDrawerRef = useRef<HTMLElement>(null);
+  useDialogFocus(deployDrawerOpen, deployDrawerRef, () => setDeployDrawerOpen(false));
 
   useEffect(() => {
     setTicketTab(initialTicketTab);
@@ -671,7 +702,7 @@ export function StrategyStudioView({
       const srcNote = srcMode === "offline_benchmark" ? " · 离线基准回退" : "";
       setMessageTone("info");
       setMessage(
-        `全市场组合回测已完成 (#${res.backtest_run_id ?? "—"} · ${res.universe_symbols.length} 只 · 收益 ${Number(res.metrics?.total_return ?? 0).toFixed(2)}%${srcNote})`,
+        `全市场组合回测已完成 (#${res.backtest_run_id ?? "—"} · ${res.universe_symbols.length} 只 · 收益 ${formatSignedPct(numOrNull(res.metrics?.total_return), 2)}${srcNote})`,
       );
       notify("组合回测已完成", `#${res.backtest_run_id ?? "—"}${srcNote}`, "bull");
       refreshWorkspace();
@@ -693,7 +724,7 @@ export function StrategyStudioView({
         date: String(p.date ?? p.timestamp ?? ""),
         value: Number(p.value ?? p.equity ?? 0),
       }))
-      .filter((p) => p.date && Number.isFinite(p.value) && p.value > 0);
+      .filter((p) => p.date && Number.isFinite(p.value));
   }, [btDetail]);
 
   const prevFullCurve = useMemo<EquityPt[]>(() => {
@@ -703,41 +734,45 @@ export function StrategyStudioView({
         date: String(p.date ?? p.timestamp ?? ""),
         value: Number(p.value ?? p.equity ?? 0),
       }))
-      .filter((p) => p.date && Number.isFinite(p.value) && p.value > 0);
+      .filter((p) => p.date && Number.isFinite(p.value));
   }, [prevDetail]);
 
   const curve = useMemo(() => sliceCurve(fullCurve, tf), [fullCurve, tf]);
   const normCurve = useMemo(() => {
     if (curve.length < 2) return [];
-    const base = curve[0].value;
-    return curve.map((p) => ({ date: p.date, raw: p.value, nav: base > 0 ? p.value / base : 1 }));
-  }, [curve]);
-
-  const prevNormNavs = useMemo(() => {
-    if (!showPrevOverlay || prevFullCurve.length < 2 || normCurve.length < 2) return [];
-    const sliced = sliceCurve(prevFullCurve, tf);
-    const base = sliced[0]?.value ?? 1;
-    // Resample to normCurve length so both overlay smoothly on X
-    return normCurve.map((_, i) => {
-      const srcIdx = Math.round((i / Math.max(normCurve.length - 1, 1)) * (sliced.length - 1));
-      const v = sliced[srcIdx]?.value ?? base;
-      return base > 0 ? v / base : 1;
-    });
-  }, [showPrevOverlay, prevFullCurve, normCurve, tf]);
+    // ALL must agree with the run's headline total_return, which is measured against initial capital.
+    const initialCapital = Number(btDetail?.initial_capital);
+    const base =
+      tf === "ALL" && Number.isFinite(initialCapital) && initialCapital > 0
+        ? initialCapital
+        : curve[0].value;
+    if (!(base > 0)) return [];
+    return curve.map((p) => ({ date: p.date, raw: p.value, nav: p.value / base }));
+  }, [curve, tf, btDetail]);
 
   const ddVals = useMemo(() => calcDrawdowns(normCurve.map((p) => p.nav)), [normCurve]);
+  // Deepest point of the displayed window; the run-level max_drawdown covers a different interval.
+  const windowMaxDd = useMemo(
+    () => (ddVals.length ? ddVals.reduce((m, v) => (v < m ? v : m), ddVals[0]) : null),
+    [ddVals],
+  );
 
   const primarySeriesData = useMemo(
     () => normCurve.map((p) => ({ date: p.date, value: (p.nav - 1) * 100 })),
     [normCurve]
   );
-  const overlaySeriesData = useMemo(
-    () =>
-      prevNormNavs.length === normCurve.length
-        ? normCurve.map((p, i) => ({ date: p.date, value: (prevNormNavs[i] - 1) * 100 }))
-        : [],
-    [normCurve, prevNormNavs]
-  );
+  const overlaySeriesData = useMemo(() => {
+    if (!showPrevOverlay || prevFullCurve.length < 2) return [];
+    const sliced = sliceCurve(prevFullCurve, tf);
+    if (sliced.length < 2) return [];
+    const prevInitial = Number(prevDetail?.initial_capital);
+    const base =
+      tf === "ALL" && Number.isFinite(prevInitial) && prevInitial > 0 ? prevInitial : sliced[0].value;
+    if (!(base > 0)) return [];
+    // The previous run keeps its own dates: both lines share the chart's time scale, so the
+    // x positions are aligned by date instead of by array index.
+    return sliced.map((p) => ({ date: p.date, value: (p.value / base - 1) * 100 }));
+  }, [showPrevOverlay, prevFullCurve, tf, prevDetail]);
   const drawdownSeriesData = useMemo(
     () => normCurve.map((p, i) => ({ date: p.date, value: ddVals[i] ?? 0 })),
     [normCurve, ddVals]
@@ -746,29 +781,59 @@ export function StrategyStudioView({
   // Headline Hero Stats (live-updated when hovering lightweight-charts v5!)
   const activeSummaryBt = backtests.find((b) => Number(b.id) === selectedRunId) ?? backtests[0];
   const resObj = (btDetail?.result ?? {}) as Record<string, unknown>;
-  const isUniverseRun = Boolean(resObj.universe_mode);
   const alphaPct = resObj.alpha_pct as number | undefined;
   const benchPct = resObj.benchmark_return_pct as number | undefined;
 
+  // A run that has not completed carries schema defaults (0 / 0.0), not metrics, and a
+  // completed run with no closed trade has no ratio at all. Both must read as unknown.
+  const btStatusRaw = btDetail?.status ?? activeSummaryBt?.status;
+  const btStatus = typeof btStatusRaw === "string" ? btStatusRaw : null;
+  const btTradesRaw = btDetail?.total_trades ?? activeSummaryBt?.total_trades;
+  const btTradesNum =
+    btTradesRaw != null && Number.isFinite(Number(btTradesRaw)) ? Number(btTradesRaw) : null;
+  const btMetricsReady = btStatus === "completed" && btTradesNum != null && btTradesNum > 0;
+  const btNotReadyCaption =
+    btStatus == null
+      ? "待回测"
+      : btStatus === "completed"
+      ? "无交易"
+      : RUN_STATUS_CN[btStatus] ?? "未完成";
+  const btNotReadyHint =
+    btStatus == null
+      ? "尚未选择已完成的回测，指标不可用"
+      : btStatus !== "completed"
+      ? `回测尚未完成（当前状态：${RUN_STATUS_CN[btStatus] ?? btStatus}），指标不可用`
+      : btTradesNum == null
+      ? "回测报告未返回交易笔数，指标不可用"
+      : "回测没有产生任何已平仓交易，指标无定义";
+
   const hoveredPointIdx = useMemo(() => {
-    if (!chartHover || normCurve.length === 0) return null;
-    const found = normCurve.findIndex((p) => p.date.slice(0, 10) === chartHover.date.slice(0, 10));
-    return found >= 0 ? found : null;
+    // `dd` is index-aligned with normCurve too, so the underwater chart hovers the same point.
+    const pt = chartHover?.points.primary ?? chartHover?.points.dd;
+    if (!pt) return null;
+    // Guard against a hover captured before the curve underneath it changed.
+    return normCurve[pt.index]?.date === pt.date ? pt.index : null;
   }, [chartHover, normCurve]);
 
-  const activeIdx = hoveredPointIdx ?? Math.max(0, normCurve.length - 1);
+  const lastIdx = Math.max(0, normCurve.length - 1);
+  // While the crosshair is on the chart, never fall back to another point.
+  const activeIdx = chartHover ? hoveredPointIdx : lastIdx;
+  const activePoint = activeIdx != null ? normCurve[activeIdx] : undefined;
 
   const displayReturnPct = useMemo(() => {
-    if (chartHover?.values.primary != null) return chartHover.values.primary;
-    if (normCurve.length >= 2 && tf !== "ALL") {
-      return (normCurve[activeIdx].nav - 1) * 100;
+    if (chartHover) {
+      return hoveredPointIdx != null ? (normCurve[hoveredPointIdx].nav - 1) * 100 : null;
     }
+    if (normCurve.length >= 2 && tf !== "ALL") {
+      return (normCurve[lastIdx].nav - 1) * 100;
+    }
+    if (!btMetricsReady) return null;
     const raw = btDetail?.total_return ?? activeSummaryBt?.total_return;
-    return raw != null ? Number(raw) : null;
-  }, [chartHover, normCurve, tf, activeIdx, btDetail, activeSummaryBt]);
+    return raw != null && Number.isFinite(Number(raw)) ? Number(raw) : null;
+  }, [chartHover, hoveredPointIdx, normCurve, tf, lastIdx, btDetail, activeSummaryBt, btMetricsReady]);
 
-  const displayEquity = normCurve.length >= 2 ? normCurve[activeIdx]?.raw : null;
-  const isPositive = (displayReturnPct ?? 0) >= 0;
+  const displayEquity = activePoint ? activePoint.raw : null;
+  const isPositive = displayReturnPct == null ? true : displayReturnPct >= 0;
 
   // Trades & CSV Export
   const trades = (btDetail?.trades ?? []) as Record<string, unknown>[];
@@ -800,33 +865,39 @@ export function StrategyStudioView({
   }, [isApexEngine, isDynamicUniverse, univCfg, symbols]);
 
   // Readiness summary for right ticket deploy tab (unified pass/passed/healthy check)
-  const readinessChecks = Array.isArray(readiness?.checks)
-    ? (readiness.checks as ReadinessCheck[])
-    : undefined;
-  const computedReadiness = readinessChecks
-    ? countPassedReadinessChecks(readinessChecks)
-    : {
-        passed: Number(readiness?.passed_count ?? 0),
-        total: Number(readiness?.total ?? 11),
-        pct:
-          Number(readiness?.total ?? 11) > 0
-            ? Math.round((Number(readiness?.passed_count ?? 0) / Number(readiness?.total ?? 11)) * 100)
-            : 0,
-      };
+  const computedReadiness = countPassedReadinessSummary(readiness);
   const readinessPassed = computedReadiness.passed;
   const readinessTotal = computedReadiness.total;
   const readinessPct = computedReadiness.pct;
+  const readinessKnown = computedReadiness.known;
 
   const capPresets = isEquity ? [100000, 500000, 1000000] : [10000, 50000, 100000];
-  const sharpeVal = btDetail?.sharpe_ratio ?? activeSummaryBt?.sharpe_ratio;
-  const mddVal = btDetail?.max_drawdown ?? activeSummaryBt?.max_drawdown;
-  const wrVal = btDetail?.win_rate ?? activeSummaryBt?.win_rate;
-  const pfVal = btDetail?.profit_factor;
+  const sharpeVal = btMetricsReady ? btDetail?.sharpe_ratio ?? activeSummaryBt?.sharpe_ratio : null;
+  const mddVal = btMetricsReady ? btDetail?.max_drawdown ?? activeSummaryBt?.max_drawdown : null;
+  const mddAbs = mddVal != null && Number.isFinite(Number(mddVal)) ? Math.abs(Number(mddVal)) : null;
+  // A stored win rate in (0, 1] is either a genuine sub-1% reading or a legacy fraction the
+  // run's own trades cannot decide between; such a value must not be printed.
+  const wrAmbiguous =
+    btMetricsReady &&
+    (btDetail?.win_rate_unit_ambiguous === true ||
+      (btDetail?.win_rate == null && activeSummaryBt?.win_rate_unit_ambiguous === true));
+  const wrVal = btMetricsReady && !wrAmbiguous ? btDetail?.win_rate ?? activeSummaryBt?.win_rate : null;
+  const pfState =
+    btDetail != null && typeof btDetail.profit_factor_state === "string"
+      ? (btDetail.profit_factor_state as string)
+      : null;
+  // A run that reports the state owns its own value; mixing in the summary would pair a
+  // number with a state that describes a different one.
+  const pfVal =
+    pfState != null ? btDetail?.profit_factor : btDetail?.profit_factor ?? activeSummaryBt?.profit_factor;
   const currSym = strategyMarket === "a_share" ? "¥" : strategyMarket === "hk_stock" ? "HK$" : "$";
   const projectedEnd = displayReturnPct != null ? capital * (1 + displayReturnPct / 100) : null;
   const projectedProfit = displayReturnPct != null ? capital * (displayReturnPct / 100) : null;
   const projectedMaxLoss = mddVal != null ? -Math.abs(capital * (Number(mddVal) / 100)) : null;
   const projectedAlpha = alphaPct != null ? capital * (alphaPct / 100) : null;
+  // The headline follows the chart window (or the hovered point) while max drawdown and alpha are
+  // whole-run figures, so each row names the interval it actually measures.
+  const projectedEndLabel = chartHover ? "悬停点模拟资产" : tf === "ALL" ? "历史模拟期末资产" : `${tf} 区间模拟期末资产`;
   const hasValidationIssue = Boolean(validate.data && (!validate.data.valid || validate.data.warning_count > 0));
 
   const patchDraftDsl = (updater: (clone: Record<string, unknown>) => void) => {
@@ -855,7 +926,8 @@ export function StrategyStudioView({
     const days = Number.isFinite(t0) && Number.isFinite(t1) ? (t1 - t0) / 86_400_000 : 0;
     const startNav = normCurve[0].nav;
     const endNav = normCurve[normCurve.length - 1].nav;
-    if (days < 7 || startNav <= 0 || endNav <= 0) return null;
+    // Annualizing a window shorter than a month produces meaningless figures.
+    if (days < 30 || startNav <= 0 || endNav <= 0) return null;
     return (Math.pow(endNav / startNav, 365 / days) - 1) * 100;
   }, [normCurve]);
 
@@ -863,8 +935,8 @@ export function StrategyStudioView({
     const lampValForRet = annualizedPct ?? displayReturnPct;
     const sharpeNum = sharpeVal != null && Number.isFinite(Number(sharpeVal)) ? Number(sharpeVal) : null;
     const mddNum = mddVal != null && Number.isFinite(Number(mddVal)) ? Math.abs(Number(mddVal)) : null;
-    const isWrRatio = !isUniverseRun && Number(wrVal) > 0 && Number(wrVal) <= 1;
-    const wrPctNum = wrVal != null && Number.isFinite(Number(wrVal)) ? Number(wrVal) * (isWrRatio ? 100 : 1) : null;
+    // Backend persists win_rate as PERCENT (0-100) — never rescale it here.
+    const wrPctNum = wrVal != null && Number.isFinite(Number(wrVal)) ? Number(wrVal) : null;
     const pfNum = pfVal != null && Number.isFinite(Number(pfVal)) ? Number(pfVal) : null;
 
     return (
@@ -1135,13 +1207,9 @@ export function StrategyStudioView({
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 <DiagnosticLamp
                   label={annualizedPct != null ? "年化 CAGR" : "区间收益"}
-                  value={
-                    lampValForRet != null
-                      ? `${lampValForRet >= 0 ? "+" : ""}${lampValForRet.toFixed(annualizedPct != null ? 1 : 2)}%`
-                      : "—"
-                  }
+                  value={formatSignedPct(lampValForRet, annualizedPct != null ? 1 : 2)}
                   caption={
-                    lampValForRet == null ? "待回测" : lampValForRet >= 10 ? "正期望" : lampValForRet >= 0 ? "微正" : "亏损"
+                    lampValForRet == null ? btNotReadyCaption : lampValForRet >= 10 ? "正期望" : lampValForRet >= 0 ? "微正" : "亏损"
                   }
                   tone={
                     lampValForRet == null ? "idle" : lampValForRet >= 10 ? "good" : lampValForRet >= 0 ? "warn" : "bad"
@@ -1150,25 +1218,40 @@ export function StrategyStudioView({
                 <DiagnosticLamp
                   label="夏普比率"
                   value={sharpeNum != null ? sharpeNum.toFixed(2) : "—"}
-                  caption={sharpeNum == null ? "待回测" : sharpeNum >= 1.5 ? "优秀" : sharpeNum >= 1 ? "稳健" : sharpeNum >= 0 ? "偏弱" : "负夏普"}
+                  caption={sharpeNum == null ? btNotReadyCaption : sharpeNum >= 1.5 ? "优秀" : sharpeNum >= 1 ? "稳健" : sharpeNum >= 0 ? "偏弱" : "负夏普"}
                   tone={sharpeNum == null ? "idle" : sharpeNum >= 1 ? "good" : sharpeNum >= 0 ? "warn" : "bad"}
                 />
                 <DiagnosticLamp
                   label="最大回撤"
-                  value={mddNum != null ? `-${mddNum.toFixed(1)}%` : "—"}
-                  caption={mddNum == null ? "待回测" : mddNum <= 10 ? "低回撤" : mddNum <= 20 ? "可控" : "偏高"}
+                  value={formatDrawdownPct(mddNum, 1)}
+                  caption={mddNum == null ? btNotReadyCaption : mddNum <= 10 ? "低回撤" : mddNum <= 20 ? "可控" : "偏高"}
                   tone={mddNum == null ? "idle" : mddNum <= 10 ? "good" : mddNum <= 20 ? "warn" : "bad"}
                 />
                 <DiagnosticLamp
                   label="交易胜率"
-                  value={wrVal != null ? asWinRate(wrVal, isWrRatio) : "—"}
-                  caption={wrPctNum == null ? "待回测" : wrPctNum >= 50 ? "较高" : wrPctNum >= 40 ? "正常" : "偏低"}
+                  value={wrVal != null ? asWinRate(wrVal, false) : "—"}
+                  caption={
+                    wrPctNum == null ? (wrAmbiguous ? "单位未知" : btNotReadyCaption) : wrPctNum >= 50 ? "较高" : wrPctNum >= 40 ? "正常" : "偏低"
+                  }
                   tone={wrPctNum == null ? "idle" : wrPctNum >= 50 ? "good" : wrPctNum >= 40 ? "warn" : "bad"}
+                  hint={wrAmbiguous ? WIN_RATE_UNIT_UNKNOWN_HINT : undefined}
                 />
                 <DiagnosticLamp
                   label="盈亏比 PF"
-                  value={pfVal != null ? asProfitFactor(pfVal) : "—"}
-                  caption={pfNum == null ? "待回测" : pfNum >= 1.5 ? "正期望" : pfNum >= 1 ? "及格" : "负期望"}
+                  value={btMetricsReady ? asProfitFactor(pfVal, pfState) : "—"}
+                  caption={
+                    !btMetricsReady
+                      ? btNotReadyCaption
+                      : pfState === "unreported"
+                      ? "报告未返回"
+                      : pfNum == null
+                      ? "无亏损交易"
+                      : pfNum >= 1.5
+                      ? "正期望"
+                      : pfNum >= 1
+                      ? "及格"
+                      : "负期望"
+                  }
                   tone={pfNum == null ? "idle" : pfNum >= 1.5 ? "good" : pfNum >= 1 ? "warn" : "bad"}
                 />
               </div>
@@ -1200,12 +1283,8 @@ export function StrategyStudioView({
                   <>
                     <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
                       <div className="pointer-events-none absolute top-2 left-3 z-10 flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
-                        <span className={cn("inline-flex items-center gap-1 rounded bg-card/90 px-2 py-0.5 font-semibold", isPositive ? "text-bull" : "text-bear")}>
-                          {chartHover?.values.primary != null
-                            ? `${chartHover.values.primary >= 0 ? "+" : ""}${chartHover.values.primary.toFixed(2)}%`
-                            : displayReturnPct != null
-                              ? `${displayReturnPct >= 0 ? "+" : ""}${displayReturnPct.toFixed(2)}%`
-                              : "—"}
+                        <span className={cn("inline-flex items-center gap-1 rounded bg-card/90 px-2 py-0.5 font-semibold", displayReturnPct == null ? "text-text-3" : isPositive ? "text-bull" : "text-bear")}>
+                          {formatSignedPct(displayReturnPct)}
                         </span>
                         {chartHover && <span className="rounded bg-card/90 px-1.5 py-0.5 text-text-3">{chartHover.date}</span>}
                         {showPrevOverlay && prevRunId != null && <span className="rounded bg-card/90 px-1.5 py-0.5 text-accent-text">虚线 #{prevRunId}</span>}
@@ -1221,12 +1300,12 @@ export function StrategyStudioView({
                     </div>
                     <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
                       <div className="pointer-events-none absolute top-1.5 right-[86px] left-3 z-10 flex items-center justify-between gap-2 whitespace-nowrap font-mono text-[10px]">
-                        <span className="flex items-center gap-1 text-text-3">
+                        <span className="flex items-center gap-1 rounded bg-card/90 px-1.5 py-0.5 text-text-3">
                           <TrendingDown className="size-3 text-bear" />
-                          UNDERWATER DRAWDOWN
+                          水下回撤
                         </span>
-                        <span className="text-bear tnum">
-                          当前 {(ddVals[activeIdx] ?? 0).toFixed(2)}% · 最深 {mddNum != null ? `-${mddNum.toFixed(1)}%` : "—"}
+                        <span className="rounded bg-card/90 px-1.5 py-0.5 text-bear tnum">
+                          当前 {activeIdx != null ? formatDrawdownPct(ddVals[activeIdx], 2) : "—"} · 最深 {formatDrawdownPct(windowMaxDd, 2)}
                         </span>
                       </div>
                       <EquityChartV5 mode="dd" drawdownData={drawdownSeriesData} height={74} ddCompact />
@@ -1261,7 +1340,9 @@ export function StrategyStudioView({
                   )}
                 </div>
 
-                {rightBottomTab === "heatmap" && <StudioMonthlyHeatmap curve={fullCurve} />}
+                {rightBottomTab === "heatmap" && (
+                  <StudioMonthlyHeatmap curve={fullCurve} initialCapital={Number(btDetail?.initial_capital)} />
+                )}
 
                 {rightBottomTab === "compare" && (
                   <RunCompareStrip
@@ -1286,13 +1367,22 @@ export function StrategyStudioView({
                             <tr className="border-b border-border text-[11px] font-medium text-text-3">
                               <th className="py-2 pl-3 pr-2 font-medium">标的</th>
                               <th className="px-2 py-2 font-medium">退出原因</th>
-                              <th className="px-2 py-2 text-right font-medium">净收益</th>
+                              <th
+                                className="px-2 py-2 text-right font-medium"
+                                title="回测账户金额；回测未记录计价币种，因此不带货币符号"
+                              >
+                                净收益
+                              </th>
+                              <th className="px-2 py-2 text-right font-medium">收益率</th>
                               <th className="py-2 pr-3 pl-2 text-right font-medium">复盘</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-border/50">
                             {(showAllTrades ? trades : trades.slice(0, 30)).map((t, i) => {
-                              const p = Number(t.profit_pct ?? t.profit ?? 0);
+                              const profitAbs = numOrNull(t.profit);
+                              const profitPct = numOrNull(t.profit_pct);
+                              const absTone = signedTone(profitAbs);
+                              const pctTone = signedTone(profitPct);
                               return (
                                 <tr
                                   key={i}
@@ -1305,8 +1395,21 @@ export function StrategyStudioView({
                                   <td className="px-2 py-2 text-[11.5px] text-text-2">
                                     {formatExitReasonCn(String(t.exit_reason ?? ""))}
                                   </td>
-                                  <td className={cn("tnum px-2 py-2 text-right font-mono text-[12px] font-bold", p >= 0 ? "text-bull" : "text-bear")}>
-                                    {p >= 0 ? "+" : ""}{p.toFixed(2)}%
+                                  <td
+                                    className={cn(
+                                      "tnum px-2 py-2 text-right font-mono text-[12px] font-bold",
+                                      absTone === "bull" ? "text-bull" : absTone === "bear" ? "text-bear" : "text-text-2",
+                                    )}
+                                  >
+                                    {formatSignedCurrency(profitAbs, "", 2)}
+                                  </td>
+                                  <td
+                                    className={cn(
+                                      "tnum px-2 py-2 text-right font-mono text-[12px] font-bold",
+                                      pctTone === "bull" ? "text-bull" : pctTone === "bear" ? "text-bear" : "text-text-2",
+                                    )}
+                                  >
+                                    {formatSignedPct(profitPct, 2)}
                                   </td>
                                   <td className="py-2 pr-3 pl-2 text-right">
                                     <CandlestickChart className="ml-auto size-3.5 text-accent-text" />
@@ -1491,11 +1594,16 @@ export function StrategyStudioView({
                 className="fixed inset-0 z-40 bg-black/60"
               />
               <motion.aside
+                ref={deployDrawerRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label="模拟托管与上线配置"
+                tabIndex={-1}
                 initial={{ x: "100%" }}
                 animate={{ x: 0 }}
                 exit={{ x: "100%" }}
                 transition={{ type: "spring", stiffness: 380, damping: 36 }}
-                className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[480px] flex-col border-l border-border bg-card shadow-elevated"
+                className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[480px] flex-col border-l border-border bg-card shadow-elevated outline-none"
               >
                 <div className="flex items-center justify-between border-b border-border px-4 py-3">
                   <div>
@@ -1531,14 +1639,14 @@ export function StrategyStudioView({
                     <div className="flex items-center justify-between text-[12px]">
                       <span className="font-semibold text-text">实盘准入门禁</span>
                       <span className="tnum font-mono font-bold text-accent-text">
-                        {readinessPassed}/{readinessTotal}
+                        {readinessKnown ? `${readinessPassed}/${readinessTotal}` : "—"}
                       </span>
                     </div>
                     <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-card">
                       <div
                         className="h-full rounded-full transition-[width] duration-500"
                         style={{
-                          width: `${readinessPct}%`,
+                          width: `${readinessKnown ? readinessPct : 0}%`,
                           background: readinessPct >= 80 ? "var(--bull)" : "var(--accent)",
                         }}
                       />
@@ -1550,7 +1658,7 @@ export function StrategyStudioView({
                         onClick={onOpenReadinessDrawer}
                         className="text-[11.5px] font-semibold text-accent-text hover:underline"
                       >
-                        查看全部 {readinessTotal} 项 →
+                        {readinessKnown ? `查看全部 ${readinessTotal} 项 →` : "查看门禁详情 →"}
                       </button>
                     </div>
                   </div>
@@ -1720,7 +1828,7 @@ export function StrategyStudioView({
                   />
                 ) : (
                   <span className="font-display text-[30px] font-bold leading-none tracking-[-0.03em] text-text-3">
-                    尚未回测
+                    {chartHover ? "—" : "尚未回测"}
                   </span>
                 )}
                 {displayEquity != null && (
@@ -1732,10 +1840,14 @@ export function StrategyStudioView({
                   <span
                     className={cn(
                       "tnum rounded-full px-2.5 py-0.5 text-[12px] font-semibold",
-                      alphaPct >= 0 ? "bg-bull-soft text-bull" : "bg-bear-soft text-bear",
+                      signedTone(alphaPct, 1) === "bull"
+                        ? "bg-bull-soft text-bull"
+                        : signedTone(alphaPct, 1) === "bear"
+                          ? "bg-bear-soft text-bear"
+                          : "bg-surface text-text-2",
                     )}
                   >
-                    跑赢基准 {alphaPct >= 0 ? "+" : ""}{alphaPct.toFixed(1)}%
+                    全回测超额收益 {formatSignedPct(alphaPct, 1)}
                   </span>
                 )}
               </div>
@@ -1743,11 +1855,11 @@ export function StrategyStudioView({
                 {normCurve.length >= 2 ? (
                   chartHover ? (
                     <>
-                      {chartHover.date} 当日水下回撤{" "}
+                      {chartHover.date} 该点水下回撤{" "}
                       <span className="font-semibold text-bear">
-                        {(ddVals[activeIdx] ?? 0).toFixed(2)}%
+                        {activeIdx != null ? formatDrawdownPct(ddVals[activeIdx], 2) : "—"}
                       </span>
-                      {benchPct != null ? `，同期基准 ${benchPct >= 0 ? "+" : ""}${benchPct.toFixed(2)}%` : ""}
+                      {benchPct != null ? `，全回测基准 ${formatSignedPct(benchPct, 2)}` : ""}
                     </>
                   ) : (
                     <>
@@ -1875,7 +1987,10 @@ export function StrategyStudioView({
               <WarmTooltip content="夏普比率：每承担 1 单位波动风险换取的超额收益。一般 >1.0 较稳健，>2.0 为优秀。">
                 <span tabIndex={0} className="inline-block cursor-help text-[11.5px] text-text-3 underline decoration-dotted underline-offset-4">夏普比率</span>
               </WarmTooltip>
-              <div className="tnum mt-1 font-display text-[18px] font-bold text-text">
+              <div
+                className="tnum mt-1 font-display text-[18px] font-bold text-text"
+                title={sharpeVal == null ? btNotReadyHint : undefined}
+              >
                 {sharpeVal != null ? Number(sharpeVal).toFixed(2) : "—"}
               </div>
             </div>
@@ -1883,24 +1998,42 @@ export function StrategyStudioView({
               <WarmTooltip content="最大回撤：历史净值从阶段最高点回落到最低点的最大跌幅，用来衡量最坏情况下的心理与资金承受力。">
                 <span tabIndex={0} className="inline-block cursor-help text-[11.5px] text-text-3 underline decoration-dotted underline-offset-4">最大回撤</span>
               </WarmTooltip>
-              <div className="tnum mt-1 font-display text-[18px] font-bold text-bear">
-                {mddVal != null ? `${Number(mddVal).toFixed(1)}%` : "—"}
+              <div
+                className={cn(
+                  "tnum mt-1 font-display text-[18px] font-bold",
+                  mddAbs == null ? "text-text-3" : "text-bear"
+                )}
+                title={mddAbs == null ? btNotReadyHint : undefined}
+              >
+                {formatDrawdownPct(mddAbs, 1)}
               </div>
             </div>
             <div className="px-4 py-3">
               <WarmTooltip content="交易胜率：盈利平仓笔数占总平仓笔数的比例。趋势策略常为 35%–50%，需配合盈亏比一起看。">
                 <span tabIndex={0} className="inline-block cursor-help text-[11.5px] text-text-3 underline decoration-dotted underline-offset-4">交易胜率</span>
               </WarmTooltip>
-              <div className="tnum mt-1 font-display text-[18px] font-bold text-text">
-                {wrVal != null ? asWinRate(wrVal, !isUniverseRun && Number(wrVal) > 0 && Number(wrVal) <= 1) : "—"}
+              <div
+                className="tnum mt-1 font-display text-[18px] font-bold text-text"
+                title={wrVal == null ? (wrAmbiguous ? WIN_RATE_UNIT_UNKNOWN_HINT : btNotReadyHint) : undefined}
+              >
+                {wrVal != null ? asWinRate(wrVal, false) : "—"}
               </div>
             </div>
             <div className="px-4 py-3">
               <WarmTooltip content="盈亏比（Profit Factor）：总盈利额除以总亏损额。>1.5 表示策略长期具备正期望值。">
                 <span tabIndex={0} className="inline-block cursor-help text-[11.5px] text-text-3 underline decoration-dotted underline-offset-4">盈亏比</span>
               </WarmTooltip>
-              <div className="tnum mt-1 font-display text-[18px] font-bold text-text">
-                {pfVal !== undefined ? asProfitFactor(pfVal) : "—"}
+              <div
+                className="tnum mt-1 font-display text-[18px] font-bold text-text"
+                title={
+                  !btMetricsReady
+                    ? btNotReadyHint
+                    : pfState === "unreported"
+                    ? "回测报告未返回盈亏比"
+                    : undefined
+                }
+              >
+                {btMetricsReady ? asProfitFactor(pfVal, pfState) : "—"}
               </div>
             </div>
           </div>
@@ -1979,7 +2112,7 @@ export function StrategyStudioView({
                   initialCapital={capital}
                 />
                 <DeepTearsheetPanel resultObj={resObj} curve={fullCurve} selectedRunId={selectedRunId} />
-                <StudioMonthlyHeatmap curve={fullCurve} />
+                <StudioMonthlyHeatmap curve={fullCurve} initialCapital={Number(btDetail?.initial_capital)} />
               </div>
             )}
 
@@ -2039,8 +2172,16 @@ export function StrategyStudioView({
                               </td>
                               <td className="tnum px-2 py-2.5 text-right font-mono text-[12px] font-bold">
                                 {ret != null ? (
-                                  <span className={ret >= 0 ? "text-bull" : "text-bear"}>
-                                    {ret >= 0 ? "+" : ""}{ret.toFixed(2)}%
+                                  <span
+                                    className={
+                                      signedTone(ret, 2) === "bull"
+                                        ? "text-bull"
+                                        : signedTone(ret, 2) === "bear"
+                                          ? "text-bear"
+                                          : "text-text-2"
+                                    }
+                                  >
+                                    {formatSignedPct(ret, 2)}
                                   </span>
                                 ) : (
                                   "—"
@@ -2049,8 +2190,19 @@ export function StrategyStudioView({
                               <td className="tnum px-2 py-2.5 text-right font-mono text-[12px] text-text-2">
                                 {bt.sharpe_ratio != null ? Number(bt.sharpe_ratio).toFixed(2) : "—"}
                               </td>
-                              <td className="tnum px-2 py-2.5 text-right font-mono text-[12px] text-bear">
-                                {bt.max_drawdown != null ? `${Number(bt.max_drawdown).toFixed(1)}%` : "—"}
+                              <td
+                                className={cn(
+                                  "tnum px-2 py-2.5 text-right font-mono text-[12px]",
+                                  bt.max_drawdown == null || !Number.isFinite(Number(bt.max_drawdown))
+                                    ? "text-text-3"
+                                    : signedTone(-Math.abs(Number(bt.max_drawdown)), 1) === "bear"
+                                      ? "text-bear"
+                                      : "text-text-2"
+                                )}
+                              >
+                                {bt.max_drawdown != null && Number.isFinite(Number(bt.max_drawdown))
+                                  ? formatDrawdownPct(Number(bt.max_drawdown), 1)
+                                  : "—"}
                               </td>
                               <td className="tnum pl-2 pr-4 py-2.5 text-right font-mono text-[11px] text-text-3">
                                 {bt.completed_at
@@ -2095,16 +2247,24 @@ export function StrategyStudioView({
                           <tr className="border-b border-border text-[11px] font-medium text-text-3">
                             <th className="py-2 pl-4 pr-2 font-medium">标的</th>
                             <th className="px-2 py-2 font-medium">退出原因</th>
-                            <th className="px-2 py-2 text-right font-medium">收益</th>
+                            <th
+                              className="px-2 py-2 text-right font-medium"
+                              title="回测账户金额；回测未记录计价币种，因此不带货币符号"
+                            >
+                              净收益
+                            </th>
+                            <th className="px-2 py-2 text-right font-medium">收益率</th>
                             <th className="px-2 py-2 text-right font-medium">平仓日</th>
                             <th className="pl-2 pr-4 py-2 text-right font-medium">复盘</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border/50">
                           {(showAllTrades ? trades : trades.slice(0, 20)).map((t, i) => {
-                            const hasPct = t.profit_pct != null;
-                            const p = Number(t.profit_pct ?? t.profit ?? 0);
-                            const win = p >= 0;
+                            const profitAbs = numOrNull(t.profit);
+                            const profitPct = numOrNull(t.profit_pct);
+                            const win = (profitAbs ?? profitPct ?? 0) >= 0;
+                            const absTone = signedTone(profitAbs);
+                            const pctTone = signedTone(profitPct);
                             const rawClose = t.close_time ?? t.close_date;
                             const d = rawClose ? new Date(String(rawClose)) : null;
                             return (
@@ -2136,8 +2296,21 @@ export function StrategyStudioView({
                                 <td className="px-2 py-2 text-[11.5px] text-text-2">
                                   {formatExitReasonCn(String(t.exit_reason ?? ""))}
                                 </td>
-                                <td className={cn("tnum px-2 py-2 text-right font-mono text-[12px] font-bold", win ? "text-bull" : "text-bear")}>
-                                  {win ? "+" : ""}{p.toFixed(2)}{hasPct ? "%" : ""}
+                                <td
+                                  className={cn(
+                                    "tnum px-2 py-2 text-right font-mono text-[12px] font-bold",
+                                    absTone === "bull" ? "text-bull" : absTone === "bear" ? "text-bear" : "text-text-2",
+                                  )}
+                                >
+                                  {formatSignedCurrency(profitAbs, "", 2)}
+                                </td>
+                                <td
+                                  className={cn(
+                                    "tnum px-2 py-2 text-right font-mono text-[12px] font-bold",
+                                    pctTone === "bull" ? "text-bull" : pctTone === "bear" ? "text-bear" : "text-text-2",
+                                  )}
+                                >
+                                  {formatSignedPct(profitPct, 2)}
                                 </td>
                                 <td className="tnum px-2 py-2 text-right font-mono text-[11px] text-text-3">
                                   {d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString("zh-CN") : "—"}
@@ -2292,7 +2465,7 @@ export function StrategyStudioView({
                 {projectedEnd != null && projectedProfit != null ? (
                   <div className="space-y-3">
                     <div>
-                      <div className="text-[12px] font-medium text-text-3">历史模拟期末资产</div>
+                      <div className="text-[12px] font-medium text-text-3">{projectedEndLabel}</div>
                       <div className="mt-0.5 flex items-baseline justify-between gap-2">
                         <AnimatedNumber
                           value={projectedEnd}
@@ -2317,7 +2490,7 @@ export function StrategyStudioView({
                     <div className="space-y-1.5 border-t border-border pt-2.5 text-[12.5px]">
                       {projectedMaxLoss != null && (
                         <div className="flex items-center justify-between">
-                          <span className="text-text-2">历史最深浮亏</span>
+                          <span className="text-text-2">历史最深浮亏（全回测）</span>
                           <AnimatedNumber
                             value={projectedMaxLoss}
                             decimals={0}
@@ -2329,7 +2502,7 @@ export function StrategyStudioView({
                       )}
                       {projectedAlpha != null && (
                         <div className="flex items-center justify-between">
-                          <span className="text-text-2">对比基准多赚</span>
+                          <span className="text-text-2">对比基准多赚（全回测）</span>
                           <AnimatedNumber
                             value={projectedAlpha}
                             decimals={0}
@@ -2706,14 +2879,14 @@ export function StrategyStudioView({
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="font-semibold text-text">实盘准入门禁</span>
                   <span className="tnum font-mono font-bold text-accent-text">
-                    {readinessPassed}/{readinessTotal}
+                    {readinessKnown ? `${readinessPassed}/${readinessTotal}` : "—"}
                   </span>
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-card">
                   <div
                     className="h-full rounded-full transition-[width] duration-500"
                     style={{
-                      width: `${readinessPct}%`,
+                      width: `${readinessKnown ? readinessPct : 0}%`,
                       background: readinessPct >= 80 ? "var(--bull)" : "var(--accent)",
                     }}
                   />
@@ -2725,7 +2898,7 @@ export function StrategyStudioView({
                     onClick={onOpenReadinessDrawer}
                     className="text-[11.5px] font-semibold text-accent-text hover:underline"
                   >
-                    查看全部 11 项 →
+                    {readinessKnown ? `查看全部 ${readinessTotal} 项 →` : "查看门禁详情 →"}
                   </button>
                 </div>
               </div>

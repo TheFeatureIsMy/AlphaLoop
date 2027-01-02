@@ -335,6 +335,28 @@ class TestCrossSectionalIC:
         ic = cross_sectional_ic(fv, rets)
         assert len(ic) == 0
 
+    def test_constant_cross_section_is_dropped_not_recorded_as_zero(self):
+        """A constant cross-section has no correlation; recording 0.0 would add a
+        fabricated "no relationship" observation and drag the IC toward zero."""
+        dates = pd.date_range("2025-01-01", periods=20, freq="D")
+        rng = np.random.default_rng(7)
+        fv: dict[str, pd.Series] = {}
+        rets: dict[str, pd.Series] = {}
+        for i in range(MIN_UNIVERSE_SIZE + 2):
+            sym = f"ASSET{i:02d}"
+            fv[sym] = pd.Series(rng.normal(0, 1, 20), index=dates)
+            rets[sym] = pd.Series(rng.normal(0, 1, 20), index=dates)
+        for sym in fv:
+            fv[sym].iloc[:5] = 1.0  # constant factor on the first five dates
+
+        ic = cross_sectional_ic(fv, rets)
+        rank_ic = cross_sectional_rank_ic(fv, rets)
+
+        assert len(ic) == 15
+        assert len(rank_ic) == 15
+        assert set(ic.index).isdisjoint(set(dates[:5]))
+        assert set(rank_ic.index).isdisjoint(set(dates[:5]))
+
 
 class TestCrossSectionalRankIC:
     def test_returns_series(self):
@@ -770,7 +792,12 @@ class TestOutOfSampleTest:
     def test_insufficient_data(self):
         fv, rets = _make_cross_sectional_data(n_assets=15, n_days=5)
         result = out_of_sample_test(fv, rets)
-        assert result["train_ic_mean"] == 0.0
+        # Too few common dates to split: the IC was never measured, so it is unknown
+        # rather than a measured zero.
+        assert result["train_ic_mean"] is None
+        assert result["test_ic_mean"] is None
+        assert result["ic_decay"] is None
+        assert result["is_robust"] is False
 
     def test_custom_train_ratio(self):
         fv, rets = _make_cross_sectional_data(n_assets=20, n_days=100)

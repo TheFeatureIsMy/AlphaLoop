@@ -82,9 +82,6 @@ class Settings(BaseSettings):
     # Worker SLA split profile: "all" (single worker), "exec" / "data" / "compute",
     # or two-tier "realtime" (exec + ticker) vs "background" (scanners/cleanups/agents).
     worker_role: str = "all"
-    # SLA-isolated worker role: "all" (single worker), "exec" (orders/risk/alerts/dsl),
-    # "data" (ticker/scanner/radar/health), or "compute" (backtest/agents/maintenance).
-    worker_role: str = "all"
     tenant_audit_retention_days: int = 365
     tenant_audit_cleanup_interval_hours: int = 24
     tenant_audit_archive_dir: str = ""

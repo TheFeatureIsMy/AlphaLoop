@@ -36,7 +36,6 @@ export function NodeShell({
     <div className={classes.join(' ')} data-node-type={type}>
       <div className="pa-node-header">
         <span className="pa-node-dot" style={{ background: dotColor }} aria-hidden />
-        <span className="pa-node-type">{type}</span>
         <span className="pa-node-title" title={title}>{title}</span>
       </div>
 

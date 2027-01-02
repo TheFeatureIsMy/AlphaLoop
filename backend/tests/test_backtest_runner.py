@@ -133,7 +133,8 @@ class TestRunSuccess:
         assert m.total_return_pct == pytest.approx(12.5)
         assert m.sharpe_ratio == pytest.approx(1.45)
         assert m.max_drawdown_pct == pytest.approx(8.0)
-        assert m.win_rate == pytest.approx(12 / 20)
+        # B1: win_rate is PERCENT (0-100), not a fraction.
+        assert m.win_rate == pytest.approx(12 / 20 * 100.0)
         assert m.profit_factor == pytest.approx(1.8)
         assert m.total_trades == 20
         assert m.avg_trade_duration == "2:30:00"
@@ -316,3 +317,53 @@ def test_build_config_without_slippage_keeps_fee(tmp_path):
     )
     config = json.loads(Path(config_path).read_text())
     assert config["trading_fee"] == 0.0005
+
+
+def test_strategy_comparison_branch_keeps_drawdown_sign_invariant(tmp_path):
+    """A multi-strategy freqtrade run reports max_drawdown as a negative fraction.
+
+    BacktestRun.max_drawdown must stay a positive magnitude on both parse
+    branches, otherwise a delta between two runs from different branches is
+    meaningless.
+    """
+    ft_dir = tmp_path / "freqtrade"
+    user_data = ft_dir / "user_data"
+    results_dir = user_data / "backtest_results"
+    for d in (user_data / "strategies", results_dir):
+        d.mkdir(parents=True)
+    (user_data / "config.json").write_text(json.dumps({"exchange": {"name": "binance"}}), encoding="utf-8")
+    (ft_dir / "start.py").write_text("# placeholder", encoding="utf-8")
+
+    run_dir = results_dir / "run_cmp"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "backtest-result-cmp.json").write_text(
+        json.dumps(
+            {
+                "strategy": {},
+                "strategy_comparison": [
+                    {
+                        "profit_total": 0.125,
+                        "trades": 20,
+                        "wins": 12,
+                        "max_drawdown": -0.221,
+                        "sharpe": 1.45,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    runner = FreqtradeBacktestRunner(freqtrade_dir=ft_dir)
+    fake_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="ok\n", stderr="")
+    with patch("app.services.backtest_runner.subprocess.run", return_value=fake_proc):
+        result = runner.run(
+            dsl=SAMPLE_DSL,
+            timerange="20240101-20240201",
+            symbols=["BTC/USDT"],
+            run_id="cmp",
+        )
+
+    assert result.success is True
+    assert result.metrics is not None
+    assert result.metrics.max_drawdown_pct == pytest.approx(22.1)

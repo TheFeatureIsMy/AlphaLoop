@@ -255,3 +255,33 @@ def test_full_auto_executes_l3_risk_and_emergency_stop(client, session):
     )
     assert r3.status_code == 200
     assert len(AccountRiskFirewall.current_locks(tenant_id=None)) == 0
+
+
+def test_copilot_refuses_a_threshold_the_firewall_cannot_enforce(session):
+    """A threshold of 0 or less is substituted by the DSL default at enforcement time,
+    so the copilot must refuse it instead of storing a limit that is never in force."""
+    import asyncio
+
+    from app.services.copilot_control_service import CopilotControlService
+
+    svc = CopilotControlService()
+    for params in ({"daily_loss_limit": 0}, {"weekly_loss_limit": -2}, {"consecutive_losses_limit": 0}):
+        res = asyncio.run(
+            svc._execute_action("update_risk_rules", params, session, None, None, "approve_all")
+        )
+        assert res["ok"] is False, params
+
+
+def test_copilot_refuses_a_percentage_that_would_read_back_as_a_fraction(session):
+    """A percentage is stored as a fraction, so a limit above 100 would be reported and
+    enforced 100x smaller than the number the operator approved."""
+    import asyncio
+
+    from app.services.copilot_control_service import CopilotControlService
+
+    svc = CopilotControlService()
+    for params in ({"daily_loss_limit": 150}, {"weekly_loss_limit": 100.5}, {"max_drawdown": 101}):
+        res = asyncio.run(
+            svc._execute_action("update_risk_rules", params, session, None, None, "approve_all")
+        )
+        assert res["ok"] is False, params

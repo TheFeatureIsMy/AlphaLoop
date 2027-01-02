@@ -89,6 +89,7 @@ def get_shadow_windows(symbol: str = Query(default="BTC/USDT")):
     """Return shadow window data from ShadowWindowService if available."""
     svc = _get_shadow_window_service()
     windows = svc.get_all_windows(symbol=symbol)
+    tracked = svc.opened_total > 0
 
     if not windows:
         # No active windows — return empty data
@@ -96,6 +97,7 @@ def get_shadow_windows(symbol: str = Query(default="BTC/USDT")):
             state="healthy",
             reason_codes=[],
             symbol=symbol,
+            tracked=tracked,
             windows=[],
         ).model_dump()
 
@@ -123,12 +125,20 @@ def get_shadow_windows(symbol: str = Query(default="BTC/USDT")):
             status=status,
             violation_type=violation_type,
             reason_codes=reasons,
+            fast_timeframe=w.fast_timeframe,
+            direction=w.direction,
+            fast_candle_count=w.fast_candle_count,
+            fast_candle_max=w.max_fast_candles,
+            filled_ratio=w.filled_ratio,
+            violation_count=w.violation_count,
+            reclaim_count=w.reclaim_count,
         ))
 
     return ShadowWindowsResponse(
         state=overall_state,
         reason_codes=overall_reasons,
         symbol=symbol,
+        tracked=tracked,
         windows=shadow_list,
     ).model_dump()
 

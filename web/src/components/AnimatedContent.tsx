@@ -92,8 +92,17 @@ const AnimatedContent = ({
     const el = ref.current;
     if (!el) return undefined;
 
-    let scroller: Element | string | null = container || document.getElementById('snap-main-container') || null;
+    let scroller: Element | string | null = container || document.getElementById('main-content') || null;
     if (typeof scroller === 'string') scroller = document.querySelector(scroller);
+
+    const isInView = () => {
+      const rect = el.getBoundingClientRect();
+      const bounds =
+        scroller instanceof Element ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      return rect.top < bounds.bottom && rect.bottom > bounds.top;
+    };
+
+    let failSafe: number | undefined;
 
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
@@ -210,9 +219,18 @@ const AnimatedContent = ({
               tl.reverse();
             }
       });
+
+      // rAF 被系统节流/冻结时(后台标签页、低端设备),1.6s 后揭示已在视口内的元素;
+      // 视口外的内容等真实滚动触发,不提前跳出。
+      failSafe = window.setTimeout(() => {
+        if (isInView()) tl.progress(1);
+      }, 1600);
     }, el);
 
-    return () => ctx.revert();
+    return () => {
+      if (failSafe !== undefined) window.clearTimeout(failSafe);
+      ctx.revert();
+    };
   }, [
     container,
     distance,

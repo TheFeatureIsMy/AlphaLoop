@@ -141,6 +141,18 @@ export async function fetchWsTicket(): Promise<string> {
   return res.ticket;
 }
 
+/**
+ * A 503 answered by the application (JSON body) is a domain answer — "this data is not
+ * available right now" — not a gateway outage. Only proxy-shaped failures mean the backend
+ * is restarting; misreading one as the other makes the whole app announce a backend outage
+ * while a single symbol's candles are simply unavailable.
+ */
+export function isGatewayOutageResponse(status: number, contentType: string | null): boolean {
+  if (status === 502 || status === 504) return true;
+  if (status === 503) return !(contentType || "").includes("application/json");
+  return false;
+}
+
 async function doFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getAuthToken();
   const hasBody = init?.body !== undefined && init?.body !== null;
@@ -156,12 +168,14 @@ async function doFetch(path: string, init?: RequestInit): Promise<Response> {
         ...init?.headers,
       },
     });
-    if (res.status === 502 || res.status === 503 || res.status === 504) {
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("alphaloop:backend-unavailable", { detail: { status: res.status } }));
+    if (typeof window !== "undefined") {
+      if (isGatewayOutageResponse(res.status, res.headers.get("content-type"))) {
+        window.dispatchEvent(
+          new CustomEvent("alphaloop:backend-unavailable", { detail: { status: res.status } })
+        );
+      } else {
+        window.dispatchEvent(new Event("alphaloop:backend-reachable"));
       }
-    } else if (res.ok && typeof window !== "undefined") {
-      window.dispatchEvent(new Event("alphaloop:backend-reachable"));
     }
     return res;
   } catch {

@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models.scanner import MarketScannerHit, MarketScannerProfile
+from app.services.equity_market_data import regular_session_open
 from app.services.market_snapshot_service import (
     L0FilterConfig,
     MarketSnapshotService,
@@ -114,7 +115,17 @@ def score_universe(
     scored: list[dict[str, Any]] = []
     for item in l0_items:
         chg = _safe(item.get("change_24h_pct"))
-        rng = _safe(item.get("range_24h_pct"), abs(chg))
+        raw_rng = item.get("range_24h_pct")
+        rng_known = (
+            not isinstance(raw_rng, bool)
+            and isinstance(raw_rng, (int, float))
+            and math.isfinite(float(raw_rng))
+            # An equity row whose upstream published no high/low carries |change| here; the
+            # producer says so, and the metric must not present it as a measured range.
+            and item.get("range_24h_pct_known") is not False
+        )
+        # Scoring maths is frozen: a missing range still falls back to |change| for the score.
+        rng = _safe(raw_rng, abs(chg))
         vol_ratio = _safe(item.get("volume_ratio"), 1.0)
         qvol = _safe(item.get("quote_volume_24h"), 0.0)
         spread = _safe(item.get("spread_bps"), 2.0)
@@ -134,9 +145,9 @@ def score_universe(
             score = (0.50 * vol_impulse + 0.30 * momo + 0.20 * tightness) * 100.0
             if chg < -3.0 and vol_ratio >= 2.2:
                 direction = "short"
-                tags.append("放量下破")
+                tags.append("放量下破(估)")
             else:
-                tags.append(f"VOL {vol_ratio:.1f}x")
+                tags.append(f"量比(估) {vol_ratio:.1f}x")
         elif preset_id == "funding_squeeze":
             fr_abs = min(1.0, abs(fr_val) / 0.0008)
             vol_impulse = min(1.0, max(0.0, (vol_ratio - 1.0) / 3.0))
@@ -170,7 +181,7 @@ def score_universe(
             tags.append("多因子共振")
 
         if vol_ratio >= 2.2:
-            tags.append(f"量比 {vol_ratio:.1f}x")
+            tags.append(f"量比(估) {vol_ratio:.1f}x")
         if fr is not None and abs(fr_val) >= 0.0003:
             tags.append(f"FR {fr_val * 100:+.3f}%")
         if qvol >= 300_000_000:
@@ -193,6 +204,9 @@ def score_universe(
                 "alpha_vs_btc": round(alpha_btc, 3),
                 "liquidity_norm": round(liq_norm, 3),
                 "range_24h_pct": round(rng, 2),
+                # False when the source had no 24h range: the number above is then the
+                # |change| fallback used for scoring, not a measured range.
+                "range_24h_pct_known": rng_known,
                 "tightness": round(tightness, 3),
             },
         })
@@ -236,6 +250,7 @@ class MarketScannerService:
         if override_items is not None:
             raw_items = override_items
             source_mode = "override_input"
+            contains_offline_benchmark = False
             updated_at = datetime.now(timezone.utc).isoformat()
         else:
             snap = self._snap.get_or_refresh_snapshot(
@@ -248,6 +263,7 @@ class MarketScannerService:
             )
             raw_items = snap["items"]
             source_mode = snap["source_mode"]
+            contains_offline_benchmark = bool(snap.get("contains_offline_benchmark"))
             updated_at = snap["updated_at"]
 
         l0_cfg = L0FilterConfig(
@@ -329,7 +345,12 @@ class MarketScannerService:
                 funding_rate=cand.get("funding_rate"),
                 volume_ratio=float(cand.get("volume_ratio", 1.0)),
                 tags=cand["tags"],
-                metrics=cand["metrics"],
+                metrics={
+                    **cand["metrics"],
+                    "spread_bps_known": bool(cand.get("spread_bps_known", False)),
+                    "change_24h_known": bool(cand.get("change_24h_known", True)),
+                    "quote_volume_24h_known": bool(cand.get("quote_volume_24h_known", True)),
+                },
             )
             db.add(hit)
             db.flush()
@@ -375,6 +396,7 @@ class MarketScannerService:
             "sector_id": sector_id or "all",
             "exchange": exchange,
             "source_mode": source_mode,
+            "contains_offline_benchmark": contains_offline_benchmark,
             "updated_at": updated_at,
             "funnel": {
                 "total_scanned": len(raw_items),
@@ -431,13 +453,14 @@ class MarketScannerService:
             "timeframe": "15m",
             "reasoning": (
                 f"[{preset_label}] {hit.symbol} 评分 {hit.score:.1f} · 24h涨跌 {hit.change_24h_pct:+.2f}% · "
-                f"24h成交额 ${hit.quote_volume_24h / 1e6:.1f}M · 量比 {hit.volume_ratio:.1f}x"
+                f"24h成交额 ${hit.quote_volume_24h / 1e6:.1f}M · 量比(估) {hit.volume_ratio:.1f}x"
             ),
             "structured_output": {
                 "preset_id": hit.preset_id,
                 "price": hit.price,
                 "quote_volume_24h": hit.quote_volume_24h,
                 "spread_bps": hit.spread_bps,
+                "spread_bps_known": bool((hit.metrics or {}).get("spread_bps_known", False)),
                 "funding_rate": hit.funding_rate,
                 "tags": hit.tags,
             },
@@ -499,8 +522,12 @@ class MarketScannerService:
             "score": c.get("score", 0.0),
             "price": c.get("price", 0.0),
             "change_24h_pct": c.get("change_24h_pct", 0.0),
+            "change_24h_known": c.get("change_24h_known", True),
             "quote_volume_24h": c.get("quote_volume_24h", 0.0),
+            "quote_volume_24h_known": c.get("quote_volume_24h_known", True),
             "spread_bps": c.get("spread_bps", 0.0),
+            "spread_bps_known": bool(c.get("spread_bps_known", False)),
+            "regular_session_open": regular_session_open(str(c.get("market_id", "crypto"))),
             "funding_rate": c.get("funding_rate"),
             "volume_ratio": c.get("volume_ratio", 1.0),
             "tags": c.get("tags", []),
@@ -523,8 +550,13 @@ class MarketScannerService:
             "score": h.score,
             "price": h.price,
             "change_24h_pct": h.change_24h_pct,
+            "change_24h_known": bool((h.metrics or {}).get("change_24h_known", True)),
             "quote_volume_24h": h.quote_volume_24h,
+            "quote_volume_24h_known": bool((h.metrics or {}).get("quote_volume_24h_known", True)),
             "spread_bps": h.spread_bps,
+            "spread_bps_known": bool((h.metrics or {}).get("spread_bps_known", False)),
+            # Recomputed at read time: a persisted hit's session state would go stale.
+            "regular_session_open": regular_session_open(str(h.market_id)),
             "funding_rate": h.funding_rate,
             "volume_ratio": h.volume_ratio,
             "tags": h.tags or [],

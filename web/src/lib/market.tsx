@@ -324,6 +324,27 @@ export function inferMarketFromSymbol(symbol: string): MarketScopeId {
   return "us_stock";
 }
 
+/**
+ * Mirrors backend `app.services.equity_market_data.is_equity_symbol` — keep the two in sync.
+ * The backend refuses equity bar sizes its upstream cannot serve, so the UI needs the same
+ * verdict to disable those timeframes instead of offering a control that always fails.
+ */
+export function isEquitySymbol(symbol: string): boolean {
+  const s = symbol.trim().toUpperCase();
+  if (!s) return false;
+  if (s.includes("/") || s.includes(":") || s.includes("_")) return false;
+  const cryptoQuote = ["USDT", "USDC", "BUSD", "FDUSD", "TUSD"].some((q) => s.endsWith(q));
+  const cryptoInst = ["-SWAP", "-PERP", "-USD", "-USDT", "-USDC", "-BUSD"].some((q) => s.endsWith(q));
+  return !cryptoQuote && !cryptoInst;
+}
+
+/** Bar sizes the equity upstream publishes directly; anything else is refused by `/api/v2/trace/candles` (12h is served as a daily alias). */
+export const EQUITY_TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "1d"] as const;
+
+export function isEquityTimeframeSupported(timeframe: string): boolean {
+  return (EQUITY_TIMEFRAMES as readonly string[]).includes(timeframe);
+}
+
 export function symbolMatchesMarket(symbol: string, market: MarketScopeId): boolean {
   if (market === "all") return true;
   return inferMarketFromSymbol(symbol) === market;

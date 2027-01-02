@@ -9,12 +9,22 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from typing import Any
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _finite_or_none(value: Any) -> float | None:
+    """A missing or non-finite figure is unknown, never a measured zero."""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
 
 
 class SharedMarketDataBus:
@@ -140,7 +150,12 @@ class SharedMarketDataBus:
             self._inflight.pop(cache_key, None)
 
     async def get_quote(self, symbol: str) -> dict[str, Any] | None:
-        """Return latest quote {symbol, price, change_pct_24h, rsi_14} using ticker cache or candles."""
+        """Return latest quote {symbol, price, change_pct_24h, rsi_14} using ticker cache or candles.
+
+        ``change_pct_24h`` is ``None`` when the source carries no 24h statistic; an absent
+        figure is never reported as a measured ``0.0``, because a change-threshold alert
+        would then fire on a fabricated observation.
+        """
         clean_sym = symbol.strip().upper()
         cache_key = f"alphaloop:mdb:quote:{clean_sym}"
         cached = self._read_cache(cache_key)
@@ -153,10 +168,13 @@ class SharedMarketDataBus:
 
             tk = ticker_cache.get(clean_sym)
             if isinstance(tk, dict) and float(tk.get("last") or 0) > 0:
+                raw_change = tk.get("percentage")
+                if raw_change is None:
+                    raw_change = tk.get("change_pct")
                 quote = {
                     "symbol": clean_sym,
                     "price": float(tk["last"]),
-                    "change_pct_24h": float(tk.get("percentage") or tk.get("change_pct") or 0.0),
+                    "change_pct_24h": _finite_or_none(raw_change),
                     "rsi_14": None,
                     "source": "ticker_cache",
                 }
@@ -173,13 +191,17 @@ class SharedMarketDataBus:
         if not closes:
             return None
         last = closes[-1]
-        prev = closes[-2] if len(closes) >= 2 else last
-        chg_pct = ((last - prev) / prev * 100.0) if prev > 0 else 0.0
+        # A single bar is not a 24h change: there is no previous close to compare against.
+        chg_pct = (
+            round((last - closes[-2]) / closes[-2] * 100.0, 3)
+            if len(closes) >= 2 and closes[-2] > 0
+            else None
+        )
         rsi_val = _quick_rsi_14(closes)
         quote = {
             "symbol": clean_sym,
             "price": last,
-            "change_pct_24h": round(chg_pct, 3),
+            "change_pct_24h": chg_pct,
             "rsi_14": round(rsi_val, 2) if rsi_val is not None else None,
             "source": "candles_1d",
         }

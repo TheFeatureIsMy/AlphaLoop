@@ -101,6 +101,9 @@ export function SpringPillTabs<T extends string>({
     label: ReactNode;
     icon?: ComponentType<{ className?: string }>;
     badge?: string | number;
+    disabled?: boolean;
+    /** Why the tab cannot be selected; surfaced as the hover/focus title. */
+    disabledReason?: string;
   }>;
   value: T;
   onChange: (next: T) => void;
@@ -109,6 +112,7 @@ export function SpringPillTabs<T extends string>({
 }) {
   const uid = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const enabledIdx = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0);
   return (
     <div
       role="tablist"
@@ -119,6 +123,7 @@ export function SpringPillTabs<T extends string>({
     >
       {items.map((item, idx) => {
         const active = item.id === value;
+        const disabled = Boolean(item.disabled);
         return (
           <button
             key={item.id}
@@ -128,25 +133,33 @@ export function SpringPillTabs<T extends string>({
             type="button"
             role="tab"
             aria-selected={active}
+            aria-disabled={disabled || undefined}
+            title={disabled ? item.disabledReason : undefined}
             tabIndex={active ? 0 : -1}
             data-motion="true"
-            onClick={() => onChange(item.id)}
+            onClick={() => {
+              if (!disabled) onChange(item.id);
+            }}
             onKeyDown={(e) => {
               if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") return;
               e.preventDefault();
-              const nextIdx =
+              const pos = enabledIdx.indexOf(idx);
+              const nextPos =
                 e.key === "Home"
                   ? 0
                   : e.key === "End"
-                  ? items.length - 1
-                  : (idx + (e.key === "ArrowRight" ? 1 : -1) + items.length) % items.length;
+                  ? enabledIdx.length - 1
+                  : (pos + (e.key === "ArrowRight" ? 1 : -1) + enabledIdx.length) % enabledIdx.length;
+              const nextIdx = enabledIdx[nextPos];
+              if (nextIdx === undefined) return;
               onChange(items[nextIdx].id);
               tabRefs.current[nextIdx]?.focus();
             }}
             className={cn(
               "relative z-10 inline-flex items-center justify-center gap-1.5 rounded-[6px] transition-colors whitespace-nowrap",
               size === "sm" ? "px-3 py-1 text-[12px]" : "px-3.5 py-1.5 text-[12.5px]",
-              active ? "font-display font-bold text-on-nav-sel" : "font-semibold text-text-2 hover:bg-surface hover:text-text"
+              active ? "font-display font-bold text-on-nav-sel" : "font-semibold text-text-2 hover:bg-surface hover:text-text",
+              disabled && "cursor-not-allowed text-text-3 hover:bg-transparent hover:text-text-3"
             )}
           >
             {active && (

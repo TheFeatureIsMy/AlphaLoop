@@ -355,8 +355,6 @@ def _check_circuit_breaker_for_version(db: Session, strategy_version_id: uuid.UU
         for t in trades
     ]
 
-    total_budget = 10000.0
-    max_daily_loss_pct = 0.03
     binding = db.scalar(
         select(StrategyRiskPolicyBinding)
         .where(and_(
@@ -365,17 +363,24 @@ def _check_circuit_breaker_for_version(db: Session, strategy_version_id: uuid.UU
         ))
         .limit(1)
     )
-    if binding:
+    # The run's own pool is authoritative (same source as the sync loop's breaker); the version
+    # binding is only a fallback. A fabricated budget would gate live start at the wrong loss.
+    pool = db.get(CapitalPool, run.capital_pool_id) if run.capital_pool_id else None
+    if pool is None and binding:
         pool = db.get(CapitalPool, binding.capital_pool_id)
-        if pool:
-            total_budget = float(pool.total_budget)
-            max_daily_loss_pct = float(pool.max_daily_loss_pct)
 
-    return check_circuit_breaker(
-        trades_today=trade_results,
-        total_budget=total_budget,
-        max_daily_loss_pct=max_daily_loss_pct,
-    )
+    total_budget = float(pool.total_budget or 0.0) if pool is not None else 0.0
+    max_daily_loss_pct = float(pool.max_daily_loss_pct or 0.0) if pool is not None else 0.0
+
+    if total_budget > 0 and max_daily_loss_pct > 0:
+        return check_circuit_breaker(
+            trades_today=trade_results,
+            total_budget=total_budget,
+            max_daily_loss_pct=max_daily_loss_pct,
+        )
+    # Without a usable pool the loss share of equity is unmeasurable, so only the
+    # budget-independent consecutive-loss breaker can trip.
+    return check_circuit_breaker(trades_today=trade_results, total_budget=0.0)
 
 
 @router.post("/disable-auto", response_model=DisableAutoResponse)

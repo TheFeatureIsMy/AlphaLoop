@@ -16,8 +16,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { formatStatusCn } from "@/lib/format";
-import { countPassedReadinessChecks } from "@/lib/readinessStatus";
+import { formatDrawdownPct, formatSignedCurrency, formatSignedPct, formatStatusCn, signedTone } from "@/lib/format";
+import { countPassedReadinessSummary } from "@/lib/readinessStatus";
 import { statusTone } from "@/lib/statusTone";
 import type { ReadinessCheck } from "@/lib/types";
 import { useStrategyDeployments, type StrategyDeploymentItem } from "@/lib/v3Hooks";
@@ -26,6 +26,11 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { VoltButton } from "@/components/shell/VoltButton";
 import type { StrategyCardBrief } from "./StrategyCardGrid";
 import { useStrategyPrefs } from "./useStrategyPrefs";
+
+function signedTextClass(value: number | null | undefined, decimals: number): string {
+  const tone = signedTone(value, decimals);
+  return tone === "bull" ? "text-bull" : tone === "bear" ? "text-bear" : "text-text-2";
+}
 
 interface WorkspaceSummary {
   versions?: Array<{
@@ -41,10 +46,12 @@ interface WorkspaceSummary {
   }>;
   recent_backtests?: Array<{
     id?: number;
+    status?: string | null;
     total_return?: number | null;
     sharpe_ratio?: number | null;
     max_drawdown?: number | null;
     win_rate?: number | null;
+    win_rate_unit_ambiguous?: boolean;
     result?: { universe_mode?: unknown };
   }>;
   readiness?: {
@@ -78,10 +85,40 @@ function inferMarket(ws?: WorkspaceSummary): Exclude<MarketFilter, "all"> {
   return "crypto";
 }
 
-function normalizeWinRate(raw: number | null | undefined, isUniverse: boolean): number | null {
+/** Backtest win rates are persisted as PERCENT (0–100) — a genuine 0.5% must never be rescaled to 50%. */
+function normalizeWinRate(raw: number | null | undefined): number | null {
   if (raw == null || !Number.isFinite(Number(raw))) return null;
-  const n = Number(raw);
-  return !isUniverse && n > 0 && n <= 1 ? n * 100 : n;
+  return Number(raw);
+}
+
+/** A stored win rate in (0, 1] that the run's own trades cannot resolve to percent or fraction. */
+const WIN_RATE_UNIT_UNKNOWN_HINT =
+  "该回测记录的胜率单位无法判定（历史记录可能按 0–1 的比例存储），因此不展示数值";
+
+type MetricAvailability = {
+  wsLoading: boolean;
+  wsError: boolean;
+  backtestCount: number;
+  completedCount: number;
+  newestRunStatus: string | null;
+  hasLiveDep: boolean;
+};
+
+/** A dash has to say why it is a dash, so every missing metric carries a reachable reason. */
+function missingMetricHint(r: MetricAvailability, label: string, alsoFromLive = false): string {
+  if (r.wsLoading) return "工作区数据同步中，指标尚未返回";
+  if (r.wsError) return "工作区数据加载失败，指标不可用";
+  if (r.backtestCount === 0) {
+    return alsoFromLive && r.hasLiveDep
+      ? `该策略尚无回测记录，模拟运行也未记录${label}`
+      : `该策略尚无回测记录，${label}不可用`;
+  }
+  if (r.completedCount === 0) {
+    return `该策略的回测尚未完成（最近一次：${formatStatusCn(r.newestRunStatus ?? "unknown")}），${label}不可用`;
+  }
+  return alsoFromLive && r.hasLiveDep
+    ? `最近一次已完成回测未记录${label}，模拟运行也未记录`
+    : `最近一次已完成回测未记录${label}`;
 }
 
 /**
@@ -148,31 +185,40 @@ export function StrategyCatalogView({
     return map;
   }, [deploymentsData]);
 
+  // One request per strategy would open the whole catalog at once; load in chunks so a
+  // 200-strategy catalog never fires 200 parallel requests. Queued rows stay "同步中…".
+  const WORKSPACE_CHUNK = 20;
+  const [loadedCount, setLoadedCount] = useState(WORKSPACE_CHUNK);
   const wsQueries = useQueries({
-    queries: strategies.map((s) => ({
+    queries: strategies.map((s, i) => ({
       queryKey: ["strategies", s.id, "workspace"],
       queryFn: () => api.get<WorkspaceSummary>(`/api/v2/strategies/${s.id}/workspace`),
       staleTime: 60_000,
+      enabled: i < loadedCount,
     })),
   });
+
+  useEffect(() => {
+    if (loadedCount >= strategies.length) return;
+    if (wsQueries.slice(0, loadedCount).some((q) => q.isPending)) return;
+    setLoadedCount((count) => Math.min(strategies.length, count + WORKSPACE_CHUNK));
+  }, [wsQueries, loadedCount, strategies.length]);
 
   const rows = useMemo(() => {
     return strategies.map((s, idx) => {
       const qState = wsQueries[idx];
       const ws = qState?.data;
-      const wsLoading = Boolean(qState?.isLoading);
+      const wsLoading = Boolean(qState?.isPending);
       const wsError = Boolean(qState?.isError);
       const latestVer = ws?.versions?.[0];
-      const latestBt = ws?.recent_backtests?.[0];
+      const backtests = ws?.recent_backtests ?? [];
+      // Only a completed run carries metrics; a pending, running or failed one has none, so
+      // the newest completed run is the only one that can describe backtested performance.
+      const latestBt = backtests.find((b) => b.status === "completed") ?? null;
+      const completedCount = backtests.filter((b) => b.status === "completed").length;
       const marketId = inferMarket(ws);
       const isUniverse = Boolean(latestBt?.result?.universe_mode);
-      const readinessChecks = Array.isArray(ws?.readiness?.checks) ? ws?.readiness?.checks : undefined;
-      const readiness = readinessChecks
-        ? countPassedReadinessChecks(readinessChecks)
-        : {
-            passed: Number(ws?.readiness?.passed_count ?? 0),
-            total: Number(ws?.readiness?.total ?? 11),
-          };
+      const readiness = countPassedReadinessSummary(ws?.readiness);
       const dsl = latestVer?.rule_dsl;
       const dslProfile = typeof dsl?.engine_profile === "string" ? dsl.engine_profile : null;
       const allDeps = deploymentsData?.deployments ?? [];
@@ -208,14 +254,25 @@ export function StrategyCatalogView({
               ? `全市场动态扫描 Top ${dsl.universe.top_k}`
               : "全市场动态扫描"
           : null;
-      const liveDepPnl = liveDep != null ? Number(liveDep.total_pnl ?? liveDep.realized_pnl ?? 0) : null;
+      // Only the paper ledger is aggregated server-side, so a broker/live deployment's
+      // `total_pnl` is realized-only and must not be presented as a total return.
+      const liveDepPnlKnown = liveDep != null && liveDep.total_pnl_known !== false;
+      const liveDepPnl =
+        liveDep != null
+          ? Number(liveDepPnlKnown ? (liveDep.total_pnl ?? liveDep.realized_pnl ?? 0) : (liveDep.realized_pnl ?? 0))
+          : null;
       const liveDepReturnPct =
         liveDep != null && liveDepPnl != null && Number(liveDep.capital_budget) > 0
           ? (liveDepPnl / Number(liveDep.capital_budget)) * 100
           : null;
-      const effectiveWinRate =
-        normalizeWinRate(latestBt?.win_rate, isUniverse) ??
-        (liveDep?.win_rate != null ? Number(liveDep.win_rate) : null);
+      // A stored win rate in (0, 1] is either a genuine sub-1% reading or a legacy fraction the
+      // run's own trades cannot decide between; such a value must not be printed, and the live
+      // deployment must not silently stand in for it.
+      const btWinAmbiguous = latestBt?.win_rate_unit_ambiguous === true;
+      const effectiveWinRate = btWinAmbiguous
+        ? null
+        : normalizeWinRate(latestBt?.win_rate) ??
+          (liveDep?.win_rate != null ? Number(liveDep.win_rate) : null);
       return {
         strategy: s,
         wsLoading,
@@ -230,15 +287,21 @@ export function StrategyCatalogView({
         pausedDep,
         liveDepPnl,
         liveDepReturnPct,
+        liveDepPnlKnown,
         description: latestVer?.rule_dsl?.metadata?.description ?? "",
         versionNo: latestVer?.version_no ?? 1,
-        backtestCount: ws?.recent_backtests?.length ?? 0,
+        backtestCount: backtests.length,
+        completedCount,
+        newestRunStatus: backtests[0]?.status ?? null,
+        hasLiveDep: liveDep != null,
         totalReturn: latestBt?.total_return != null ? Number(latestBt.total_return) : null,
         sharpe: latestBt?.sharpe_ratio != null ? Number(latestBt.sharpe_ratio) : null,
         maxDrawdown: latestBt?.max_drawdown != null ? Number(latestBt.max_drawdown) : null,
         winRate: effectiveWinRate,
+        winRateAmbiguous: btWinAmbiguous,
         readinessPassed: readiness.passed,
         readinessTotal: readiness.total,
+        readinessKnown: readiness.known,
       };
     });
   }, [strategies, wsQueries, isStarred, depByStrategyId, deploymentsData]);
@@ -247,7 +310,7 @@ export function StrategyCatalogView({
     const q = search.trim().toLowerCase();
     const list = rows.filter((r) => {
       if (statusFilter === "starred" && !r.starred) return false;
-      if (statusFilter === "backtested" && r.backtestCount === 0) return false;
+      if (statusFilter === "backtested" && r.completedCount === 0) return false;
       if (statusFilter === "draft" && r.strategy.status !== "draft") return false;
       if (statusFilter === "archived" && r.strategy.status !== "archived") return false;
       if (statusFilter !== "archived" && r.strategy.status === "archived") return false;
@@ -295,7 +358,7 @@ export function StrategyCatalogView({
   };
 
   const starredCount = rows.filter((r) => r.starred && r.strategy.status !== "archived").length;
-  const backtestedCount = rows.filter((r) => r.backtestCount > 0 && r.strategy.status !== "archived").length;
+  const backtestedCount = rows.filter((r) => r.completedCount > 0 && r.strategy.status !== "archived").length;
   const archivedCount = rows.filter((r) => r.strategy.status === "archived").length;
 
   return (
@@ -333,7 +396,7 @@ export function StrategyCatalogView({
             <div className="flex flex-wrap items-center gap-0.5 rounded-full border border-border bg-surface p-[3px] text-[12px]">
               {(
                 [
-                  { id: "all", label: "活跃全部" },
+                  { id: "all", label: "全部（不含归档）" },
                   { id: "starred", label: `★ 星标 (${starredCount})` },
                   { id: "backtested", label: `已回测 (${backtestedCount})` },
                   { id: "draft", label: "草稿" },
@@ -381,7 +444,7 @@ export function StrategyCatalogView({
                   setSortKey(e.target.value as SortKey);
                   setSortDesc(true);
                 }}
-                className="cursor-pointer bg-transparent font-medium text-text focus:outline-none"
+                className="h-full cursor-pointer bg-transparent font-medium text-text focus:outline-none"
               >
                 <option value="default">星标 + 收益优先</option>
                 <option value="return">累计收益</option>
@@ -582,30 +645,67 @@ export function StrategyCatalogView({
                           加载失败·重试
                         </button>
                       ) : r.totalReturn != null ? (
-                        <span className={r.totalReturn >= 0 ? "text-bull" : "text-bear"}>
-                          {r.totalReturn >= 0 ? "+" : ""}
-                          {r.totalReturn.toFixed(2)}%
+                        <span
+                          className={signedTextClass(r.totalReturn, 2)}
+                          title={
+                            r.newestRunStatus !== "completed"
+                              ? `取自最近一次已完成回测；更新的回测${formatStatusCn(r.newestRunStatus ?? "unknown")}`
+                              : undefined
+                          }
+                        >
+                          {formatSignedPct(r.totalReturn, 2)}
                         </span>
-                      ) : r.liveDepPnl != null ? (
-                        <span className={r.liveDepPnl >= 0 ? "text-bull" : "text-bear"} title="模拟盘累计实时盈亏">
-                          {r.liveDepPnl >= 0 ? "+$" : "-$"}
-                          {Math.abs(r.liveDepPnl).toFixed(2)}
+                      ) : r.liveDepReturnPct != null ? (
+                        <span
+                          className={signedTextClass(r.liveDepReturnPct, 2)}
+                          title={
+                            r.liveDepPnlKnown
+                              ? `模拟盘累计收益率（累计盈亏 ${formatSignedCurrency(r.liveDepPnl)}）`
+                              : `仅已实现收益率（已实现盈亏 ${formatSignedCurrency(r.liveDepPnl)}）；该部署的浮动盈亏未纳入统计`
+                          }
+                        >
+                          {formatSignedPct(r.liveDepReturnPct, 2)}
+                          {!r.liveDepPnlKnown && <span className="ml-1 font-normal text-text-3">已实现</span>}
                         </span>
                       ) : (
-                        <span className="font-normal text-text-3">未回测</span>
+                        <span className="font-normal text-text-3" title={missingMetricHint(r, "收益率")}>
+                          {r.backtestCount === 0 ? "未回测" : "无有效回测"}
+                        </span>
                       )}
                     </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[12.5px] font-semibold text-text">
+                    <td
+                      className="tnum px-3 py-3 text-right font-mono text-[12.5px] font-semibold text-text"
+                      title={r.sharpe == null ? missingMetricHint(r, "夏普比率") : undefined}
+                    >
                       {r.sharpe != null ? r.sharpe.toFixed(2) : "—"}
                     </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[12.5px] font-semibold text-bear">
-                      {r.maxDrawdown != null ? `${r.maxDrawdown.toFixed(1)}%` : "—"}
+                    <td
+                      className={cn(
+                        "tnum px-3 py-3 text-right font-mono text-[12.5px] font-semibold",
+                        r.maxDrawdown == null
+                          ? "text-text-3"
+                          : signedTone(-Math.abs(r.maxDrawdown), 1) === "bear"
+                            ? "text-bear"
+                            : "text-text-2"
+                      )}
+                      title={r.maxDrawdown == null ? missingMetricHint(r, "最大回撤") : undefined}
+                    >
+                      {formatDrawdownPct(r.maxDrawdown, 1)}
                     </td>
-                    <td className="tnum px-3 py-3 text-right font-mono text-[12.5px] text-text-2">
+                    <td
+                      className="tnum px-3 py-3 text-right font-mono text-[12.5px] text-text-2"
+                      title={
+                        r.winRate == null
+                          ? r.winRateAmbiguous
+                            ? WIN_RATE_UNIT_UNKNOWN_HINT
+                            : missingMetricHint(r, "胜率", true)
+                          : undefined
+                      }
+                    >
                       {r.winRate != null ? `${r.winRate.toFixed(1)}%` : "—"}
                     </td>
                     <td className="tnum px-3 py-3 text-right font-mono text-[12px] text-text-2">
-                      {r.readinessPassed}/{r.readinessTotal}
+                      {r.readinessKnown ? `${r.readinessPassed}/${r.readinessTotal}` : "—"}
                     </td>
                     <td className="py-3 pl-3 pr-6 text-right" onClick={(e) => e.stopPropagation()}>
                       <div data-row-menu className="relative inline-flex items-center gap-1.5">
@@ -758,27 +858,55 @@ export function StrategyCatalogView({
                     <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-surface/65 p-3">
                       <div>
                         <div className="text-[11px] text-text-3">收益</div>
-                        <div className={cn("tnum font-mono text-[14px] font-bold", (r.totalReturn ?? 0) >= 0 ? "text-bull" : "text-bear")}>
-                          {r.totalReturn != null ? `${r.totalReturn >= 0 ? "+" : ""}${r.totalReturn.toFixed(1)}%` : "—"}
+                        <div
+                          className={cn(
+                            "tnum font-mono text-[14px] font-bold",
+                            r.totalReturn == null ? "text-text-3" : signedTextClass(r.totalReturn, 1)
+                          )}
+                          title={
+                            r.totalReturn == null
+                              ? missingMetricHint(r, "收益率")
+                              : r.newestRunStatus !== "completed"
+                                ? `取自最近一次已完成回测；更新的回测${formatStatusCn(r.newestRunStatus ?? "unknown")}`
+                                : undefined
+                          }
+                        >
+                          {r.totalReturn != null ? formatSignedPct(r.totalReturn, 1) : "—"}
                         </div>
                       </div>
                       <div>
                         <div className="text-[11px] text-text-3">夏普</div>
-                        <div className="tnum font-mono text-[14px] font-bold text-text">
+                        <div
+                          className={cn(
+                            "tnum font-mono text-[14px] font-bold",
+                            r.sharpe == null ? "text-text-3" : "text-text"
+                          )}
+                          title={r.sharpe == null ? missingMetricHint(r, "夏普比率") : undefined}
+                        >
                           {r.sharpe != null ? r.sharpe.toFixed(2) : "—"}
                         </div>
                       </div>
                       <div>
                         <div className="text-[11px] text-text-3">回撤</div>
-                        <div className="tnum font-mono text-[14px] font-bold text-bear">
-                          {r.maxDrawdown != null ? `${r.maxDrawdown.toFixed(1)}%` : "—"}
+                        <div
+                          className={cn(
+                            "tnum font-mono text-[14px] font-bold",
+                            r.maxDrawdown == null
+                              ? "text-text-3"
+                              : signedTone(-Math.abs(r.maxDrawdown), 1) === "bear"
+                                ? "text-bear"
+                                : "text-text-2"
+                          )}
+                          title={r.maxDrawdown == null ? missingMetricHint(r, "最大回撤") : undefined}
+                        >
+                          {formatDrawdownPct(r.maxDrawdown, 1)}
                         </div>
                       </div>
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between border-t border-border pt-3 text-[11.5px] text-text-3">
-                    <span className="tnum font-mono">v{r.versionNo} · 准入 {r.readinessPassed}/{r.readinessTotal}</span>
+                    <span className="tnum font-mono">v{r.versionNo} · 准入 {r.readinessKnown ? `${r.readinessPassed}/${r.readinessTotal}` : "未确认"}</span>
                     <span className="font-semibold text-accent-text">进入研究 →</span>
                   </div>
                 </div>

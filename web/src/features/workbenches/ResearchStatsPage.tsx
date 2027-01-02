@@ -6,7 +6,7 @@ import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { WorkbenchEmbedProvider } from "@/components/shell/WorkbenchSection";
-import { formatExitReasonCn, formatPrice } from "@/lib/format";
+import { formatExitReasonCn, formatPrice, formatSignedCurrency, formatSignedPct, formatSourceTypeCn, signedTone } from "@/lib/format";
 import {
   useAdminProviders,
   useAutoDiscoverSignals,
@@ -43,30 +43,6 @@ const MarketSentimentPage = lazy(() =>
 
 const TABS: readonly ResearchTabId[] = ["signals", "ai", "factors", "rag", "agents", "sentiment"] as const;
 
-const SOURCE_LABELS: Record<string, string> = {
-  manipulation_radar: "反操纵雷达",
-  manipulation: "反操纵雷达",
-  ai_research: "AI 多智体投研",
-  research: "AI 多智体投研",
-  ai_studio: "AI 投研室",
-  trading_agents: "AI 投研代理",
-  tradingagents: "AI 投研代理",
-  scanner: "全市场扫描器",
-  market_scanner: "全市场扫描器",
-  strategy_paper: "策略模拟盘",
-  strategy: "策略信号",
-  manual_combat: "作战终端自选",
-  combat_terminal: "作战终端",
-  signal_center: "信号中心",
-  manual: "手动建仓",
-  canvas: "可视化画布",
-};
-
-function formatSourceCn(src?: string | null): string {
-  if (!src) return "未知来源";
-  return SOURCE_LABELS[src.toLowerCase()] ?? src;
-}
-
 function ResearchLoader() {
   return (
     <div className="flex flex-1 items-center justify-center py-20">
@@ -74,6 +50,16 @@ function ResearchLoader() {
         <span className="size-2 animate-pulse rounded-full bg-accent" />
         <span>加载投研工作区…</span>
       </div>
+    </div>
+  );
+}
+
+function RowsSkeleton({ rows = 3 }: { rows?: number }) {
+  return (
+    <div className="space-y-2.5 py-1" aria-hidden="true">
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="h-8 w-full animate-pulse rounded-lg bg-surface-2" />
+      ))}
     </div>
   );
 }
@@ -94,8 +80,14 @@ export default function ResearchStatsPage() {
       navigate("/knowledge", { replace: true });
     }
   }, [tab, navigate]);
-  const { data: stats } = useSignalSourceStats();
-  const { data: paperResp } = usePaperSignalPositions(undefined, false);
+  const statsQuery = useSignalSourceStats();
+  const stats = statsQuery.data;
+  const statsFailed = statsQuery.isError;
+  const statsPending = statsQuery.isPending;
+  const paperQuery = usePaperSignalPositions(undefined, false);
+  const paperResp = paperQuery.data;
+  const paperFailed = paperQuery.isError;
+  const paperPending = paperQuery.isPending;
   const { data: providers } = useAdminProviders();
   const closePaper = useClosePaperSignal();
   const refreshPaper = useRefreshPaperPositions();
@@ -105,6 +97,9 @@ export default function ResearchStatsPage() {
     () => (paperResp?.positions ?? []).filter((p) => p.status === "open").length,
     [paperResp]
   );
+  // A pending or failed read proves nothing about the counts, so the surfaces print "—".
+  const paperKnown = !paperPending && !paperFailed;
+  const statsKnown = !statsPending && !statsFailed;
 
   const llmSummary = useMemo(() => {
     const llms = (providers ?? []).filter((p) => String(p.category) === "llm");
@@ -148,8 +143,8 @@ export default function ResearchStatsPage() {
       <ResearchTopBar
         activeTab={tab}
         onChangeTab={setTab}
-        totalPositions={stats?.total_positions ?? 0}
-        openPositions={openPositionsCount}
+        totalPositions={statsKnown ? stats?.total_positions ?? null : null}
+        openPositions={paperKnown ? openPositionsCount : null}
         refreshingPaper={refreshPaper.isPending}
         onRefreshPaper={handleRefreshPaper}
         discoveringSignals={autoDiscover.isPending}
@@ -174,10 +169,24 @@ export default function ResearchStatsPage() {
                           <span>信号源 Paper 真实胜率榜</span>
                         </div>
                         <span className="tnum font-mono text-[11px] text-text-3">
-                          总跟踪 <CountUp to={stats?.total_positions ?? 0} from={0} /> 笔
+                          {statsFailed ? (
+                            "统计读取失败"
+                          ) : !statsKnown || stats == null ? (
+                            "总跟踪 —"
+                          ) : (
+                            <>
+                              总跟踪 <CountUp to={stats.total_positions} from={0} /> 笔
+                            </>
+                          )}
                         </span>
                       </div>
-                      {(stats?.sources ?? []).length === 0 ? (
+                      {statsFailed ? (
+                        <div className="rounded-xl border border-dashed border-border bg-surface/60 px-4 py-6 text-center text-[12.5px] text-text-2">
+                          信号源统计读取失败，暂时无法确认各信号源的跟踪笔数与胜率。
+                        </div>
+                      ) : !statsKnown || stats == null ? (
+                        <RowsSkeleton rows={3} />
+                      ) : stats.sources.length === 0 ? (
                         <div className="rounded-xl border border-dashed border-border bg-surface/60 px-4 py-6 text-center text-[12.5px] text-text-2">
                           暂无模拟观察记录，点击下方任意信号开启「模拟观察」即可累计各信号源真实胜率与盈亏归因。
                         </div>
@@ -190,7 +199,7 @@ export default function ResearchStatsPage() {
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="truncate text-[13px] font-semibold text-text">
-                                      {formatSourceCn(s.source_type)}
+                                      {formatSourceTypeCn(s.source_type)}
                                     </span>
                                     <span className="tnum shrink-0 font-mono text-[11px] text-text-3">
                                       总 {s.total} · 在跑 {s.open} · 已平 {s.closed}
@@ -207,8 +216,16 @@ export default function ResearchStatsPage() {
                                   <div className="font-semibold text-accent-text">
                                     胜率 {s.win_rate_pct.toFixed(1)}%
                                   </div>
-                                  <div className={s.total_pnl_usdt >= 0 ? "text-bull" : "text-bear"}>
-                                    {s.total_pnl_usdt >= 0 ? "+" : "-"}${Math.abs(s.total_pnl_usdt).toFixed(2)}
+                                  <div
+                                    className={
+                                      signedTone(s.total_pnl_usdt) === "bull"
+                                        ? "text-bull"
+                                        : signedTone(s.total_pnl_usdt) === "bear"
+                                          ? "text-bear"
+                                          : "text-text-2"
+                                    }
+                                  >
+                                    {formatSignedCurrency(s.total_pnl_usdt)}
                                   </div>
                                 </div>
                               </div>
@@ -222,19 +239,25 @@ export default function ResearchStatsPage() {
                     <VoltCard className="p-4">
                       <div className="mb-3 flex items-center justify-between gap-2">
                         <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
-                          信号模拟持仓明细 ({paperResp?.positions.length ?? 0})
+                          信号模拟持仓明细 ({paperKnown ? paperResp?.positions.length ?? 0 : "—"})
                         </span>
                         <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-text-3">
                           <span
                             className={cn(
                               "size-2 rounded-full",
-                              openPositionsCount > 0 ? "bg-bull" : "bg-text-3"
+                              paperKnown && openPositionsCount > 0 ? "bg-bull" : "bg-text-3"
                             )}
                           />
-                          <span>在跑 {openPositionsCount} 笔</span>
+                          <span>在跑 {paperKnown ? openPositionsCount : "—"} 笔</span>
                         </span>
                       </div>
-                      {(paperResp?.positions ?? []).length === 0 ? (
+                      {paperFailed ? (
+                        <div className="rounded-xl border border-dashed border-border bg-surface/60 px-4 py-6 text-center text-[12.5px] text-text-2">
+                          模拟持仓读取失败，暂时无法确认在跑的模拟仓位。
+                        </div>
+                      ) : !paperKnown ? (
+                        <RowsSkeleton rows={3} />
+                      ) : (paperResp?.positions ?? []).length === 0 ? (
                         <div className="rounded-xl border border-dashed border-border bg-surface/60 px-4 py-6 text-center text-[12.5px] text-text-2">
                           尚无模拟建仓，可在作战终端或下方信号中枢中开启 72h 零资金模拟观察。
                         </div>
@@ -260,9 +283,17 @@ export default function ResearchStatsPage() {
                                 </span>
                               </div>
                               <div className="flex items-center gap-2">
-                                <span className={cn("tnum font-semibold", p.pnl_pct >= 0 ? "text-bull" : "text-bear")}>
-                                  {p.pnl_pct >= 0 ? "+" : ""}
-                                  {p.pnl_pct.toFixed(2)}%
+                                <span
+                                  className={cn(
+                                    "tnum font-semibold",
+                                    signedTone(p.pnl_pct, 2) === "bull"
+                                      ? "text-bull"
+                                      : signedTone(p.pnl_pct, 2) === "bear"
+                                        ? "text-bear"
+                                        : "text-text-2"
+                                  )}
+                                >
+                                  {formatSignedPct(p.pnl_pct, 2)}
                                 </span>
                                 {p.status === "open" ? (
                                   confirmCloseId === p.id ? (

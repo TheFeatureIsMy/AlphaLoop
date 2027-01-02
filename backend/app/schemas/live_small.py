@@ -38,6 +38,8 @@ class RunHistoryStats(BaseModel):
     has_risk_policy_binding: bool = False
     capital_pool_requires_human_confirm: bool = False
     active_live_small_run_exists: bool = False
+    overfitting_gate_passed: bool = False
+    overfitting_gate_reason: str = ""
 
 
 # ── Capital Pool Params (subset for safety checks) ────────────────────
@@ -80,6 +82,9 @@ class CircuitBreakerResult(BaseModel):
     should_stop: bool = False
     reasons: list[str] = []
     daily_loss_pct: float = 0.0
+    # False when no usable capital pool exists: daily_loss_pct is then a placeholder, not a
+    # measured share of equity, and only the consecutive-loss breaker was evaluated.
+    daily_loss_pct_known: bool = True
     consecutive_losses: int = 0
     total_trades_today: int = 0
 

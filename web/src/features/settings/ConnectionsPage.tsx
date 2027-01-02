@@ -57,6 +57,7 @@ import {
   type ProviderSchema,
 } from "@/lib/provider-schemas";
 import { api } from "@/lib/api";
+import { formatStatusCn } from "@/lib/format";
 import type { AdminProvider, LLMModelOption, ProviderRoutingItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -1258,7 +1259,7 @@ function ProviderConfigDrawer({
                   {existing.enabled === false ? "已停用" : existing.is_active ? "当前主力通道" : "已启用 · 备选通道"}
                 </div>
                 <div className="font-mono text-[11px] text-text-3">
-                  状态 {String(existing.status ?? "unknown")}
+                  状态 {formatStatusCn(existing.status)}
                   {existing.latency_ms != null ? ` · 延迟 ${Number(existing.latency_ms)} ms` : ""}
                 </div>
               </div>

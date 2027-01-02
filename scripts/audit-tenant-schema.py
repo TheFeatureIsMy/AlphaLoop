@@ -21,6 +21,9 @@ RLS_ALLOWLIST = {
     "billing_events",
     # Read by the auth middleware before a tenant GUC exists.
     "device_sessions",
+    # Cross-tenant by design: written by every request, read only by the
+    # superuser-gated /api/admin/platform/* observatory.
+    "platform_telemetry_events",
 }
 
 

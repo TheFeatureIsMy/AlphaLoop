@@ -20,20 +20,63 @@ from app.services.system_trust import client_ssl_context
 _SQLITE_WRITE_LOCK = threading.Lock()
 _EXCHANGE_INIT_LOCK = threading.Lock()
 
+# How recently the upstream must have served the bars a caller prices something live from.
+LIVE_QUOTE_MAX_STALE_S = 300.0
+
 _BINANCE_REST_MIRRORS = (
     "https://api.binance.com",
     "https://data-api.binance.vision",
 )
 _OKX_BAR_MAP = {
     "1m": "1m",
+    "3m": "3m",
     "5m": "5m",
     "15m": "15m",
     "30m": "30m",
     "1h": "1H",
+    "2h": "2H",
     "4h": "4H",
+    "6h": "6H",
+    "12h": "12H",
     "1d": "1Dutc",
     "1w": "1Wutc",
 }
+_CRYPTO_QUOTE_SUFFIXES = ("USDT", "USDC", "BUSD", "FDUSD", "TUSD", "BTC", "ETH", "USD")
+
+
+def canonical_crypto_pair(symbol: str) -> tuple[str, str] | None:
+    """Split a crypto symbol in any venue shape into ``(base, quote)``.
+
+    Accepts ccxt pairs (BTC/USDT, BTC/USDT:USDT), OKX instIds (BTC-USDT-SWAP),
+    perp shorthand (BTC-PERP), delivery contracts (BTCUSDT_240329) and bare
+    concatenations (BTCUSDT).  Returns ``None`` when no quote asset can be
+    identified, so callers refuse the request instead of guessing a pair.
+    """
+    s = (symbol or "").strip().upper()
+    if not s:
+        return None
+    s = s.split(":", 1)[0]
+    if "/" in s:
+        base, _, quote = s.partition("/")
+        return (base, quote) if base and quote else None
+    if "-" in s:
+        parts = [p for p in s.split("-") if p]
+        if parts and parts[-1] in ("SWAP", "PERP", "FUTURES"):
+            parts = parts[:-1]
+            if len(parts) == 1:
+                return parts[0], "USDT"
+        if len(parts) == 2:
+            return parts[0], parts[1]
+        return None
+    if "_" in s:
+        head, _, tail = s.partition("_")
+        if tail in ("PERP", "SWAP"):
+            return head, "USDT"
+        s = head
+    for quote in _CRYPTO_QUOTE_SUFFIXES:
+        if s.endswith(quote) and len(s) > len(quote):
+            return s[: -len(quote)], quote
+    return None
 
 
 class MarketDataService:
@@ -68,13 +111,10 @@ class MarketDataService:
     @staticmethod
     def _fetch_crypto_rest_ohlcv_sync(symbol: str, timeframe: str, limit: int) -> list:
         """Lightweight direct REST OHLCV fetcher (zero CCXT import / load_markets RAM overhead)."""
-        clean = symbol.strip().upper()
-        if "/" in clean:
-            base, quote = clean.split("/", 1)
-        elif "-" in clean:
-            base, quote = clean.split("-", 1)
-        else:
-            base, quote = clean, "USDT"
+        pair = canonical_crypto_pair(symbol)
+        if pair is None:
+            return []
+        base, quote = pair
         binance_sym = f"{base}{quote}"
         okx_sym = f"{base}-{quote}"
         capped_limit = max(10, min(int(limit or 100), 500))
@@ -115,7 +155,11 @@ class MarketDataService:
                 continue
 
         # 2. OKX public market candles fallback (SWAP perp first, then Spot; newest-first, max 300/page)
-        okx_bar = _OKX_BAR_MAP.get(timeframe, "1Dutc")
+        okx_bar = _OKX_BAR_MAP.get(timeframe)
+        if okx_bar is None:
+            # An unmapped bar size must not borrow daily bars: a 2h chart drawn from 1D
+            # candles is a wrong chart, not a coarser one.
+            return []
         for okx_inst in (f"{okx_sym}-SWAP", okx_sym):
             okx_url = (
                 "https://www.okx.com/api/v5/market/candles?"
@@ -171,10 +215,21 @@ class MarketDataService:
         symbol: str,
         timeframe: str = "1d",
         limit: int = 100,
+        *,
+        max_stale_s: float | None = None,
     ) -> list[dict[str, Any]]:
         """Synchronously fetch real OHLCV across Equity (Eastmoney/Tencent) and Crypto (CCXT)."""
         import os
-        from app.services.equity_market_data import fetch_equity_klines, is_equity_symbol
+        from app.services.equity_market_data import (
+            effective_equity_timeframe,
+            fetch_equity_klines,
+            is_equity_symbol,
+        )
+
+        if is_equity_symbol(symbol) and effective_equity_timeframe(timeframe) is None:
+            # No equity upstream serves this bar size, so a cached row under this key
+            # could only hold another timeframe's bars.
+            return []
 
         cached = self._get_cached_ohlcv(symbol, timeframe, limit)
         if os.environ.get("PYTEST_CURRENT_TEST"):
@@ -192,7 +247,7 @@ class MarketDataService:
                 ]
                 self._cache_ohlcv(symbol, timeframe, raw_rows)
                 return bars[-limit:]
-            return cached or []
+            return self._stale_fallback(symbol, timeframe, cached, max_stale_s)
 
         raw = self._fetch_ccxt_ohlcv_sync(symbol, timeframe, limit)
         if raw:
@@ -208,7 +263,7 @@ class MarketDataService:
                 }
                 for candle in raw
             ]
-        return cached or []
+        return self._stale_fallback(symbol, timeframe, cached, max_stale_s)
 
     def _init_db(self) -> None:
         with sqlite3.connect(str(self.db_path)) as conn:
@@ -252,11 +307,15 @@ class MarketDataService:
         symbol: str,
         timeframe: str = "1d",
         limit: int = 100,
+        *,
+        max_stale_s: float | None = None,
     ) -> list[dict[str, Any]]:
         """Get full OHLCV data. Returns list of dicts with open/high/low/close/volume."""
         import asyncio
 
-        return await asyncio.to_thread(self.get_ohlcv_sync, symbol, timeframe, limit)
+        return await asyncio.to_thread(
+            self.get_ohlcv_sync, symbol, timeframe, limit, max_stale_s=max_stale_s
+        )
 
     def _get_cached_prices(self, symbol: str, timeframe: str, limit: int) -> list[float]:
         with sqlite3.connect(str(self.db_path)) as conn:
@@ -266,9 +325,8 @@ class MarketDataService:
             ).fetchall()
         return [float(r[0]) for r in reversed(rows)] if rows else []
 
-    def _is_cache_fresh(self, symbol: str, timeframe: str) -> bool:
-        """Prevent indefinite stale SQLite cache hits on live mark-to-market & scanner calls."""
-        ttl_s = 60.0 if timeframe in ("1m", "3m", "5m", "15m", "30m", "1h") else 300.0
+    def _cache_age_s(self, symbol: str, timeframe: str) -> float | None:
+        """Seconds since the newest cached row was fetched; None when nothing is cached."""
         try:
             with sqlite3.connect(str(self.db_path)) as conn:
                 row = conn.execute(
@@ -276,14 +334,36 @@ class MarketDataService:
                     (symbol, timeframe),
                 ).fetchone()
             if not row or not row[0]:
-                return False
+                return None
             fetched = datetime.fromisoformat(str(row[0]))
             if fetched.tzinfo is None:
                 fetched = fetched.replace(tzinfo=timezone.utc)
-            age_s = (datetime.now(timezone.utc) - fetched).total_seconds()
-            return 0.0 <= age_s <= ttl_s
+            return (datetime.now(timezone.utc) - fetched).total_seconds()
         except Exception:
-            return False
+            return None
+
+    def _is_cache_fresh(self, symbol: str, timeframe: str) -> bool:
+        """Prevent indefinite stale SQLite cache hits on live mark-to-market & scanner calls."""
+        ttl_s = 60.0 if timeframe in ("1m", "3m", "5m", "15m", "30m", "1h") else 300.0
+        age_s = self._cache_age_s(symbol, timeframe)
+        return age_s is not None and 0.0 <= age_s <= ttl_s
+
+    def _stale_fallback(
+        self,
+        symbol: str,
+        timeframe: str,
+        cached: list[dict[str, Any]],
+        max_stale_s: float | None,
+    ) -> list[dict[str, Any]]:
+        """Cached bars standing in for a fetch that just failed.
+
+        A caller that prices something live passes `max_stale_s`: without a bound, a failed fetch
+        hands it a bar from days ago as if it were the current quote.
+        """
+        if not cached or max_stale_s is None:
+            return cached or []
+        age_s = self._cache_age_s(symbol, timeframe)
+        return cached if age_s is not None and 0.0 <= age_s <= max_stale_s else []
 
     def _get_cached_ohlcv(self, symbol: str, timeframe: str, limit: int) -> list[dict]:
         with sqlite3.connect(str(self.db_path)) as conn:

@@ -1,5 +1,7 @@
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-aiohttp>=3.10.0
-pydantic>=2.9.0
-nautilus_trader>=1.205.0
+# Pinned versions for deterministic backtest-to-live parity across Polymarket, IBKR, and Crypto adapters.
+nautilus_trader==1.219.0
+fastapi==0.115.12
+uvicorn[standard]==0.34.0
+aiohttp==3.11.16
+pydantic==2.11.3
+pyarrow==19.0.1

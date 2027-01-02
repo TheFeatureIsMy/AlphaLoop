@@ -158,6 +158,62 @@ class TestTradeAnalyzer:
         assert m.breakeven_count == 1
         assert m.total_pnl == 10.0
 
+    def test_pct_fields_are_percentage_points(self):
+        """`profit_pct` arrives as a ratio; every TradeMetrics.*_pct is percentage points.
+
+        Rendering a ratio with a `%` suffix understates the number by 100x, and
+        the report/candidate thresholds (10.0, 15.0, 2.0) are written in points.
+        """
+        trades = [
+            _make_mock_trade(profit_pct=0.10, profit_abs=20),
+            _make_mock_trade(profit_pct=-0.05, profit_abs=-10),
+        ]
+        m = compute_metrics(trades)
+        assert m.best_trade_pct == pytest.approx(10.0)
+        assert m.worst_trade_pct == pytest.approx(-5.0)
+        assert m.avg_profit_pct == pytest.approx(10.0)
+        assert m.avg_loss_pct == pytest.approx(-5.0)
+        assert m.max_drawdown_pct == pytest.approx(5.0)
+
+    def test_max_drawdown_pct_is_the_worst_single_trade(self):
+        """No starting equity reaches compute_metrics, so this is not a curve drawdown."""
+        trades = [
+            _make_mock_trade(profit_pct=0.20, profit_abs=40),
+            _make_mock_trade(profit_pct=-0.08, profit_abs=-16),
+            _make_mock_trade(profit_pct=-0.03, profit_abs=-6),
+        ]
+        m = compute_metrics(trades)
+        assert m.max_drawdown_pct == pytest.approx(abs(m.worst_trade_pct))
+
+    def test_profit_factor_weights_by_currency_not_percentage(self):
+        """Gross profit over gross loss in currency.
+
+        A percentage sum gives a $10,000 win at +0.5% the same weight as a $100 win
+        at +0.5%; the currency ratio is the definition every trading desk uses.
+        """
+        trades = [
+            _make_mock_trade(profit_pct=0.005, profit_abs=10_000),
+            _make_mock_trade(profit_pct=0.005, profit_abs=100),
+            _make_mock_trade(profit_pct=-0.05, profit_abs=-5_050),
+        ]
+        m = compute_metrics(trades)
+        assert m.profit_factor == pytest.approx(10_100 / 5_050)
+
+    def test_profit_factor_is_none_without_a_losing_trade(self):
+        """Gross profit over zero gross loss is undefined, and 0.0 reads as 'no profit'."""
+        trades = [_make_mock_trade(profit_pct=0.05, profit_abs=10) for _ in range(4)]
+        m = compute_metrics(trades)
+        assert m.profit_factor is None
+
+        findings = generate_findings(m)
+        assert any("profit factor is undefined" in f.description for f in findings)
+
+    def test_persisted_zero_profit_factor_is_not_a_losing_strategy(self):
+        """Reports persisted before this field became optional used 0.0 as 'undefined'."""
+        m = TradeMetrics(total_trades=6, win_count=6, win_rate=1.0, profit_factor=0.0)
+        findings = generate_findings(m)
+        assert not any(f.category == "risk" and "Profit factor" in f.description for f in findings)
+
     def test_symbols_tracked(self):
         trades = [
             _make_mock_trade(symbol="BTC/USDT"),
@@ -266,6 +322,67 @@ class TestCandidateGenerator:
 # 5. API Integration
 # ══════════════════════════════════════════════════════════════════════
 
+def _attributable_closed_trade(session, version, *, profit_abs=-12.5, profit_pct=-0.03):
+    """A closed ExecutionTrade whose run identifies *version*."""
+    from app.domain.execution import StrategyRun
+    from app.domain.order import ExecutionTrade
+
+    now = datetime.now(timezone.utc)
+    run = StrategyRun(
+        strategy_version_id=version.id,
+        mode="dry_run",
+        status="running",
+        started_at=now - timedelta(hours=5),
+    )
+    session.add(run)
+    session.flush()
+    trade = ExecutionTrade(
+        latest_ledger_event_id=uuid.uuid4(),
+        strategy_run_id=run.id,
+        source_system="freqtrade",
+        source_trade_id=f"growth-{uuid.uuid4()}",
+        exchange="binance",
+        symbol="BTC/USDT",
+        side="long",
+        profit_abs=profit_abs,
+        profit_pct=profit_pct,
+        status="closed",
+        opened_at=now - timedelta(hours=4),
+        closed_at=now - timedelta(minutes=5),
+    )
+    session.add(trade)
+    session.commit()
+    return trade
+
+
+def _closed_paper_position(session, *, pnl_pct=4.0):
+    """A closed row of the paper ledger, which never writes ExecutionTrade."""
+    from app.domain.paper_signal import PaperSignalPosition
+    from app.domain.signal import SignalIdentity
+
+    identity = SignalIdentity(id=uuid.uuid4())
+    session.add(identity)
+    session.flush()
+    now = datetime.now(timezone.utc)
+    position = PaperSignalPosition(
+        signal_id=identity.id,
+        symbol="ETH/USDT",
+        source_type="ai_research",
+        side="long",
+        entry_price=100.0,
+        current_price=100.0,
+        status="closed",
+        pnl_pct=pnl_pct,
+        pnl_usdt=pnl_pct * 10.0,
+        exit_reason="manual_close",
+        opened_at=now - timedelta(hours=3),
+        closed_at=now - timedelta(minutes=10),
+    )
+    session.add(position)
+    session.commit()
+    return position
+
+
 class TestGrowthAPI:
     def test_daily_review_creates_report(self, client):
         resp = client.post("/api/growth/reports/daily-review", json={"days": 1})
@@ -329,9 +446,9 @@ class TestGrowthAPI:
             dsl_hash="growth-test",
             created_by="test",
         )
-        version.created_at = datetime(2099, 1, 1, tzinfo=timezone.utc)
         session.add(version)
         session.commit()
+        _attributable_closed_trade(session, version)
 
         created = client.post("/api/growth/reports/daily-review", json={"days": 1})
         assert created.status_code == 201, created.text
@@ -345,10 +462,116 @@ class TestGrowthAPI:
         assert isinstance(candidate["candidate_dsl"], dict)
         assert candidate["candidate_dsl"].get("risk", {}).get("stoploss") is not None
 
+    def test_daily_review_counts_both_ledgers(self, client, session):
+        """The paper ledger is disjoint from execution_trades and must never be dropped."""
+        from app.domain.strategy import StrategyV2, StrategyVersion
+
+        strategy = StrategyV2(name="growth-mixed", strategy_type="dsl", source_type="manual", status="active")
+        session.add(strategy)
+        session.flush()
+        version = StrategyVersion(
+            strategy_id=strategy.id,
+            version_no=1,
+            status="backtested",
+            dsl_version="2.5",
+            rule_dsl=_sample_dsl(),
+            dsl_hash="growth-mixed",
+            created_by="test",
+        )
+        session.add(version)
+        session.commit()
+        _attributable_closed_trade(session, version, profit_abs=-12.5, profit_pct=-0.03)
+        _closed_paper_position(session, pnl_pct=4.0)
+
+        created = client.post("/api/growth/reports/daily-review", json={"days": 1})
+        assert created.status_code == 201, created.text
+        metrics = created.json()["metrics"]
+        assert metrics["total_trades"] == 2
+        assert metrics["win_count"] == 1
+        assert metrics["loss_count"] == 1
+
+    def test_daily_review_without_attributable_trades_refuses_candidate(self, client, session):
+        """Trades that identify no strategy version must not borrow an unrelated one."""
+        from app.domain.strategy import StrategyV2, StrategyVersion
+
+        strategy = StrategyV2(name="growth-unrelated", strategy_type="dsl", source_type="manual", status="active")
+        session.add(strategy)
+        session.flush()
+        version = StrategyVersion(
+            strategy_id=strategy.id,
+            version_no=1,
+            status="backtested",
+            dsl_version="2.5",
+            rule_dsl=_sample_dsl(),
+            dsl_hash="growth-unrelated",
+            created_by="test",
+        )
+        session.add(version)
+        session.commit()
+        _closed_paper_position(session, pnl_pct=4.0)
+
+        created = client.post("/api/growth/reports/daily-review", json={"days": 1})
+        assert created.status_code == 201, created.text
+        body = created.json()
+        assert body["metrics"]["total_trades"] == 1
+        assert body["strategy_version_id"] is None
+
+        generated = client.post(f"/api/growth/candidates/generate/{body['id']}")
+        assert generated.status_code == 400
+        assert "strategy_version_id" in generated.json()["detail"]
+
     def test_generate_candidate_missing_report_returns_400(self, client):
         fake_id = str(uuid.uuid4())
         resp = client.post(f"/api/growth/candidates/generate/{fake_id}")
         assert resp.status_code == 400
+
+    def test_legacy_unit_report_cannot_generate_candidate(self, client, session):
+        """A report persisted before the percentage-point conversion must be refused.
+
+        Its `*_pct` fields may still hold fractions, and the suggestion thresholds
+        compare against percentage points — reading it would tighten or loosen a
+        strategy on a false basis.
+        """
+        from app.domain.growth import GrowthReport
+        from app.domain.strategy import StrategyV2, StrategyVersion
+
+        strategy = StrategyV2(name="growth-legacy", strategy_type="dsl", source_type="manual", status="active")
+        session.add(strategy)
+        session.flush()
+        version = StrategyVersion(
+            strategy_id=strategy.id,
+            version_no=1,
+            status="backtested",
+            dsl_version="2.5",
+            rule_dsl={
+                "schema_version": "2.5",
+                "timeframe": "15m",
+                "symbols": ["BTC/USDT"],
+                "entry": {"logic": "AND", "rules": []},
+                "exit": {"logic": "OR", "rules": []},
+                "risk": {"stoploss": -0.08, "max_open_trades": 1, "trailing_stop": False},
+            },
+            dsl_hash="growth-legacy",
+            created_by="test",
+        )
+        session.add(version)
+        session.commit()
+        _attributable_closed_trade(session, version)
+
+        created = client.post("/api/growth/reports/daily-review", json={"days": 1})
+        assert created.status_code == 201, created.text
+        report_id = created.json()["id"]
+
+        report = session.get(GrowthReport, uuid.UUID(report_id))
+        assert report is not None
+        metrics = dict(report.metrics or {})
+        assert metrics.pop("pct_unit", None) == "percentage_points"
+        report.metrics = metrics
+        session.commit()
+
+        generated = client.post(f"/api/growth/candidates/generate/{report_id}")
+        assert generated.status_code == 400, generated.text
+        assert "percentage" in generated.json()["detail"]
 
 
 # ══════════════════════════════════════════════════════════════════════

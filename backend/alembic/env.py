@@ -9,7 +9,7 @@ from alembic import context
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.config import settings  # noqa: E402
-from app.database.base import Base  # noqa: E402
+from app.database.base import Base, PG_CONNECT_ARGS  # noqa: E402
 
 # Import all model modules so Base.metadata is populated
 import app.models.strategy  # noqa: F401, E402
@@ -64,10 +64,16 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    connect_args = (
+        {"connect_args": PG_CONNECT_ARGS}
+        if settings.database_url.startswith("postgresql")
+        else {}
+    )
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        **connect_args,
     )
     with connectable.connect() as connection:
         context.configure(

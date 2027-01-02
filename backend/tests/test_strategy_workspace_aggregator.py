@@ -335,6 +335,40 @@ class TestStrategyWorkspaceAggregator:
         assert snapshot.recent_dryruns == []
 
     @pytest.mark.asyncio
+    async def test_uncompleted_backtest_reports_no_metrics(
+        self, db_session, store, strategy, version,
+    ):
+        """A failed run keeps the metric columns' 0 defaults, which were never measured."""
+        db_session.add(
+            BacktestRun(
+                strategy_id=0,  # legacy int
+                strategy_uuid=strategy.id,
+                strategy_version_uuid=version.id,
+                status="failed",
+                start_date="2024-01-01", end_date="2024-02-01",
+                initial_capital=10000, symbols=["BTC/USDT"],
+                completed_at=datetime.now(timezone.utc),
+            )
+        )
+        db_session.commit()
+
+        activity_svc = StrategyActivityService(db_session)
+        aggregator = StrategyWorkspaceAggregator(
+            db=db_session, redis_store=store,
+            readiness_svc=LiveReadinessService(),
+            binding_svc=StrategyBindingService(db_session, activity_svc),
+            activity_svc=activity_svc,
+        )
+        snapshot = await aggregator.get_snapshot(strategy.id)
+
+        (run,) = snapshot.recent_backtests
+        assert run.status == "failed"
+        assert run.total_return is None
+        assert run.win_rate is None
+        assert run.max_drawdown is None
+        assert run.sharpe_ratio is None
+
+    @pytest.mark.asyncio
     async def test_redis_miss_falls_through_to_db(
         self, db_session, store, strategy, version,
     ):

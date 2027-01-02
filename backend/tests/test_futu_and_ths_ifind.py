@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from app.services.account_risk_firewall import AccountRiskFirewall
 from app.services.providers.base import ProviderCategory
 from app.services.providers.categories import register_all
 from app.services.providers.categories.cex.futu import FutuProvider, normalize_futu_code
@@ -66,6 +67,13 @@ def test_futu_provider_code_normalization_and_rest_order(client):
     assert st.json()["market_routes"]["hk_stock"]["provider_name"] == "futu"
 
     sess_rest = _mock_aiohttp_response(200, {"order_id": "ft-101", "status": "submitted"})
+    # D3: broker entries require a recorded realized account state (equity + PnL);
+    # without it the fraction-of-equity loss guard cannot be verified and fails closed.
+    asyncio.run(
+        AccountRiskFirewall().publish_realized_state(
+            "default", daily_pnl=0.0, weekly_pnl=0.0, consecutive_losses=0, equity=100_000.0
+        )
+    )
     with patch("app.services.providers.categories.cex.futu.aiohttp.ClientSession", return_value=sess_rest):
         ord_res = client.post("/api/v2/brokers/orders", json={"symbol": "00700.HK", "side": "buy", "qty": 100})
         assert ord_res.status_code == 200

@@ -53,7 +53,7 @@ def _apply_suggestions(dsl: dict[str, Any], metrics: TradeMetrics, findings: lis
         tighter = max(current_sl * 0.8, -0.03)
         risk["stoploss"] = round(tighter, 4)
 
-    if metrics.profit_factor > 0 and metrics.profit_factor < 1.0:
+    if metrics.profit_factor is not None and 0 < metrics.profit_factor < 1.0:
         current_mot = risk.get("max_open_trades", 3)
         risk["max_open_trades"] = max(1, current_mot - 1)
 

@@ -26,31 +26,51 @@ logger = logging.getLogger(__name__)
 _UNAVAILABLE_REASON = "data_source_unavailable"
 
 
-def _empty_dashboard(reason: str) -> dict:
+async def _emergency_locked(tenant_id: int | None) -> bool | None:
+    """Genuine entry-blocking lock state; None when it cannot be determined."""
+    try:
+        from app.services.account_risk_firewall import AccountRiskFirewall
+
+        account_id = f"tenant:{tenant_id}" if tenant_id is not None else "default"
+        return await AccountRiskFirewall().emergency_locked(account_id, tenant_id=tenant_id)
+    except Exception:
+        logger.warning("[overview] emergency lock state unavailable", exc_info=True)
+        return None
+
+
+def _empty_dashboard(reason: str, emergency_locked: bool | None = None) -> dict:
     return DashboardResponse(
         state="data_source_unavailable",
         reason_codes=[reason, _UNAVAILABLE_REASON],
         available_actions=[],
         account=AccountOverview(
-            equity=0, currency="USDT",
+            equity=0, equity_known=False, currency="USDT",
             today_pnl_pct=0, week_pnl_pct=0,
-            max_drawdown_pct=0, sharpe_ratio=0,
+            max_drawdown_pct=0, sharpe_ratio=None,
+            today_pnl_known=False, week_pnl_known=False, max_drawdown_known=False,
         ),
         runtime=RuntimeOverview(
             running_strategies=0, open_positions=0,
             pending_orders=0, reconciling_count=0,
+            counts_known=False,
         ),
         risk=RiskOverview(
             global_state="unknown",
+            # Placeholder numbers paired with false `*_known` flags: the web renders "—" instead
+            # of 0% (which would read as an exhausted daily-loss budget) or false ("not locked").
             daily_loss_remaining_pct=0,
             weekly_loss_remaining_pct=0,
-            emergency_locked=False,
+            emergency_locked=bool(emergency_locked),
+            daily_loss_remaining_known=False,
+            weekly_loss_remaining_known=False,
+            emergency_locked_known=emergency_locked is not None,
             reason_codes=[_UNAVAILABLE_REASON],
         ),
         system=SystemOverview(
             live_readiness_state="unknown",
-            fast_track_latency_ms=None,
-            redis_rtt_ms=None,
+            # -1 is the "not measured" sentinel every other path uses; 0 would render as 0 ms.
+            fast_track_latency_ms=-1,
+            redis_rtt_ms=-1,
             freqtrade_state="unknown",
             exchange_state="unknown",
         ),
@@ -82,16 +102,20 @@ def _empty_live_readiness(reason: str) -> dict:
     ).model_dump()
 
 
-def _empty_global_status(reason: str) -> dict:
+def _empty_global_status(reason: str, emergency_locked: bool | None = None) -> dict:
     return GlobalStatusResponse(
         system_state="data_source_unavailable",
         risk_state="unknown",
-        fast_track_latency_ms=None,
+        # -1 is the "not measured" sentinel; 0 would render as a 0 ms latency.
+        fast_track_latency_ms=-1,
         freqtrade_state="unknown",
-        redis_rtt_ms=None,
+        redis_rtt_ms=-1,
         exchange_state="unknown",
         open_positions=0,
-        emergency_locked=False,
+        open_positions_known=False,
+        emergency_locked=bool(emergency_locked),
+        emergency_locked_known=emergency_locked is not None,
+        reason_codes=[reason, _UNAVAILABLE_REASON],
     ).model_dump()
 
 
@@ -108,7 +132,10 @@ async def get_dashboard(
         return data
     except Exception as exc:
         logger.exception("Aggregator failed, returning data_source_unavailable: %s", exc)
-        return _empty_dashboard(reason=type(exc).__name__)
+        return _empty_dashboard(
+            reason=type(exc).__name__,
+            emergency_locked=await _emergency_locked(tenant_id),
+        )
 
 
 @router.get("/live-readiness", response_model=LiveReadinessResponse)
@@ -291,4 +318,7 @@ async def get_global_status(
         return await agg.global_status(db=db, tenant_id=tenant_id)
     except Exception as e:
         logger.exception(f"[global-status] OverviewAggregatorService unavailable: {e}")
-        return _empty_global_status(reason=type(e).__name__)
+        return _empty_global_status(
+            reason=type(e).__name__,
+            emergency_locked=await _emergency_locked(tenant_id),
+        )

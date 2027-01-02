@@ -9,6 +9,7 @@ import {
   Cpu,
   History,
   ListOrdered,
+  Lock,
   Package,
   RefreshCw,
   RotateCcw,
@@ -29,7 +30,9 @@ import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { FadeIn } from "@/components/effects/FadeIn";
 import { TradeReviewModal, type ReviewableTradeInput } from "@/features/trade/TradeReviewPanel";
-import { ManagedDeploymentsPanel, QuickOrderTicketCard } from "./V3ExecutionToolsPanel";
+import { CrossMarketNautilusHub } from "./CrossMarketNautilusHub";
+import { MarketContextPanel } from "./MarketContextPanel";
+import { ManagedDeploymentsPanel, QuickOrderTicketCard, type PickedLevel } from "./V3ExecutionToolsPanel";
 import {
   useBrokerOverview,
   useBrokerStatus,
@@ -51,12 +54,28 @@ import {
 } from "@/lib/hooks";
 import { usePaperBrokerAccount, useResetPaperAccount, useStrategyDeployments } from "@/lib/v3Hooks";
 import { ACCOUNT_MODES, useActiveContext, type AccountModeId } from "@/lib/activeContext";
-import type { SignalPushConfig } from "@/lib/types";
+import type { BrokerPositionSummary, PositionResponse, SignalPushConfig } from "@/lib/types";
 import { ApiError } from "@/lib/api";
-import { formatExitReasonCn, formatPrice, formatStatusCn } from "@/lib/format";
-import { useMarketScope } from "@/lib/market";
+import { accountEquity } from "@/lib/dashboard";
+import {
+  ACCOUNT_BASE_CURRENCY,
+  ACCOUNT_BASE_CURRENCY_CODE,
+  formatExitReasonCn,
+  formatOrderStatusCn,
+  formatOrderTypeCn,
+  formatPct,
+  formatPrice,
+  formatRunModeCn,
+  formatSignedCurrency,
+  formatSignedPct,
+  formatStatusCn,
+  isStaleMark,
+  numOrNull,
+  signedTone,
+} from "@/lib/format";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import { useToast } from "@/lib/toast";
+import { useMarketTickStream } from "@/lib/useMarketStream";
 import { cn } from "@/lib/utils";
 
 const CHANNEL_LABELS: Record<string, string> = {
@@ -96,26 +115,131 @@ function formatSideCn(side: string): { label: string; tone: string } {
   return { label: side, tone: "bg-surface text-text-2" };
 }
 
-function formatOrderTypeCn(t: string): string {
-  const k = t.toLowerCase();
-  if (k === "market") return "市价";
-  if (k === "limit") return "限价";
-  if (k === "stop" || k === "stop_loss") return "止损";
-  if (k === "take_profit") return "止盈";
-  return t;
-}
-
-function formatModeCn(mode: string): string {
-  const k = mode.toLowerCase();
-  if (k === "paper" || k === "dry_run" || k === "dry-run") return "模拟运行";
-  if (k === "live_small") return "小仓实盘";
-  if (k === "live" || k === "live_full") return "实盘";
-  if (k === "backtest") return "回测";
-  return mode;
-}
-
 const fmt2 = (v: number) =>
   v.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Sign glyph for a `signedTone` result; `flat` carries no sign at all. */
+const signFor = (tone: "bull" | "bear" | "flat") =>
+  tone === "bull" ? "+" : tone === "bear" ? "-" : "";
+
+const CURRENCY_PREFIX: Record<string, string> = {
+  USD: "$",
+  USDT: "$",
+  USDC: "$",
+  HKD: "HK$",
+  CNY: "¥",
+  CNH: "¥",
+  RMB: "¥",
+};
+
+/** null = no currency code, so no prefix may be invented for the amount. */
+function currencyPrefix(code: string | null | undefined): string | null {
+  const key = (code ?? "").trim().toUpperCase();
+  if (!key) return null;
+  return CURRENCY_PREFIX[key] ?? `${key} `;
+}
+
+interface CcyAmount {
+  ccy: string | null;
+  value: number | null;
+}
+
+interface CcyTotal {
+  ccy: string | null;
+  value: number | null;
+}
+
+/** Accounts and positions span USD / HKD / CNY, so amounts are only ever summed inside one currency. */
+function sumByCurrency(rows: CcyAmount[]): CcyTotal[] {
+  const acc = new Map<string | null, { sum: number; unknown: boolean }>();
+  for (const row of rows) {
+    const cur = acc.get(row.ccy) ?? { sum: 0, unknown: false };
+    if (row.value == null || !Number.isFinite(row.value)) cur.unknown = true;
+    else cur.sum += row.value;
+    acc.set(row.ccy, cur);
+  }
+  return [...acc.entries()].map(([ccy, cur]) => ({ ccy, value: cur.unknown ? null : cur.sum }));
+}
+
+function quoteCurrencyOf(symbol: string): string | null {
+  const s = symbol.trim().toUpperCase();
+  const slash = s.lastIndexOf("/");
+  if (slash < 0) return null;
+  return s.slice(slash + 1).split(":")[0] || null;
+}
+
+/**
+ * Notional exposure of a broker holding. The entry price is a cost basis, not a market value, so
+ * it is never substituted for a missing mark: a provider that returns neither market value nor
+ * last price leaves the exposure unknown.
+ */
+function brokerNotional(p: BrokerPositionSummary): number | null {
+  const marketValue = numOrNull(p.market_value);
+  if (marketValue != null) return Math.abs(marketValue);
+  const price = numOrNull(p.current_price);
+  const qty = numOrNull(p.qty);
+  if (price == null || qty == null || price <= 0) return null;
+  return Math.abs(price * qty);
+}
+
+/** Same rule for a Freqtrade position: without a live mark there is no exposure to report. */
+function positionNotional(p: PositionResponse): number | null {
+  if (p.current_price_known === false) return null;
+  const price = numOrNull(p.current_price);
+  const qty = numOrNull(p.quantity);
+  if (price == null || qty == null || price <= 0) return null;
+  return Math.abs(price * qty);
+}
+
+function CcyTotals({
+  totals,
+  signed = false,
+  decimals = 2,
+  className,
+}: {
+  totals: CcyTotal[];
+  signed?: boolean;
+  decimals?: number;
+  className?: string;
+}) {
+  if (totals.length === 0) return <span className="text-text-3">—</span>;
+  return (
+    <span className={cn("flex flex-col items-start", className)}>
+      {totals.map((t, idx) => {
+        const prefix = currencyPrefix(t.ccy);
+        if (t.value == null || prefix == null) {
+          return (
+            <span key={idx} className="text-text-3">
+              —
+            </span>
+          );
+        }
+        if (signed) {
+          // A value that rounds to zero at this precision is flat, never a gain or a loss, and
+          // must never print as "+$0.00" or "-$0.00".
+          const tone = signedTone(t.value, decimals);
+          return (
+            <span
+              key={idx}
+              className={tone === "bull" ? "text-bull" : tone === "bear" ? "text-bear" : "text-text-2"}
+            >
+              {formatSignedCurrency(t.value, prefix, decimals)}
+            </span>
+          );
+        }
+        return (
+          <span key={idx}>
+            {prefix}
+            {t.value.toLocaleString("zh-CN", {
+              minimumFractionDigits: decimals,
+              maximumFractionDigits: decimals,
+            })}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
 
 type DeskTabId = "positions" | "orders" | "history" | "deployments";
 
@@ -136,12 +260,12 @@ export default function ExecutionCenterPage({
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { notify } = useToast();
-  const { meta } = useMarketScope();
   const { accountMode, setAccountMode } = useActiveContext();
+  const { ticksBySymbol } = useMarketTickStream(true);
 
   const { data, isLoading, error: execError } = useExecutionCenter();
   const { data: dashboard } = useDashboard();
-  const { data: ordersData } = useOrdersPositions();
+  const { data: ordersData, error: ordersError } = useOrdersPositions();
   const { data: paperData, isLoading: paperLoading } = usePaperSignalPositions(undefined, true);
   const {
     data: paperAccount,
@@ -155,7 +279,7 @@ export default function ExecutionCenterPage({
   const { data: readinessData } = useLiveReadiness({});
   const { data: brokerStatus } = useBrokerStatus();
   const hasConfiguredBroker = (brokerStatus?.brokers ?? []).some((b) => b.configured);
-  const { data: brokerOverview } = useBrokerOverview(hasConfiguredBroker);
+  const { data: brokerOverview, error: brokerOverviewError } = useBrokerOverview(hasConfiguredBroker);
 
   const cancelBrokerOrder = useCancelBrokerOrder();
   const cancelOrder = useCancelOrder();
@@ -174,10 +298,17 @@ export default function ExecutionCenterPage({
   const [armedPaperId, setArmedPaperId] = useState<string | null>(null);
   const [armedPosId, setArmedPosId] = useState<string | null>(null);
   const [armedOrderId, setArmedOrderId] = useState<string | null>(null);
+  const [armedPaperOrderId, setArmedPaperOrderId] = useState<string | null>(null);
+  const [armedBrokerOrderId, setArmedBrokerOrderId] = useState<string | null>(null);
   const [traceOpen, setTraceOpen] = useState(false);
   const [confirmBulk, setConfirmBulk] = useState<"cancel_all" | "force_close_all" | null>(null);
   const [showPushModal, setShowPushModal] = useState(false);
   const [pushDraft, setPushDraft] = useState<SignalPushConfig | null>(null);
+
+  // The order book and the ticket are siblings, so the page carries a clicked level between them.
+  const [pickedLevel, setPickedLevel] = useState<PickedLevel | null>(null);
+  const handlePickPrice = (symbol: string, price: number) =>
+    setPickedLevel((prev) => ({ seq: (prev?.seq ?? 0) + 1, symbol, price }));
 
   // Paper capital reset / adjust modal
   const [showResetModal, setShowResetModal] = useState(false);
@@ -191,6 +322,27 @@ export default function ExecutionCenterPage({
     }
   }, [urlDesk]);
 
+  // A destructive confirmation must not stay armed while the trader looks away.
+  useEffect(() => {
+    if (
+      armedPaperId == null &&
+      armedPosId == null &&
+      armedOrderId == null &&
+      armedPaperOrderId == null &&
+      armedBrokerOrderId == null
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setArmedPaperId(null);
+      setArmedPosId(null);
+      setArmedOrderId(null);
+      setArmedPaperOrderId(null);
+      setArmedBrokerOrderId(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [armedPaperId, armedPosId, armedOrderId, armedPaperOrderId, armedBrokerOrderId]);
+
   const handleSelectDeskTab = (next: DeskTabId) => {
     setDeskTab(next);
     const p = new URLSearchParams(searchParams);
@@ -199,8 +351,19 @@ export default function ExecutionCenterPage({
   };
 
   const isPaperMode = accountMode === "paper";
-  const currSym = meta.quoteAsset === "CNY" ? "¥" : meta.quoteAsset === "HKD" ? "HK$" : "$";
+  // The non-paper branch serves both broker_demo and live; naming it 实盘 would claim real money.
+  const scopeLabel = accountMode === "live" ? "实盘" : accountMode === "broker_demo" ? "券商模拟" : "模拟";
   const executionRestricted = execError instanceof ApiError && execError.status === 403;
+  // A refused read (403) leaves the container book unread, which is not the same as an empty book:
+  // a tenant trader can start a dry-run on the shared container and still be denied the read. Any
+  // failure (403, 503, network) must never render as "no positions".
+  const isUnprovisioned = (e: unknown) => e instanceof ApiError && e.status === 403;
+  const liveFeedUnprovisioned =
+    !isPaperMode && (isUnprovisioned(ordersError) || isUnprovisioned(brokerOverviewError));
+  const liveFeedUnknown =
+    !isPaperMode &&
+    ((ordersData == null && ordersError != null && !isUnprovisioned(ordersError)) ||
+      (brokerOverviewError != null && !isUnprovisioned(brokerOverviewError)));
   const directBrokerMode =
     data?.freqtrade_heartbeat === "direct_broker" ||
     Boolean(data?.reason_codes?.includes("direct_broker_active")) ||
@@ -218,6 +381,18 @@ export default function ExecutionCenterPage({
   const orders = ordersData?.orders ?? [];
   const brokerPositions = brokerOverview?.positions ?? [];
   const brokerOrders = brokerOverview?.orders ?? [];
+  // With Freqtrade offline the BFF replays the broker holdings it just pulled into `positions` /
+  // `orders`. Those are the same holdings as the overview rows below, which also carry the
+  // provider, so the replayed copies must not be drawn or summed a second time. Until the overview
+  // lands they are the only holdings on screen, so they stay.
+  const bffReplaysBroker = (ordersData?.reason_codes ?? []).includes("direct_broker_active");
+  const replayIsDuplicate = bffReplaysBroker && (brokerPositions.length > 0 || brokerOrders.length > 0);
+  const livePositions = replayIsDuplicate ? [] : positions;
+  const liveOrders = replayIsDuplicate ? [] : orders;
+  // Each batch action acts on exactly one source: Freqtrade while it answers, otherwise every
+  // connected broker. The label must count the rows it will really touch.
+  const closablePositions = bffReplaysBroker ? brokerPositions : positions;
+  const cancellableOrders = bffReplaysBroker ? brokerOrders : orders;
   const sessions = data?.sessions ?? [];
   const deploymentsCount = depData?.deployments?.length ?? 0;
 
@@ -254,10 +429,12 @@ export default function ExecutionCenterPage({
       kind: "take_profit" | "stop_loss";
       triggerPrice: number;
       currentPrice: number;
+      stale: boolean;
       sizeUsdt: number;
       openedAt: string | null;
     }> = [];
     for (const p of openPaperPositions) {
+      const stale = isStaleMark(p.price_age_s);
       if (p.take_profit != null && p.take_profit > 0) {
         out.push({
           id: `${p.id}-tp`,
@@ -266,6 +443,7 @@ export default function ExecutionCenterPage({
           kind: "take_profit",
           triggerPrice: p.take_profit,
           currentPrice: p.current_price || p.entry_price,
+          stale,
           sizeUsdt: p.size_usdt,
           openedAt: p.opened_at,
         });
@@ -278,6 +456,7 @@ export default function ExecutionCenterPage({
           kind: "stop_loss",
           triggerPrice: p.stop_loss,
           currentPrice: p.current_price || p.entry_price,
+          stale,
           sizeUsdt: p.size_usdt,
           openedAt: p.opened_at,
         });
@@ -287,40 +466,62 @@ export default function ExecutionCenterPage({
   }, [openPaperPositions]);
 
   // Aggregated Live / Broker Assets
-  const totalLivePositions = positions.length + brokerPositions.length;
-  const liveUnrealizedPnl =
-    positions.reduce((sum, p) => sum + (p.unrealized_pnl ?? 0), 0) +
-    brokerPositions.reduce((sum, p) => sum + (p.unrealized_pnl ?? 0), 0);
-  const liveBrokerEquity = (brokerOverview?.accounts ?? []).reduce((s, a) => s + (a.equity ?? 0), 0);
-  const liveBrokerCash = (brokerOverview?.accounts ?? []).reduce((s, a) => s + (a.cash ?? 0), 0);
-  const liveEquity = liveBrokerEquity > 0 ? liveBrokerEquity : dashboard?.account?.equity ?? 0;
-  const liveOpenNotional = positions.reduce(
-    (sum, p) => sum + Math.abs((p.quantity ?? 0) * (p.current_price ?? p.avg_entry_price ?? 0)),
-    0
+  const totalLivePositions = livePositions.length + brokerPositions.length;
+  const liveAccounts = brokerOverview?.accounts ?? [];
+  // A provider may expose several accounts; an ambiguous provider currency stays unknown.
+  const providerCcy = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const a of brokerOverview?.accounts ?? []) {
+      const ccy = (a.currency ?? "").trim().toUpperCase() || null;
+      const prev = map.get(a.provider);
+      map.set(a.provider, prev === undefined || prev === ccy ? ccy : null);
+    }
+    return map;
+  }, [brokerOverview?.accounts]);
+
+  const liveEquityTotals: CcyTotal[] =
+    liveAccounts.length > 0
+      ? sumByCurrency(liveAccounts.map((a) => ({ ccy: (a.currency ?? "").trim().toUpperCase() || null, value: a.equity })))
+      : (() => {
+          const eq = accountEquity(dashboard);
+          return eq == null ? [] : [{ ccy: ACCOUNT_BASE_CURRENCY_CODE, value: eq }];
+        })();
+  const liveCashTotals = sumByCurrency(
+    liveAccounts.map((a) => ({ ccy: (a.currency ?? "").trim().toUpperCase() || null, value: a.cash }))
   );
+  const liveUnrealizedTotals = sumByCurrency([
+    ...livePositions.map((p) => ({
+      ccy: quoteCurrencyOf(p.symbol),
+      value: p.unrealized_pnl_known === false ? null : p.unrealized_pnl,
+    })),
+    ...brokerPositions.map((p) => ({ ccy: providerCcy.get(p.provider) ?? null, value: p.unrealized_pnl })),
+  ]);
+  const liveNotionalTotals = sumByCurrency([
+    ...livePositions.map((p) => ({ ccy: quoteCurrencyOf(p.symbol), value: positionNotional(p) })),
+    ...brokerPositions.map((p) => ({ ccy: providerCcy.get(p.provider) ?? null, value: brokerNotional(p) })),
+  ]);
 
   // Mode-aware top banner metrics (never fabricate $100,000 before real data arrives)
-  const bannerEquity: number | null = isPaperMode ? (paperAccount?.equity ?? null) : liveEquity;
-  const bannerCash: number | null = isPaperMode
-    ? (paperAccount?.cash ?? paperAccount?.equity ?? null)
-    : liveBrokerCash;
-  const bannerUsedMargin = isPaperMode ? paperAccount?.used_margin ?? 0 : liveOpenNotional;
-  const bannerFrozenMargin = isPaperMode ? paperAccount?.frozen_margin ?? 0 : 0;
-  const bannerUnrealized: number | null = isPaperMode
-    ? (paperAccount?.unrealized_pnl ?? (paperData ? openPaperPositions.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0) : null))
-    : liveUnrealizedPnl;
-  const bannerRealized: number | null = isPaperMode
-    ? (paperAccount?.realized_pnl ?? (paperData ? closedPaperTrades.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0) : null))
-    : 0;
-  const bannerWinRate = isPaperMode ? paperAccount?.win_rate_pct ?? null : null;
+  const paperPrefix = currencyPrefix(paperAccount?.currency) ?? ACCOUNT_BASE_CURRENCY;
+  const paperEquity: number | null = paperAccount?.equity ?? null;
+  const paperCash: number | null = paperAccount?.cash ?? paperAccount?.equity ?? null;
+  const paperUsedMargin = paperAccount?.used_margin ?? 0;
+  const paperFrozenMargin = paperAccount?.frozen_margin ?? 0;
+  const paperUnrealized: number | null =
+    paperAccount?.unrealized_pnl ??
+    (paperData ? openPaperPositions.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0) : null);
+  const paperRealized: number | null =
+    paperAccount?.realized_pnl ??
+    (paperData ? closedPaperTrades.reduce((s, p) => s + (p.pnl_usdt ?? 0), 0) : null);
+  const paperWinRate = paperAccount?.win_rate_pct ?? null;
 
   const activePositionsCount = isPaperMode ? openPaperPositions.length : totalLivePositions;
   const activeOrdersCount = isPaperMode
     ? pendingPaperOrders.length + paperTriggerOrders.length
-    : orders.length + brokerOrders.length;
+    : liveOrders.length + brokerOrders.length;
   const totalHistoryCount = closedPaperTrades.length + cancelledPaperOrders.length;
 
-  const { passed: passedChecks, total: totalChecks } = countPassedReadinessChecks(
+  const { passed: passedChecks, total: totalChecks, known: readinessKnown } = countPassedReadinessChecks(
     readinessData?.checks ?? []
   );
 
@@ -335,7 +536,7 @@ export default function ExecutionCenterPage({
               <div
                 role="group"
                 aria-label="交易账户域"
-                className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 font-mono text-[11px]"
+                className="inline-flex max-w-full items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 font-mono text-[11px]"
               >
                 {(["paper", "broker_demo", "live"] as AccountModeId[]).map((m) => {
                   const active = accountMode === m;
@@ -344,8 +545,9 @@ export default function ExecutionCenterPage({
                       key={m}
                       type="button"
                       onClick={() => setAccountMode(m)}
+                      title={ACCOUNT_MODES[m].description}
                       className={cn(
-                        "rounded-md px-2.5 py-1 font-semibold transition",
+                        "whitespace-nowrap rounded-md px-2.5 py-1 font-semibold transition",
                         active
                           ? m === "live"
                             ? "bg-danger text-white"
@@ -355,7 +557,8 @@ export default function ExecutionCenterPage({
                           : "text-text-3 hover:text-text"
                       )}
                     >
-                      {ACCOUNT_MODES[m].label}
+                      <span className="sm:hidden">{ACCOUNT_MODES[m].shortLabel}</span>
+                      <span className="hidden sm:inline">{ACCOUNT_MODES[m].label}</span>
                     </button>
                   );
                 })}
@@ -391,6 +594,8 @@ export default function ExecutionCenterPage({
                     : paperAccountError
                       ? "统一模拟账本 · 账户数据获取失败"
                       : "统一模拟账本 · 同步中…"
+                  : executionRestricted
+                  ? "未开通执行容器"
                   : directBrokerMode
                   ? `直连在线 · ${(brokerOverview?.accounts?.[0]?.provider ?? brokerStatus?.market_routes?.crypto?.provider_name ?? "API").toUpperCase()}`
                   : healthy
@@ -472,18 +677,22 @@ export default function ExecutionCenterPage({
           <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
               <div className="text-[11px] text-text-3">
-                {isPaperMode ? "模拟总资产净值" : "实盘 / 券商总权益"}
+                {isPaperMode ? "模拟总资产净值" : `${scopeLabel}总权益（按币种）`}
               </div>
               <div className="tnum mt-1 font-display text-[19px] font-bold tracking-tight text-text">
-                {isPaperMode && paperAccountLoading && bannerEquity == null ? (
-                  <div className="h-[22px] w-24 animate-pulse rounded bg-surface-2" />
-                ) : bannerEquity == null ? (
-                  <span className="font-mono text-[14px] text-bear">获取失败</span>
+                {isPaperMode ? (
+                  paperAccountLoading && paperEquity == null ? (
+                    <div className="h-[22px] w-24 animate-pulse rounded bg-surface-2" />
+                  ) : paperEquity == null ? (
+                    <span className="font-mono text-[14px] text-bear">获取失败</span>
+                  ) : (
+                    <>
+                      {paperPrefix}
+                      {fmt2(paperEquity)}
+                    </>
+                  )
                 ) : (
-                  <>
-                    {isPaperMode ? "$" : currSym}
-                    {fmt2(bannerEquity)}
-                  </>
+                  <CcyTotals totals={liveEquityTotals} className="font-mono text-[15px]" />
                 )}
               </div>
             </div>
@@ -491,85 +700,115 @@ export default function ExecutionCenterPage({
             <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
               <div className="text-[11px] text-text-3">可用余额 / 购买力</div>
               <div className="tnum mt-1 font-mono text-[16px] font-bold text-text">
-                {isPaperMode && paperAccountLoading && bannerCash == null ? (
-                  <div className="h-[20px] w-20 animate-pulse rounded bg-surface-2" />
-                ) : bannerCash == null ? (
-                  <span className="text-text-3">--</span>
+                {isPaperMode ? (
+                  paperAccountLoading && paperCash == null ? (
+                    <div className="h-[20px] w-20 animate-pulse rounded bg-surface-2" />
+                  ) : paperCash == null ? (
+                    <span className="text-text-3">—</span>
+                  ) : (
+                    <>
+                      {paperPrefix}
+                      {fmt2(paperCash)}
+                    </>
+                  )
                 ) : (
-                  <>
-                    {isPaperMode ? "$" : currSym}
-                    {fmt2(bannerCash)}
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
-              <div className="text-[11px] text-text-3">持仓占用 / 挂单冻结</div>
-              <div className="tnum mt-1 font-mono text-[14px] font-semibold text-text">
-                {isPaperMode && paperAccountLoading && bannerEquity == null ? (
-                  <div className="h-[18px] w-16 animate-pulse rounded bg-surface-2" />
-                ) : bannerEquity == null ? (
-                  <span className="text-text-3">--</span>
-                ) : (
-                  <>
-                    ${bannerUsedMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
-                    {bannerFrozenMargin > 0 && (
-                      <span className="ml-1.5 text-[11.5px] text-warn">
-                        + 冻 ${bannerFrozenMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
-                      </span>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
-              <div className="text-[11px] text-text-3">当前浮动盈亏</div>
-              <div
-                className={cn(
-                  "tnum mt-1 font-mono text-[16px] font-bold",
-                  bannerUnrealized == null
-                    ? "text-text-3"
-                    : bannerUnrealized >= 0
-                      ? "text-bull"
-                      : "text-bear"
-                )}
-              >
-                {bannerUnrealized == null ? (
-                  "--"
-                ) : (
-                  <>
-                    {bannerUnrealized >= 0 ? "+" : ""}
-                    {isPaperMode ? "$" : currSym}
-                    {fmt2(bannerUnrealized)}
-                  </>
+                  <CcyTotals totals={liveCashTotals} />
                 )}
               </div>
             </div>
 
             <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
               <div className="text-[11px] text-text-3">
-                {isPaperMode ? `已实现盈亏 (${closedPaperTrades.length} 笔)` : "实盘风控准入"}
+                {isPaperMode ? "已用保证金 / 挂单冻结" : "名义敞口（非保证金）"}
+              </div>
+              <div className="tnum mt-1 font-mono text-[14px] font-semibold text-text">
+                {isPaperMode ? (
+                  paperAccountLoading && paperEquity == null ? (
+                    <div className="h-[18px] w-16 animate-pulse rounded bg-surface-2" />
+                  ) : paperEquity == null ? (
+                    <span className="text-text-3">—</span>
+                  ) : (
+                    <>
+                      {paperPrefix}
+                      {paperUsedMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
+                      {paperFrozenMargin > 0 && (
+                        <span className="ml-1.5 text-[11.5px] text-warn">
+                          + 冻 {paperPrefix}
+                          {paperFrozenMargin.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
+                        </span>
+                      )}
+                    </>
+                  )
+                ) : (
+                  <CcyTotals totals={liveNotionalTotals} decimals={0} />
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-text-3">当前浮动盈亏</div>
+              {isPaperMode ? (
+                <div
+                  className={cn(
+                    "tnum mt-1 font-mono text-[16px] font-bold",
+                    paperUnrealized == null
+                      ? "text-text-3"
+                      : signedTone(paperUnrealized) === "bull"
+                        ? "text-bull"
+                        : signedTone(paperUnrealized) === "bear"
+                          ? "text-bear"
+                          : "text-text-2"
+                  )}
+                >
+                  {paperUnrealized == null ? (
+                    "—"
+                  ) : (
+                    <>
+                      {signFor(signedTone(paperUnrealized))}
+                      {paperPrefix}
+                      {fmt2(Math.abs(paperUnrealized))}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <CcyTotals totals={liveUnrealizedTotals} signed className="mt-1 text-[16px] font-bold" />
+              )}
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface/55 px-3.5 py-2.5">
+              <div className="text-[11px] text-text-3">
+                {isPaperMode ? `已实现盈亏 (${closedPaperTrades.length} 笔)` : `${scopeLabel}风控准入`}
               </div>
               {isPaperMode ? (
-                <div className="tnum mt-1 flex items-baseline gap-2 font-mono text-[16px] font-bold">
-                  {bannerRealized == null ? (
-                    <span className="text-text-3">--</span>
+                <div className="tnum mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[16px] font-bold">
+                  {paperRealized == null ? (
+                    <span className="text-text-3" title="账本尚未返回已实现盈亏">
+                      —
+                    </span>
                   ) : (
-                    <span className={bannerRealized >= 0 ? "text-bull" : "text-bear"}>
-                      {bannerRealized >= 0 ? "+" : ""}${fmt2(bannerRealized)}
+                    <span
+                      className={
+                        signedTone(paperRealized) === "bull"
+                          ? "text-bull"
+                          : signedTone(paperRealized) === "bear"
+                            ? "text-bear"
+                            : "text-text-2"
+                      }
+                    >
+                      {signFor(signedTone(paperRealized))}
+                      {paperPrefix}
+                      {fmt2(Math.abs(paperRealized))}
                     </span>
                   )}
-                  {bannerWinRate != null && (
-                    <span className="text-[11.5px] font-semibold text-accent-text">
-                      胜率 {bannerWinRate.toFixed(0)}%
+                  {paperWinRate != null && (
+                    <span className="whitespace-nowrap text-[11.5px] font-semibold text-accent-text">
+                      胜率 {formatPct(paperWinRate, 0)}
                     </span>
                   )}
                 </div>
               ) : (
                 <div className="tnum mt-1 font-mono text-[16px] font-bold text-accent-text">
-                  {passedChecks} / {totalChecks || 11} 通过
+                  {readinessKnown ? `${passedChecks} / ${totalChecks} 通过` : "门禁未确认"}
                 </div>
               )}
             </div>
@@ -577,12 +816,26 @@ export default function ExecutionCenterPage({
         </VoltCard>
       </FadeIn>
 
+      {executionRestricted && (
+        <FadeIn index={0}>
+          <div className="flex items-center gap-3 rounded-xl border border-warn/30 bg-warn/10 px-4 py-3">
+            <Lock className="size-4 shrink-0 text-warn" />
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold text-text">当前账号未开通执行容器</div>
+              <div className="mt-0.5 text-[12px] text-text-2">
+                执行容器状态接口返回 403：全局执行通道仅对平台管理员开放，租户需启用「专属执行档案」。这不是引擎待机或故障，但也意味着无法确认执行容器内是否有持仓或委托；模拟账本、行情与下单面板不受影响。
+              </div>
+            </div>
+          </div>
+        </FadeIn>
+      )}
+
       {!isPaperMode && !healthy && data && !sandboxStandby && (
         <FadeIn index={0}>
           <div className="flex items-center gap-3 rounded-xl border border-warn/30 bg-warn/10 px-4 py-3">
             <AlertTriangle className="size-4 shrink-0 text-warn" />
             <div className="min-w-0">
-              <div className="text-[12.5px] font-semibold text-text">实盘执行容器状态异常</div>
+              <div className="text-[12.5px] font-semibold text-text">{scopeLabel}执行容器状态异常</div>
               {data.reason_codes.length > 0 && (
                 <div className="mt-0.5 text-[12px] text-text-2">{reasonText(data.reason_codes)}</div>
               )}
@@ -593,8 +846,9 @@ export default function ExecutionCenterPage({
 
       {/* 2. MAIN 2/3 + 1/3 TRADING TERMINAL LAYOUT */}
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.65fr)_370px]">
-        {/* LEFT 2/3 MAIN LEDGER (4 Focused Tabs) */}
-        <FadeIn index={1}>
+        {/* LEFT 2/3: market context for the ticket's symbol + main ledger (4 Focused Tabs) */}
+        <FadeIn index={1} className="min-w-0 space-y-4">
+          <MarketContextPanel ticksBySymbol={ticksBySymbol} onPickPrice={handlePickPrice} />
           <VoltCard className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface/40 px-4 py-3">
               <SpringPillTabs
@@ -604,7 +858,7 @@ export default function ExecutionCenterPage({
                 items={[
                   {
                     id: "positions",
-                    label: isPaperMode ? "当前持仓 (模拟)" : "当前持仓 (实盘)",
+                    label: `当前持仓 (${scopeLabel})`,
                     badge: activePositionsCount > 0 ? activePositionsCount : undefined,
                     icon: Package,
                   },
@@ -634,18 +888,18 @@ export default function ExecutionCenterPage({
                   <VoltButton
                     size="sm"
                     variant="secondary"
-                    disabled={orders.length === 0 || cancelAll.isPending}
+                    disabled={cancellableOrders.length === 0 || cancelAll.isPending}
                     onClick={() => setConfirmBulk("cancel_all")}
                   >
-                    全撤挂单 ({orders.length})
+                    全撤挂单 ({cancellableOrders.length})
                   </VoltButton>
                   <VoltButton
                     size="sm"
                     variant="danger"
-                    disabled={positions.length === 0 || forceCloseAll.isPending}
+                    disabled={closablePositions.length === 0 || forceCloseAll.isPending}
                     onClick={() => setConfirmBulk("force_close_all")}
                   >
-                    全部强平 ({positions.length})
+                    全部强平 ({closablePositions.length})
                   </VoltButton>
                 </div>
               )}
@@ -701,7 +955,8 @@ export default function ExecutionCenterPage({
                         {openPaperPositions.map((p) => {
                           const side = formatSideCn(p.side);
                           const armed = armedPaperId === p.id;
-                          const pnlPos = (p.pnl_usdt ?? 0) >= 0;
+                          const pnlTone = signedTone(p.pnl_usdt);
+                          const staleMark = isStaleMark(p.price_age_s);
                           return (
                             <tr key={p.id} className="border-b border-border/50 last:border-0 hover:bg-surface/55">
                               <td className="px-4 py-3 font-mono font-semibold text-text">
@@ -710,7 +965,7 @@ export default function ExecutionCenterPage({
                                   <span>{p.symbol}</span>
                                 </div>
                               </td>
-                              <td className="px-3 py-3">
+                              <td className="whitespace-nowrap px-3 py-3">
                                 <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-semibold", side.tone)}>
                                   {side.label}
                                 </span>
@@ -721,27 +976,38 @@ export default function ExecutionCenterPage({
                               <td className="tnum px-3 py-3 text-right font-mono text-text-2">
                                 {formatPrice(p.entry_price, p.symbol)}
                               </td>
-                              <td className="tnum px-3 py-3 text-right font-mono text-text">
+                              <td className="tnum whitespace-nowrap px-3 py-3 text-right font-mono text-text">
                                 {formatPrice(p.current_price || p.entry_price, p.symbol)}
+                                {staleMark && (
+                                  <span
+                                    className="ml-1.5 rounded bg-warn/15 px-1 py-0.5 align-middle text-[10px] font-semibold text-warn"
+                                    title={`现价已 ${Math.max(1, Math.round((p.price_age_s ?? 0) / 60))} 分钟未刷新，显示最近一次估值`}
+                                  >
+                                    滞后
+                                  </span>
+                                )}
                               </td>
                               <td
                                 className={cn(
-                                  "tnum px-3 py-3 text-right font-mono font-semibold",
-                                  pnlPos ? "text-bull" : "text-bear"
+                                  "tnum whitespace-nowrap px-3 py-3 text-right font-mono font-semibold",
+                                  staleMark
+                                    ? "text-text-3"
+                                    : pnlTone === "bull"
+                                      ? "text-bull"
+                                      : pnlTone === "bear"
+                                        ? "text-bear"
+                                        : "text-text-2"
                                 )}
+                                title={staleMark ? "该盈亏基于未刷新的现价" : undefined}
                               >
-                                {pnlPos ? "+" : ""}${fmt2(p.pnl_usdt ?? 0)}
-                                <span className="ml-1 text-[11px] opacity-80">
-                                  ({(p.pnl_pct ?? 0) >= 0 ? "+" : ""}
-                                  {(p.pnl_pct ?? 0).toFixed(2)}%)
-                                </span>
+                                {formatSignedCurrency(p.pnl_usdt)}
+                                <span className="ml-1 text-[11px] opacity-80">({formatSignedPct(p.pnl_pct)})</span>
                               </td>
-                              <td className="tnum px-3 py-3 text-right font-mono text-[11.5px] text-text-3">
-                                <span className="text-bear">
+                              <td className="tnum px-3 py-3 text-right font-mono text-[11.5px] leading-tight">
+                                <span className="block text-bear">
                                   {p.stop_loss ? formatPrice(p.stop_loss, p.symbol) : "—"}
                                 </span>
-                                {" / "}
-                                <span className="text-bull">
+                                <span className="block text-bull">
                                   {p.take_profit ? formatPrice(p.take_profit, p.symbol) : "—"}
                                 </span>
                               </td>
@@ -797,10 +1063,20 @@ export default function ExecutionCenterPage({
               ) : totalLivePositions === 0 ? (
                 <EmptyState
                   compact
-                  icon={<Package />}
-                  title="当前无实盘 / 券商持仓"
+                  icon={liveFeedUnprovisioned ? <Lock /> : liveFeedUnknown ? <AlertTriangle /> : <Package />}
+                  title={
+                    liveFeedUnprovisioned
+                      ? "执行容器持仓无法读取"
+                      : liveFeedUnknown
+                      ? "实盘持仓读取失败，无法确认是否空仓"
+                      : "当前无实盘 / 券商持仓"
+                  }
                   description={
-                    openPaperPositions.length > 0
+                    liveFeedUnprovisioned
+                      ? "当前账号无权读取执行容器账本（403），此处空白不代表空仓；直连券商 / 交易所当前无持仓。"
+                      : liveFeedUnknown
+                      ? "执行通道没有返回持仓数据，请检查连接后重试；此处空白不代表空仓。"
+                      : openPaperPositions.length > 0
                       ? `你当前在「模拟账本」有 ${openPaperPositions.length} 笔持仓；可点击顶部切换至模拟账本查看，或在右侧提交直连委托。`
                       : "绑定交易所或券商实盘通道并开仓后，实时持仓、未实现盈亏与止盈止损水位会同步显示在此。"
                   }
@@ -828,9 +1104,13 @@ export default function ExecutionCenterPage({
                       </tr>
                     </thead>
                     <tbody>
-                      {positions.map((p) => {
+                      {livePositions.map((p) => {
                         const armed = armedPosId === p.id;
                         const side = formatSideCn(p.side);
+                        const priceKnown = p.current_price_known !== false;
+                        const upnl = p.unrealized_pnl_known === false ? null : p.unrealized_pnl;
+                        const upnlPct = p.unrealized_pnl_pct_known === false ? null : p.unrealized_pnl_pct;
+                        const upnlTone = signedTone(upnl);
                         return (
                           <tr
                             key={p.id}
@@ -849,24 +1129,29 @@ export default function ExecutionCenterPage({
                             </td>
                             <td className="tnum px-3 py-3 text-right font-mono text-text">{p.quantity}</td>
                             <td className="tnum px-3 py-3 text-right font-mono text-text-2">
-                              {formatPrice(p.avg_entry_price)}
+                              {formatPrice(p.avg_entry_price, p.symbol)}
                             </td>
-                            <td className="tnum px-3 py-3 text-right font-mono text-text">
-                              {formatPrice(p.current_price)}
+                            <td
+                              className="tnum px-3 py-3 text-right font-mono text-text"
+                              title={priceKnown ? undefined : "该持仓未返回最新价"}
+                            >
+                              {priceKnown ? formatPrice(p.current_price, p.symbol) : "—"}
                             </td>
                             <td
                               className={cn(
                                 "tnum px-3 py-3 text-right font-mono font-semibold",
-                                p.unrealized_pnl >= 0 ? "text-bull" : "text-bear"
+                                upnlTone === "bull" ? "text-bull" : upnlTone === "bear" ? "text-bear" : "text-text-2"
                               )}
+                              title={upnl == null ? "该持仓未返回未实现盈亏" : undefined}
                             >
-                              {p.unrealized_pnl >= 0 ? "+" : ""}
-                              {fmt2(p.unrealized_pnl)}
-                              <span className="ml-1 text-[11px] opacity-80">({fmt2(p.unrealized_pnl_pct)}%)</span>
+                              {formatSignedCurrency(upnl, "", 2)}
+                              {upnl != null && upnlPct != null && (
+                                <span className="ml-1 text-[11px] opacity-80">({fmt2(upnlPct)}%)</span>
+                              )}
                             </td>
                             <td className="tnum px-3 py-3 text-right font-mono text-[12px] text-text-3">
-                              {p.stop_loss ? formatPrice(p.stop_loss) : "—"} /{" "}
-                              {p.take_profit ? formatPrice(p.take_profit) : "—"}
+                              {p.stop_loss ? formatPrice(p.stop_loss, p.symbol) : "—"} /{" "}
+                              {p.take_profit ? formatPrice(p.take_profit, p.symbol) : "—"}
                             </td>
                             <td className="px-4 py-3 text-right">
                               {armed ? (
@@ -904,7 +1189,9 @@ export default function ExecutionCenterPage({
                         );
                       })}
                       {brokerPositions.map((bp) => {
-                        const pnlPos = (bp.unrealized_pnl ?? 0) >= 0;
+                        const upnl = numOrNull(bp.unrealized_pnl);
+                        const upnlTone = signedTone(upnl);
+                        const side = formatSideCn(bp.side);
                         return (
                           <tr
                             key={`bp-${bp.provider}-${bp.symbol}`}
@@ -920,25 +1207,28 @@ export default function ExecutionCenterPage({
                               </div>
                             </td>
                             <td className="px-3 py-3">
-                              <span className="rounded-full bg-bull-soft px-2.5 py-0.5 text-[11px] font-semibold text-bull">
-                                持仓
+                              <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold", side.tone)}>
+                                {side.label}
                               </span>
                             </td>
                             <td className="tnum px-3 py-3 text-right font-mono text-text">{bp.qty}</td>
                             <td className="tnum px-3 py-3 text-right font-mono text-text-2">
                               {formatPrice(bp.avg_entry_price, bp.symbol)}
                             </td>
-                            <td className="tnum px-3 py-3 text-right font-mono text-text">
+                            <td
+                              className="tnum px-3 py-3 text-right font-mono text-text"
+                              title={bp.current_price == null ? "该券商未返回最新价" : undefined}
+                            >
                               {formatPrice(bp.current_price, bp.symbol)}
                             </td>
                             <td
                               className={cn(
                                 "tnum px-3 py-3 text-right font-mono font-semibold",
-                                pnlPos ? "text-bull" : "text-bear"
+                                upnlTone === "bull" ? "text-bull" : upnlTone === "bear" ? "text-bear" : "text-text-2"
                               )}
+                              title={upnl == null ? "该券商未返回未实现盈亏" : undefined}
                             >
-                              {pnlPos ? "+" : ""}
-                              {fmt2(bp.unrealized_pnl)}
+                              {formatSignedCurrency(upnl, "", 2)}
                             </td>
                             <td className="tnum px-3 py-3 text-right font-mono text-[12px] text-text-3">—</td>
                             <td className="px-4 py-3 text-right font-mono text-[11px] text-text-3">直连券商</td>
@@ -954,11 +1244,23 @@ export default function ExecutionCenterPage({
               activeOrdersCount === 0 ? (
                 <EmptyState
                   compact
-                  icon={<Clock />}
-                  title={isPaperMode ? "当前无模拟限价挂单或条件触发单" : "当前无未成交委托"}
+                  icon={liveFeedUnprovisioned ? <Lock /> : liveFeedUnknown ? <AlertTriangle /> : <Clock />}
+                  title={
+                    isPaperMode
+                      ? "当前无模拟限价挂单或条件触发单"
+                      : liveFeedUnprovisioned
+                      ? "执行容器委托无法读取"
+                      : liveFeedUnknown
+                      ? "委托读取失败，无法确认是否有挂单"
+                      : "当前无未成交委托"
+                  }
                   description={
                     isPaperMode
                       ? "在右侧「快速下单」选择「限价挂单」并输入低于现价(做多)或高于现价(做空)的价格，挂单会留在此处等待触发并支持随时撤单。"
+                      : liveFeedUnprovisioned
+                      ? "当前账号无权读取执行容器委托（403），此处空白不代表没有挂单；直连券商 / 交易所当前无挂单。"
+                      : liveFeedUnknown
+                      ? "执行通道没有返回委托数据，请检查连接后重试；此处空白不代表没有挂单。"
                       : "直连交易所或券商的未成交限价挂单会统一列在此处，支持一键撤单。"
                   }
                 />
@@ -1011,8 +1313,7 @@ export default function ExecutionCenterPage({
                                 {formatPrice(po.entry_price, po.symbol)}
                                 {Math.abs(distPct) > 0.01 && (
                                   <span className="ml-1 text-[10.5px] text-text-3">
-                                    ({distPct >= 0 ? "+" : ""}
-                                    {distPct.toFixed(1)}%)
+                                    ({formatSignedPct(distPct, 1)})
                                   </span>
                                 )}
                               </td>
@@ -1025,24 +1326,44 @@ export default function ExecutionCenterPage({
                                 {po.opened_at ? new Date(po.opened_at).toLocaleString("zh-CN", { hour12: false }) : "—"}
                               </td>
                               <td className="px-4 py-3 text-right">
-                                <VoltButton
-                                  size="sm"
-                                  variant="danger"
-                                  disabled={cancelBrokerOrder.isPending}
-                                  onClick={() =>
-                                    cancelBrokerOrder.mutate(
-                                      { provider_name: "paper", order_id: `paper-${po.id}`, symbol: po.symbol },
-                                      {
-                                        onSuccess: () =>
-                                          notify("模拟限价挂单已撤销", `${po.symbol} 冻结资金已释放`, "amber"),
-                                        onError: (e) =>
-                                          notify("撤单失败", e instanceof Error ? e.message : "请重试", "bear"),
-                                      }
-                                    )
-                                  }
-                                >
-                                  撤单
-                                </VoltButton>
+                                {armedPaperOrderId === `paper-${po.id}` ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <VoltButton
+                                      size="sm"
+                                      variant="danger"
+                                      disabled={cancelBrokerOrder.isPending}
+                                      onClick={() => {
+                                        setArmedPaperOrderId(null);
+                                        cancelBrokerOrder.mutate(
+                                          { provider_name: "paper", order_id: `paper-${po.id}`, symbol: po.symbol },
+                                          {
+                                            onSuccess: () =>
+                                              notify("模拟限价挂单已撤销", `${po.symbol} 冻结资金已释放`, "amber"),
+                                            onError: (e) =>
+                                              notify("撤单失败", e instanceof Error ? e.message : "请重试", "bear"),
+                                          }
+                                        );
+                                      }}
+                                    >
+                                      确认撤单
+                                    </VoltButton>
+                                    <button
+                                      type="button"
+                                      onClick={() => setArmedPaperOrderId(null)}
+                                      className="text-[11.5px] text-text-3 hover:text-text"
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <VoltButton
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => setArmedPaperOrderId(`paper-${po.id}`)}
+                                  >
+                                    撤单
+                                  </VoltButton>
+                                )}
                               </td>
                             </tr>
                           );
@@ -1084,9 +1405,11 @@ export default function ExecutionCenterPage({
                               </td>
                               <td className="tnum px-3 py-3 text-right font-mono text-text">
                                 {formatPrice(po.triggerPrice, po.symbol)}
-                                <span className="ml-1 text-[10.5px] text-text-3">
-                                  ({distPct >= 0 ? "+" : ""}
-                                  {distPct.toFixed(1)}%)
+                                <span
+                                  className={cn("ml-1 text-[10.5px]", po.stale ? "text-warn" : "text-text-3")}
+                                  title={po.stale ? "距离基于未刷新的现价，仅供参考" : undefined}
+                                >
+                                  ({formatSignedPct(distPct, 1)})
                                 </span>
                               </td>
                               <td className="px-3 py-3">
@@ -1112,7 +1435,7 @@ export default function ExecutionCenterPage({
 
                       {/* Live / Broker Open Orders */}
                       {!isPaperMode &&
-                        orders.map((o) => {
+                        liveOrders.map((o) => {
                           const armed = armedOrderId === o.id;
                           const side = formatSideCn(o.side);
                           return (
@@ -1141,7 +1464,7 @@ export default function ExecutionCenterPage({
                               </td>
                               <td className="px-3 py-3">
                                 <span className="rounded-full bg-warn/12 px-2.5 py-0.5 text-[11px] font-semibold text-warn">
-                                  {formatStatusCn(o.status)}
+                                  {formatOrderStatusCn(o.status)}
                                 </span>
                               </td>
                               <td className="tnum px-3 py-3 font-mono text-[11.5px] text-text-3">
@@ -1229,7 +1552,7 @@ export default function ExecutionCenterPage({
                               </td>
                               <td className="px-3 py-3">
                                 <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-text-2">
-                                  {formatStatusCn(ord.status)}
+                                  {formatOrderStatusCn(ord.status)}
                                 </span>
                               </td>
                               <td className="tnum px-3 py-3 font-mono text-[11.5px] text-text-3">
@@ -1239,24 +1562,44 @@ export default function ExecutionCenterPage({
                               </td>
                               <td className="px-4 py-3 text-right">
                                 {canCancel ? (
-                                  <VoltButton
-                                    size="sm"
-                                    variant="secondary"
-                                    disabled={cancelBrokerOrder.isPending}
-                                    onClick={() =>
-                                      cancelBrokerOrder.mutate(
-                                        { provider_name: ord.provider, order_id: ord.order_id, symbol: ord.symbol },
-                                        {
-                                          onSuccess: () =>
-                                            notify("委托已撤销", `${ord.symbol} #${ord.order_id}`, "amber"),
-                                          onError: (e) =>
-                                            notify("撤单失败", e instanceof Error ? e.message : "请重试", "bear"),
-                                        }
-                                      )
-                                    }
-                                  >
-                                    撤单
-                                  </VoltButton>
+                                  armedBrokerOrderId === `${ord.provider}:${ord.order_id}` ? (
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <VoltButton
+                                        size="sm"
+                                        variant="danger"
+                                        disabled={cancelBrokerOrder.isPending}
+                                        onClick={() => {
+                                          setArmedBrokerOrderId(null);
+                                          cancelBrokerOrder.mutate(
+                                            { provider_name: ord.provider, order_id: ord.order_id, symbol: ord.symbol },
+                                            {
+                                              onSuccess: () =>
+                                                notify("委托已撤销", `${ord.symbol} #${ord.order_id}`, "amber"),
+                                              onError: (e) =>
+                                                notify("撤单失败", e instanceof Error ? e.message : "请重试", "bear"),
+                                            }
+                                          );
+                                        }}
+                                      >
+                                        确认撤单
+                                      </VoltButton>
+                                      <button
+                                        type="button"
+                                        onClick={() => setArmedBrokerOrderId(null)}
+                                        className="text-[11.5px] text-text-3 hover:text-text"
+                                      >
+                                        取消
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <VoltButton
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() => setArmedBrokerOrderId(`${ord.provider}:${ord.order_id}`)}
+                                    >
+                                      撤单
+                                    </VoltButton>
+                                  )
                                 ) : (
                                   <span className="text-[11px] text-text-3">—</span>
                                 )}
@@ -1358,10 +1701,9 @@ export default function ExecutionCenterPage({
                                   "—"
                                 ) : (
                                   <>
-                                    {pnlPos ? "+" : ""}${fmt2(p.pnl_usdt ?? 0)}
+                                    {formatSignedCurrency(p.pnl_usdt ?? 0)}
                                     <span className="ml-1 text-[11px] opacity-80">
-                                      ({(p.pnl_pct ?? 0) >= 0 ? "+" : ""}
-                                      {(p.pnl_pct ?? 0).toFixed(2)}%)
+                                      ({formatSignedPct(p.pnl_pct ?? 0)})
                                     </span>
                                   </>
                                 )}
@@ -1414,6 +1756,7 @@ export default function ExecutionCenterPage({
               /* TAB 4: MANAGED STRATEGY DEPLOYMENTS + LEGACY SESSIONS */
               <div className="space-y-5 p-4">
                 <ManagedDeploymentsPanel />
+                <CrossMarketNautilusHub />
 
                 {sessions.length > 0 && (
                   <div className="space-y-2 border-t border-border pt-4">
@@ -1444,7 +1787,7 @@ export default function ExecutionCenterPage({
                               </td>
                               <td className="px-3 py-3">
                                 <span className="rounded-md bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-text">
-                                  {formatModeCn(s.mode)}
+                                  {formatRunModeCn(s.mode)}
                                 </span>
                               </td>
                               <td className="px-3 py-3 font-mono text-text-2">{s.symbol}</td>
@@ -1478,10 +1821,14 @@ export default function ExecutionCenterPage({
         </FadeIn>
 
         {/* RIGHT 1/3 RAIL: Quick Order Ticket + Risk Governance + Multi-Market Routing */}
-        <FadeIn index={2}>
-          <div className="space-y-4 xl:sticky xl:top-[68px]">
+        <FadeIn index={2} className="xl:self-stretch">
+          {/* Height budget: 30px ticker tape + 52px status bar + 16px sticky gap + 16px bottom gap.
+              Any taller and the pinned submit bar of the ticket lands below the window edge. */}
+          <div className="space-y-4 xl:sticky xl:top-[68px] xl:max-h-[calc(100vh-114px)] xl:overflow-y-auto">
             {/* 1. Unified Quick Order Ticket (Market/Limit + Collapsible R-Multiple Sizer) */}
             <QuickOrderTicketCard
+              ticksBySymbol={ticksBySymbol}
+              pickedLevel={pickedLevel}
               onOrderPlaced={(status) => handleSelectDeskTab(status === "pending" ? "orders" : "positions")}
             />
 
@@ -1498,14 +1845,20 @@ export default function ExecutionCenterPage({
                     <ShieldCheck className="size-3.5 text-accent-text" />
                   </div>
                   <div className="tnum mt-1 font-display text-[18px] font-bold text-text">
-                    {passedChecks}
-                    <span className="text-[11.5px] font-medium text-text-3"> / {totalChecks || 11}</span>
+                    {readinessKnown ? (
+                      <>
+                        {passedChecks}
+                        <span className="text-[11.5px] font-medium text-text-3"> / {totalChecks}</span>
+                      </>
+                    ) : (
+                      "—"
+                    )}
                   </div>
                   <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-card">
                     <div
                       className="h-full rounded-full bg-accent transition-[width] duration-300"
                       style={{
-                        width: `${Math.min(100, Math.round((passedChecks / Math.max(1, totalChecks || 11)) * 100))}%`,
+                        width: `${readinessKnown ? Math.min(100, Math.round((passedChecks / totalChecks) * 100)) : 0}%`,
                       }}
                     />
                   </div>
@@ -1523,21 +1876,30 @@ export default function ExecutionCenterPage({
                   <div
                     className={cn(
                       "mt-1 font-display text-[16px] font-bold",
-                      riskOverview?.emergency_locked
-                        ? "text-bear"
-                        : riskOverview?.state === "normal"
-                        ? "text-bull"
-                        : "text-warn"
+                      riskOverview == null || riskOverview.emergency_locked == null
+                        ? "text-text-3"
+                        : riskOverview.emergency_locked
+                          ? "text-bear"
+                          : riskOverview.state === "normal"
+                            ? "text-bull"
+                            : riskOverview.state === "unknown"
+                              ? "text-text-3"
+                              : "text-warn"
                     )}
                   >
-                    {riskOverview?.emergency_locked
-                      ? "紧急锁定"
-                      : riskOverview?.state === "normal"
-                      ? "运行正常"
-                      : "已限流"}
+                    {riskOverview == null || riskOverview.emergency_locked == null
+                      ? "待确认"
+                      : riskOverview.emergency_locked
+                        ? "紧急锁定"
+                        : riskOverview.state === "normal"
+                          ? "运行正常"
+                          : riskOverview.state === "unknown"
+                            ? "防线未校验"
+                            : "已限流"}
                   </div>
                   <div className="mt-1 font-mono text-[10.5px] text-text-3">
-                    活跃锁 {riskOverview?.active_locks.length ?? 0} · 守卫 {riskOverview?.guards.length ?? 0}
+                    活跃锁 {riskOverview ? riskOverview.active_locks.length : "—"} · 守卫{" "}
+                    {riskOverview ? riskOverview.guards.length : "—"}
                   </div>
                 </button>
               </div>
@@ -1623,7 +1985,7 @@ export default function ExecutionCenterPage({
                           <span className="text-[11px] font-medium text-text-2">{cap.label}</span>
                           <span
                             className={cn(
-                              "rounded px-1 py-0.5 font-mono text-[9.5px] font-semibold",
+                              "rounded px-1 py-0.5 font-mono text-[10px] font-semibold",
                               isAuto
                                 ? "bg-bull-soft text-bull"
                                 : isPushOnly
@@ -1641,7 +2003,7 @@ export default function ExecutionCenterPage({
                           )}
                         >
                           {route
-                            ? `${route.provider_name} (${route.mode})`
+                            ? `${route.provider_name} (${formatRunModeCn(route.mode)})`
                             : isAuto
                             ? "API 已就绪"
                             : isPushOnly
@@ -1684,7 +2046,7 @@ export default function ExecutionCenterPage({
                       <button
                         type="button"
                         onClick={() => navigate("/settings?tab=connections&group=notify")}
-                        className="rounded-full border border-warn/40 bg-warn/10 px-2.5 py-0.5 font-mono text-[10.5px] font-medium text-warn hover:bg-warn/20"
+                        className="inline-flex min-h-[24px] items-center rounded-full border border-warn/40 bg-warn/10 px-2.5 py-0.5 font-mono text-[10.5px] font-medium text-warn hover:bg-warn/20"
                       >
                         去绑定企微 / 钉钉 / Telegram →
                       </button>
@@ -1754,7 +2116,7 @@ export default function ExecutionCenterPage({
                           <span className="font-semibold uppercase text-text">{acc.provider}</span>
                           <span
                             className={cn(
-                              "rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase",
+                              "rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase",
                               acc.mode === "live" ? "bg-bull-soft text-bull" : "bg-accent-soft text-accent-text"
                             )}
                           >
@@ -2070,8 +2432,8 @@ export default function ExecutionCenterPage({
           }
           subtitle={
             confirmBulk === "force_close_all"
-              ? `将向交易所发送 ${positions.length} 笔持仓的市价强平指令，无法撤回。`
-              : `将撤销当前全部 ${orders.length} 笔未成交挂单。`
+              ? `将向交易所发送 ${closablePositions.length} 笔持仓的市价强平指令，无法撤回。`
+              : `将撤销当前全部 ${cancellableOrders.length} 笔未成交挂单。`
           }
           footer={
             <>

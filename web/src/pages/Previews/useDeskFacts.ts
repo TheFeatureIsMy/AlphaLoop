@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { formatPct, formatSignedPct } from "@/lib/format";
 import type { DeskCandle } from "@/components/desk/DeskChart";
 import { useLiveReadiness } from "@/lib/hooks";
 
@@ -23,17 +24,15 @@ export interface DeskFacts {
   liveAllowed: boolean;
 }
 
+/** Backtest `total_return` / `win_rate` are persisted as PERCENT (0–100) — never rescale. */
 function percent(value: number | null | undefined): string {
   if (value == null || Number.isNaN(Number(value))) return "—";
-  const n = Number(value);
-  const pct = Math.abs(n) <= 1 ? n * 100 : n;
-  return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+  return formatSignedPct(Number(value), 2);
 }
 
 function winRate(value: number | null | undefined): string {
   if (value == null || Number.isNaN(Number(value))) return "—";
-  const n = Number(value);
-  return `${(n <= 1 ? n * 100 : n).toFixed(1)}%`;
+  return formatPct(Number(value), 1);
 }
 
 export function useDeskFacts(): DeskFacts {
@@ -67,15 +66,16 @@ export function useDeskFacts(): DeskFacts {
   const backtests = useQuery({
     queryKey: ["preview", "backtest"],
     queryFn: () =>
-      api.get<{ id: number; symbols: string[]; total_trades: number; win_rate: number; total_return: number; start_date: string; end_date: string }[]>(
-        "/api/v2/backtest?summary=true&limit=1",
+      api.get<{ id: number; status: string; symbols: string[]; total_trades: number; win_rate: number; win_rate_unit_ambiguous?: boolean; total_return: number; start_date: string; end_date: string }[]>(
+        "/api/v2/backtest?summary=true&limit=10",
       ),
   });
   const readiness = useLiveReadiness();
   const bars = candles.data?.candles ?? [];
   const prev = bars.at(-2);
   const price = tick.data?.price ?? bars.at(-1)?.close ?? null;
-  const latest = backtests.data?.[0];
+  // A run that has not completed carries schema defaults (0), not metrics.
+  const latest = backtests.data?.find((b) => b.status === "completed");
   const failed = (readiness.data?.checks ?? []).filter((c) => c.status === "failed" || c.status === "warning");
   return {
     price,
@@ -96,7 +96,10 @@ export function useDeskFacts(): DeskFacts {
       ? {
           id: latest.id,
           trades: latest.total_trades,
-          win: winRate(latest.win_rate),
+          win:
+            latest.win_rate_unit_ambiguous === true
+              ? "未知（历史记录单位无法判定）"
+              : winRate(latest.win_rate),
           ret: percent(latest.total_return),
           range: `${latest.start_date} 到 ${latest.end_date}`,
         }

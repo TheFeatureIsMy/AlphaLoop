@@ -5,6 +5,8 @@ import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { FadeIn } from "@/components/effects/FadeIn";
 import { APP_BUILD_INFO } from "@/lib/buildInfo";
+import { measuredLatencyMs } from "@/lib/dashboard";
+import { formatStatusCn } from "@/lib/format";
 import { useGlobalStatus, useReleaseStatus, useSystemServices } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
@@ -43,13 +45,19 @@ function isStandbyStatus(status: string): boolean {
 
 function statusBadgeLabel(status: string): string {
   const s = status.toLowerCase();
-  if (isHealthyStatus(s)) return "ONLINE";
-  if (isStandbyStatus(s)) return "STANDBY";
-  return status.toUpperCase();
+  if (s === "unknown" || s === "") return "未探测";
+  if (isHealthyStatus(s)) return "在线";
+  return formatStatusCn(s);
 }
 
-function formatUptime(seconds?: number): string {
-  if (!seconds || seconds < 60) return `${seconds ?? 0}s`;
+function isKnownStatus(status: string): boolean {
+  const s = status.toLowerCase();
+  return s !== "unknown" && s !== "";
+}
+
+function formatUptime(seconds?: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "—";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
   const mins = Math.floor(seconds / 60);
   if (mins < 60) return `${mins}m`;
   const hours = Math.floor(mins / 60);
@@ -78,6 +86,8 @@ export function ServiceManagementPage() {
   const { data: globalStatus, refetch: refetchGlobal, isFetching: fetchingGlobal } = useGlobalStatus();
   const { data: liveServices, refetch: refetchServices, isFetching: fetchingServices } = useSystemServices();
   const { data: releaseStatus, refetch: refetchRelease, isFetching: fetchingRelease } = useReleaseStatus();
+  // -1 is the backend's "probe never answered"; it must not render as a millisecond reading.
+  const redisRttMs = measuredLatencyMs(globalStatus?.redis_rtt_ms);
 
   const rows =
     liveServices && liveServices.length > 0
@@ -96,6 +106,7 @@ export function ServiceManagementPage() {
             latencyMs: typeof svc.latency_ms === "number" ? svc.latency_ms : null,
             ok,
             standby,
+            known: isKnownStatus(statusText),
           };
         })
       : [
@@ -108,35 +119,42 @@ export function ServiceManagementPage() {
             latencyMs: null,
             ok: Boolean(globalStatus),
             standby: false,
+            known: Boolean(globalStatus),
           },
           {
             key: "redis",
             label: SERVICE_META.redis.label,
             desc: SERVICE_META.redis.desc,
-            status: globalStatus?.redis_rtt_ms != null ? `${globalStatus.redis_rtt_ms}ms` : "connected",
+            status: redisRttMs != null ? `${redisRttMs}ms` : "unknown",
             tier: "core" as const,
-            latencyMs: globalStatus?.redis_rtt_ms ?? null,
-            ok: Boolean(globalStatus),
+            latencyMs: redisRttMs,
+            ok: redisRttMs != null,
             standby: false,
+            known: redisRttMs != null,
           },
           {
             key: "execution_engine",
             label: SERVICE_META.execution_engine.label,
             desc: SERVICE_META.execution_engine.desc,
-            status: "connected",
+            status: "unknown",
             tier: "core" as const,
             latencyMs: null,
-            ok: true,
+            ok: false,
             standby: false,
+            known: false,
           },
         ];
 
   const coreRows = rows.filter((r) => r.tier !== "optional");
   const coreHealthyCount = coreRows.filter((r) => r.ok).length;
+  const coreUnknownCount = coreRows.filter((r) => !r.known).length;
   const standbyCount = rows.filter((r) => r.standby).length;
   const refreshing = fetchingGlobal || fetchingServices || fetchingRelease;
-  const relMeta = RELEASE_STATE_META[releaseStatus?.state ?? "healthy"] ?? RELEASE_STATE_META.healthy;
-  const relPct = Math.min(100, Math.max(0, releaseStatus?.progress_pct ?? 100));
+  const relKnown = releaseStatus != null;
+  const relMeta = relKnown
+    ? (RELEASE_STATE_META[releaseStatus.state] ?? { label: releaseStatus.state, tone: "border-border bg-surface text-text-3" })
+    : { label: "发布状态未获取", tone: "border-border bg-surface text-text-3" };
+  const relPct = relKnown ? Math.min(100, Math.max(0, releaseStatus.progress_pct ?? 0)) : null;
 
   return (
     <div className="w-full space-y-4 px-5 py-4 xl:px-7 2xl:px-8">
@@ -172,7 +190,8 @@ export function ServiceManagementPage() {
               线上版本与发布进度
             </div>
             <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold", relMeta.tone)}>
-              {relMeta.label} · {relPct}%
+              {relMeta.label}
+              {relPct == null ? "" : ` · ${relPct}%`}
             </span>
           </div>
 
@@ -195,31 +214,34 @@ export function ServiceManagementPage() {
                 <span className="truncate">{releaseStatus?.backend_tag ?? "local"}</span>
               </div>
               <div className="mt-1 font-mono text-[11px] text-text-3">
-                本次运行时长：{formatUptime(releaseStatus?.uptime_seconds)} · v{releaseStatus?.app_version ?? "2.5.0"}
+                本次运行时长：{formatUptime(releaseStatus?.uptime_seconds)}
+                {releaseStatus?.app_version ? ` · v${releaseStatus.app_version}` : " · 版本未知"}
               </div>
             </div>
 
             <div className="rounded-xl border border-border bg-surface p-3.5">
               <div className="flex items-center justify-between font-mono text-[11px] text-text-3">
                 <span>最近发布阶段</span>
-                <span>{releaseStatus?.phase ?? "running"}</span>
+                <span>{releaseStatus?.phase ?? "—"}</span>
               </div>
               <div className="mt-1.5 text-[12.5px] font-medium text-text">
-                {releaseStatus?.message ?? "当前服务运行正常"}
+                {releaseStatus?.message ?? "未获取到发布状态"}
               </div>
               <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-card">
                 <div
                   className={cn(
                     "h-full rounded-full transition-all duration-300",
-                    releaseStatus?.state === "failed"
+                    !relKnown
+                      ? "bg-text-3"
+                      : releaseStatus.state === "failed"
                       ? "bg-bear"
-                      : releaseStatus?.state === "rolled_back" || releaseStatus?.state === "rolling_back"
+                      : releaseStatus.state === "rolled_back" || releaseStatus.state === "rolling_back"
                       ? "bg-warn"
-                      : releaseStatus?.state === "deploying"
+                      : releaseStatus.state === "deploying"
                       ? "bg-accent"
                       : "bg-bull"
                   )}
-                  style={{ width: `${relPct}%` }}
+                  style={{ width: `${relPct ?? 0}%` }}
                 />
               </div>
             </div>
@@ -261,7 +283,9 @@ export function ServiceManagementPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3.5">
             <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
               <Server className="size-4 text-accent-text" />
-              核心运行服务 ({coreHealthyCount} / {coreRows.length} 正常{standbyCount > 0 ? ` · ${standbyCount} 项可选待命` : ""})
+              核心运行服务 ({coreHealthyCount} / {coreRows.length} 正常
+              {coreUnknownCount > 0 ? ` · ${coreUnknownCount} 项未探测` : ""}
+              {standbyCount > 0 ? ` · ${standbyCount} 项可选待命` : ""})
             </div>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 font-mono text-[11px] text-text-2">
               <span className={cn("size-1.5 rounded-full", coreHealthyCount === coreRows.length ? "bg-ok" : "bg-warn")} />
@@ -275,7 +299,9 @@ export function ServiceManagementPage() {
                 key={s.key}
                 className={cn(
                   "rounded-2xl border bg-surface p-4 transition",
-                  s.ok
+                  !s.known
+                    ? "border-border"
+                    : s.ok
                     ? "border-ok/25"
                     : s.standby
                     ? "border-border"
@@ -287,7 +313,7 @@ export function ServiceManagementPage() {
                     <span
                       className={cn(
                         "size-2.5 rounded-full",
-                        s.ok ? "bg-ok" : s.standby ? "bg-text-3" : "bg-danger"
+                        !s.known ? "bg-text-3" : s.ok ? "bg-ok" : s.standby ? "bg-text-3" : "bg-danger"
                       )}
                     />
                     <span className="font-semibold text-text">{s.label}</span>
@@ -295,7 +321,9 @@ export function ServiceManagementPage() {
                   <span
                     className={cn(
                       "rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold",
-                      s.ok
+                      !s.known
+                        ? "bg-card text-text-3"
+                        : s.ok
                         ? "bg-ok-soft text-ok"
                         : s.standby
                         ? "bg-card text-text-3"

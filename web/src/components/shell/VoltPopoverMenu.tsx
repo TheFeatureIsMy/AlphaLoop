@@ -197,7 +197,7 @@ export function VoltPopoverMenu({
                             {opt.label}
                           </span>
                           {opt.badge && (
-                            <span className="shrink-0 rounded bg-surface px-1.5 py-0.2 font-mono text-[9.5px] text-text-3">
+                            <span className="shrink-0 rounded bg-surface px-1.5 py-0.2 font-mono text-[10px] text-text-3">
                               {opt.badge}
                             </span>
                           )}

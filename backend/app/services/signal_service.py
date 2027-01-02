@@ -1,6 +1,8 @@
 """Signal Center business logic layer."""
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import select, func, and_
 from sqlalchemy.orm import Session
@@ -11,6 +13,60 @@ from app.domain.signal import (
 )
 from app.domain.enums import SignalStatus
 from app.repositories.signal_repository import SignalRepository
+
+
+def positive_price(value: Any) -> float | None:
+    """Return *value* as an absolute price, or None when it is not one.
+
+    A price is a finite number > 0.  Strings (e.g. the manipulation radar's
+    categorical "tight" / "trailing" stop), booleans, 0, negatives and
+    non-finite values are rejected — an unusable level is never reported as a
+    number.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    price = float(value)
+    if not math.isfinite(price) or price <= 0:
+        return None
+    return price
+
+
+def _clean_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def build_signal_summary(sig: Signal, structured_output: dict | None = None) -> dict:
+    """Flat ``SignalSummary`` payload for one signal row.
+
+    Levels come from the payload's ``structured_output`` (the only place
+    producers write them); identity fields come from the Signal row.
+    """
+    struct = structured_output if isinstance(structured_output, dict) else {}
+    entry = positive_price(struct.get("entry_price"))
+    if entry is None:
+        # `price` is only used when it is clearly a price (finite number > 0).
+        entry = positive_price(struct.get("price"))
+    return {
+        "id": sig.id,
+        "source_type": sig.source_type,
+        "symbol": sig.symbol,
+        "direction": sig.direction,
+        "confidence": float(sig.confidence) if sig.confidence is not None else 0.0,
+        "score": float(sig.score) if sig.score is not None else None,
+        "risk_level": sig.risk_level or "medium",
+        "status": sig.status,
+        "expires_at": sig.expires_at,
+        "created_at": sig.created_at,
+        "entry_price": entry,
+        "stop_loss": positive_price(struct.get("stop_loss")),
+        "take_profit": positive_price(struct.get("take_profit")),
+        "timeframe": _clean_text(getattr(sig, "timeframe", None)),
+        "market": _clean_text(getattr(sig, "market", None)),
+        "source_name": _clean_text(getattr(sig, "source_name", None)),
+    }
 
 
 class SignalService:
@@ -153,6 +209,29 @@ class SignalService:
         stmt = stmt.order_by(Signal.created_at.desc()).offset(offset).limit(limit)
         return list(self._s.scalars(stmt).all())
 
+    def _structured_outputs(self, signal_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
+        """Batch-load payload structured_output for *signal_ids* (no N+1)."""
+        if not signal_ids:
+            return {}
+        stmt = select(SignalPayload.signal_id, SignalPayload.structured_output).where(
+            SignalPayload.signal_id.in_(signal_ids)
+        )
+        out: dict[uuid.UUID, dict] = {}
+        for signal_id, structured in self._s.execute(stmt).all():
+            if isinstance(structured, dict):
+                out[signal_id] = structured
+        return out
+
+    def to_summary(self, sig: Signal) -> dict:
+        """``SignalSummary`` payload for a single signal (one payload read)."""
+        structured = self._structured_outputs([sig.id]).get(sig.id)
+        return build_signal_summary(sig, structured)
+
+    def to_summaries(self, signals: list[Signal]) -> list[dict]:
+        """``SignalSummary`` payloads for a list of signals (single batched read)."""
+        structured_by_id = self._structured_outputs([s.id for s in signals])
+        return [build_signal_summary(s, structured_by_id.get(s.id)) for s in signals]
+
     def get_signal_detail(self, signal_id: uuid.UUID) -> dict:
         """Full detail: signal + payload + evidence + lifecycle events."""
         sig = self._repo.get_by_id(signal_id)
@@ -174,17 +253,10 @@ class SignalService:
         # Assemble the flat shape SignalView expects (SignalSummary scalars +
         # optional payload/evidence/lifecycle). The previous nested
         # {signal, payload, ...} dict failed FastAPI response validation (500).
-        return {
-            "id": sig.id,
-            "source_type": sig.source_type,
-            "symbol": sig.symbol,
-            "direction": sig.direction,
-            "confidence": float(sig.confidence) if sig.confidence is not None else 0.0,
-            "score": float(sig.score) if sig.score is not None else None,
-            "risk_level": sig.risk_level or "medium",
-            "status": sig.status,
-            "expires_at": sig.expires_at,
-            "created_at": sig.created_at,
+        detail = build_signal_summary(
+            sig, payload.structured_output if payload is not None else None,
+        )
+        detail.update({
             "can_live_trade": bool(perm.get("can_live_trade", False)),
             "reasoning": payload.reasoning if payload else None,
             "trigger_condition": payload.trigger_condition if payload else None,
@@ -214,7 +286,8 @@ class SignalService:
                 }
                 for e in lifecycle_events
             ],
-        }
+        })
+        return detail
 
     def transition_status(
         self, signal_id: uuid.UUID, target_status: str, reason: str | None = None,

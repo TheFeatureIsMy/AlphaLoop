@@ -1,12 +1,15 @@
 import { useMemo } from "react";
 import { History } from "lucide-react";
 import { EmptyState } from "@/components/shell/EmptyState";
+import { formatSignedPct } from "@/lib/format";
 import type { EquityPt } from "./studioMetrics";
 
-export function StudioMonthlyHeatmap({ curve }: { curve: EquityPt[] }) {
+export function StudioMonthlyHeatmap({ curve, initialCapital }: { curve: EquityPt[]; initialCapital?: number }) {
   const monthly = useMemo(() => {
     const byMonth = new Map<string, { start: number; end: number }>();
-    let prevEnd: number | null = null;
+    // The first month starts at the initial capital, not at the first recorded point: the leg
+    // between them is part of that month's return.
+    let prevEnd: number | null = Number.isFinite(initialCapital) && (initialCapital as number) > 0 ? (initialCapital as number) : null;
     for (const p of curve) {
       const ym = p.date.slice(0, 7);
       if (!byMonth.has(ym)) byMonth.set(ym, { start: prevEnd ?? p.value, end: p.value });
@@ -17,7 +20,7 @@ export function StudioMonthlyHeatmap({ curve }: { curve: EquityPt[] }) {
       ym,
       ret: start > 0 ? ((end - start) / start) * 100 : 0,
     }));
-  }, [curve]);
+  }, [curve, initialCapital]);
 
   if (monthly.length === 0) {
     return (
@@ -34,8 +37,8 @@ export function StudioMonthlyHeatmap({ curve }: { curve: EquityPt[] }) {
   const months = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
   const map = new Map(monthly.map((m) => [m.ym, m.ret]));
 
-  const cellBg = (ret: number | undefined) => {
-    if (ret == null || Math.abs(ret) < 1e-6) return "var(--surface)";
+  const cellBg = (ret: number | null | undefined) => {
+    if (ret == null || ret === 0) return "var(--surface)";
     if (ret > 5) return "color-mix(in srgb, var(--bull) 28%, var(--card))";
     if (ret > 0) return "color-mix(in srgb, var(--bull) 14%, var(--card))";
     if (ret < -5) return "color-mix(in srgb, var(--bear) 28%, var(--card))";
@@ -66,18 +69,20 @@ export function StudioMonthlyHeatmap({ curve }: { curve: EquityPt[] }) {
                   return (
                     <div
                       key={m}
-                      title={r != null ? `${yr}-${m}: ${r >= 0 ? "+" : ""}${r.toFixed(2)}%` : `${yr}-${m}`}
+                      title={r != null ? `${yr}-${m}: ${formatSignedPct(r, 2)}` : `${yr}-${m}`}
                       className="tnum flex h-8 items-center justify-center rounded-md font-mono text-[11px] font-semibold"
                       style={{
-                        background: cellBg(r),
+                        // The cell prints the rounded percentage, so its colour follows that same
+                        // rounded value: a month that rounds to 0% must not be painted as a gain.
+                        background: cellBg(rounded),
                         color:
-                          r == null
+                          rounded == null
                             ? "var(--text-3)"
-                            : r > 0
-                            ? "var(--bull)"
-                            : r < 0
-                            ? "var(--bear)"
-                            : "var(--text)",
+                            : rounded > 0
+                              ? "var(--bull)"
+                              : rounded < 0
+                                ? "var(--bear)"
+                                : "var(--text)",
                       }}
                     >
                       {rounded != null ? `${rounded > 0 ? "+" : ""}${rounded}%` : "—"}

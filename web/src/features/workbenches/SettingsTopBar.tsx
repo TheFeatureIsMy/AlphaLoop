@@ -7,7 +7,8 @@ export type SettingsTabId = "connections" | "workstation" | "services" | "observ
 export interface SettingsTopBarProps {
   activeTab: SettingsTabId;
   onChangeTab: (next: SettingsTabId) => void;
-  configuredCount: number;
+  /** null until the provider list resolves — a count nobody measured must not print. */
+  configuredCount: number | null;
   totalSchemas: number;
   healthyServices: number;
   totalServices: number;
@@ -35,9 +36,9 @@ export function SettingsTopBar({
     : BASE_NAV_ITEMS;
 
   return (
-    <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:px-6">
+    <header className="quant-topbar @container sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 lg:px-6 @min-[720px]:grid @min-[720px]:h-[52px] @min-[720px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
       {/* Left: Mobile Nav + Title */}
-      <div className="flex min-w-0 items-center gap-3 justify-self-start">
+      <div className="flex shrink-0 items-center gap-3 justify-self-start">
         <button
           type="button"
           onClick={() => window.dispatchEvent(new CustomEvent("alphaloop:open-mobile-nav"))}
@@ -53,7 +54,7 @@ export function SettingsTopBar({
       </div>
 
       {/* Center: Mathematically Pinned SpringPillTabs Navigation matching all other workbenches */}
-      <nav aria-label="设置分区" className="flex min-w-0 items-center overflow-x-auto justify-self-center">
+      <nav aria-label="设置分区" className="order-3 flex w-full min-w-0 items-center overflow-x-auto justify-self-center @min-[720px]:order-none @min-[720px]:w-auto">
         <SpringPillTabs
           size="sm"
           value={activeTab}
@@ -65,9 +66,18 @@ export function SettingsTopBar({
       {/* Right: Infrastructure Telemetry Capsules */}
       <div className="hidden shrink-0 items-center justify-end gap-2 justify-self-end sm:flex">
         <span className="inline-flex items-center gap-1.5 rounded-[8px] border border-border bg-card px-2.5 py-1 font-mono text-[11px] text-text-2">
-          <span className={cn("size-1.5 rounded-full", configuredCount > 0 ? "bg-bull shadow-[0_0_8px_var(--bull)]" : "bg-text-3")} />
+          <span
+            className={cn(
+              "size-1.5 rounded-full",
+              configuredCount != null && configuredCount > 0
+                ? "bg-bull shadow-[0_0_8px_var(--bull)]"
+                : "bg-text-3"
+            )}
+          />
           <span>
-            已激活 <strong className="tnum text-text">{configuredCount}</strong>/{totalSchemas}
+            已激活{" "}
+            <strong className="tnum text-text">{configuredCount == null ? "—" : configuredCount}</strong>
+            /{totalSchemas}
           </span>
         </span>
 

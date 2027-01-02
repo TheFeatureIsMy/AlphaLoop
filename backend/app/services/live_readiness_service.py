@@ -115,19 +115,18 @@ class LiveReadinessService:
         db: "Session | None" = None,
         tenant_id: int | None = None,
     ) -> ReadinessResult:
+        cache_key = self._cache_key(account_id, tenant_id)
         if self._store:
             try:
-                cached = await self._store.read_live_readiness(account_id)
+                cached = await self._store.read_live_readiness(cache_key)
             except Exception:
                 logger.warning("live-readiness cache read failed, recomputing", exc_info=True)
                 cached = None
-            if cached and cached.get("selected_mode") == selected_mode:
+            if cached and self._is_same_selection(
+                cached, selected_mode, selected_strategy_id,
+                selected_capital_pool_id, selected_exchange,
+            ):
                 try:
-                    # Still respect explicit selections
-                    cached["selected_mode"] = selected_mode
-                    cached["selected_strategy_id"] = selected_strategy_id
-                    cached["selected_capital_pool_id"] = selected_capital_pool_id
-                    cached["selected_exchange"] = selected_exchange
                     return self._deserialize(cached)
                 except Exception:
                     # Corrupt / stale-schema cache must not fail the whole eval.
@@ -170,7 +169,7 @@ class LiveReadinessService:
             score -= 10
 
         # 4. risk config
-        c = self._check_risk_config()
+        c = self._check_risk_config(tenant_id=tenant_id)
         checks.append(c)
         if c.status == "failed":
             blockers.append({"code": "risk_config_unset", "message": "请配置风控参数"})
@@ -238,13 +237,17 @@ class LiveReadinessService:
         if c.status == "failed":
             warns.append({"code": "notification_unset", "message": "通知未配置，建议设置 Telegram"})
             score -= 5
+        elif c.status == "warning":
+            warns.append({"code": "notification_unverified", "message": "通知状态无法确认"})
 
         # 11. emergency stop
-        c = self._check_emergency_stop()
+        c = await self._check_emergency_stop(account_id, tenant_id=tenant_id)
         checks.append(c)
         if c.status == "failed":
             blockers.append({"code": "emergency_stop_unavailable", "message": "紧急停止不可用"})
             score -= 25
+        elif c.status == "unknown":
+            warns.append({"code": "emergency_stop_unverified", "message": "紧急停止状态无法确认"})
 
         # Legacy infra checks
         redis_check = await self._check_redis()
@@ -265,6 +268,8 @@ class LiveReadinessService:
         if risk_check.status == "failed":
             blockers.append({"code": "risk_locked", "message": "风控已锁定"})
             score -= 25
+        elif risk_check.status == "unknown":
+            warns.append({"code": "risk_state_unrecorded", "message": "风控状态未记录，无法确认紧急停止开关"})
 
         score = max(0, min(100, score))
 
@@ -296,7 +301,7 @@ class LiveReadinessService:
 
         if self._store:
             try:
-                await self._store.write_live_readiness(account_id, self._serialize(result), ttl=30)
+                await self._store.write_live_readiness(cache_key, self._serialize(result), ttl=30)
             except Exception:
                 # Cache persistence is best-effort; never fail the response.
                 logger.warning("live-readiness cache write failed", exc_info=True)
@@ -316,7 +321,7 @@ class LiveReadinessService:
             strategy_id: UUID of the strategy (strategies_v2.id).
             db: SQLAlchemy Session.
             system_gates: Optional pre-computed system gates (mode, exchange, data_source,
-                notification, emergency_stop). If None, a default healthy set is used.
+                notification, emergency_stop). If None, they are probed from real state.
         """
         from app.domain.execution import StrategyRun
         from app.domain.risk import CapitalPool, StrategyRiskPolicyBinding
@@ -342,6 +347,12 @@ class LiveReadinessService:
         )
         validation_gate = self._compute_validation_gate(latest_version)
 
+        # Every shared resource (pools, provider rows) is scoped to the strategy's own
+        # tenant, so a tenant never sees another tenant's capital or provider health.
+        tenant_id = getattr(strategy, "tenant_id", None) if strategy is not None else None
+        if tenant_id is None and latest_version is not None:
+            tenant_id = getattr(latest_version, "tenant_id", None)
+
         # 2. backtest
         backtest_gate = self._compute_backtest_gate(strategy_id, db, BacktestRun)
 
@@ -352,7 +363,7 @@ class LiveReadinessService:
         risk_config_gate = self._compute_risk_config_gate(latest_version, db, StrategyRiskPolicyBinding)
 
         # 5. capital
-        capital_gate = self._compute_capital_gate(db, CapitalPool)
+        capital_gate = self._compute_capital_gate(db, CapitalPool, tenant_id=tenant_id)
 
         # 6. strategy (the strategy record itself)
         strategy_gate = self._compute_strategy_gate(strategy)
@@ -369,10 +380,10 @@ class LiveReadinessService:
         # ── 5 system gates ────────────────────────────────────────────
         if system_gates is None:
             try:
-                system_gates = self._probe_system_gates(db)
+                system_gates = self._probe_system_gates(db, tenant_id=tenant_id)
             except Exception:
-                logger.exception("system gate probe failed, falling back to defaults")
-                system_gates = self._default_healthy_system_gates()
+                logger.exception("system gate probe failed, falling back to unverified defaults")
+                system_gates = self._default_unverified_system_gates()
 
         # ── Grand status ──────────────────────────────────────────────
         has_live_small_run = self._check_has_live_small_run(latest_version, db, StrategyRun)
@@ -591,6 +602,7 @@ class LiveReadinessService:
     def _compute_capital_gate(
         db: "Session",
         CapitalPool: type,
+        tenant_id: int | None = None,
     ) -> "ReadinessGate":
         from app.schemas.per_strategy_readiness import ReadinessGate
 
@@ -599,14 +611,12 @@ class LiveReadinessService:
         # Position exposure aggregation is deferred (no positions table query yet).
         # When that query is added, replace the simple `total_budget > 0` check with
         # `remaining_budget > minimum_per_trade`.
-        pool = (
-            db.query(CapitalPool)
-            .filter(
-                CapitalPool.pool_type == "live_small",
-                CapitalPool.total_budget > 0,
-            )
-            .first()
+        pool_q = db.query(CapitalPool).filter(
+            CapitalPool.pool_type == "live_small",
+            CapitalPool.total_budget > 0,
         )
+        pool_q = _scope_to_tenant(pool_q, CapitalPool.tenant_id, tenant_id)
+        pool = pool_q.first()
         if pool is not None:
             return ReadinessGate(
                 key="capital", status="healthy",
@@ -747,41 +757,86 @@ class LiveReadinessService:
         )
 
     @staticmethod
-    def _default_healthy_system_gates() -> list["ReadinessGate"]:
+    def _default_unverified_system_gates() -> list["ReadinessGate"]:
+        """Fallback when the probe itself fails: nothing was verified, so nothing passes."""
         from app.schemas.per_strategy_readiness import ReadinessGate
 
+        reason = "system_gate_probe_failed"
         return [
             ReadinessGate(key="mode", status="healthy", value="live_small", threshold="paper|live_small|live_full"),
-            ReadinessGate(key="exchange", status="healthy", value="BINANCE", threshold="connected"),
-            ReadinessGate(key="data_source", status="healthy", value="online", threshold="online"),
-            ReadinessGate(key="notification", status="healthy", value="configured", threshold="optional"),
-            ReadinessGate(key="emergency_stop", status="healthy", value="available", threshold="available"),
+            ReadinessGate(key="exchange", status="failed", value="unverified", threshold="connected", reason_codes=[reason]),
+            ReadinessGate(key="data_source", status="failed", value="unverified", threshold="online", reason_codes=[reason]),
+            ReadinessGate(key="notification", status="warning", value="unverified", threshold="optional", reason_codes=[reason]),
+            ReadinessGate(key="emergency_stop", status="failed", value="unverified", threshold="available", reason_codes=[reason]),
         ]
 
+    @staticmethod
+    def _emergency_stop_gate(db: "Session | None", tenant_id: int | None = None) -> "ReadinessGate":
+        """Read the persisted emergency block instead of assuming the switch is available."""
+        from app.schemas.per_strategy_readiness import ReadinessGate
+
+        try:
+            engaged = _persisted_manual_block_active(db, tenant_id)
+        except Exception:
+            logger.warning("emergency stop state read failed", exc_info=True)
+            engaged = None
+        if engaged is None:
+            return ReadinessGate(
+                key="emergency_stop", status="unknown", value="unverified",
+                threshold="available", detail="emergency stop state could not be read",
+                reason_codes=["emergency_stop_unverified"],
+            )
+        if engaged:
+            return ReadinessGate(
+                key="emergency_stop", status="failed", value="engaged",
+                threshold="available", detail="entry block is engaged",
+                reason_codes=["emergency_stop_engaged"],
+            )
+        return ReadinessGate(
+            key="emergency_stop", status="healthy", value="available",
+            threshold="available",
+        )
+
     @classmethod
-    def _probe_system_gates(cls, db: "Session") -> list["ReadinessGate"]:
+    def _probe_system_gates(
+        cls,
+        db: "Session",
+        tenant_id: int | None = None,
+    ) -> list["ReadinessGate"]:
         """Derive the 5 system gates from real provider health rows.
 
-        mode / emergency_stop are capability selectors (always available);
-        exchange / data_source / notification derive from provider_configs.
+        mode is a capability selector; emergency_stop is read from the persisted
+        account risk block; exchange / data_source / notification derive from
+        provider_configs. Rows are scoped to one tenant — an unknown tenant only
+        sees tenant-less rows, never another tenant's.
         """
         from app.models.provider_config import ProviderConfig
         from app.schemas.per_strategy_readiness import ReadinessGate
         from sqlalchemy import select
 
         def rows_for(category: str) -> list:
-            return list(db.scalars(
-                select(ProviderConfig).where(
-                    ProviderConfig.category == category,
-                    ProviderConfig.enabled.is_(True),
-                )
-            ).all())
+            stmt = select(ProviderConfig).where(
+                ProviderConfig.category == category,
+                ProviderConfig.enabled.is_(True),
+            )
+            if tenant_id is None:
+                stmt = stmt.where(ProviderConfig.tenant_id.is_(None))
+            else:
+                stmt = stmt.where(ProviderConfig.tenant_id == tenant_id)
+            return list(db.scalars(stmt).all())
 
         def provider_gate(key: str, label: str, category: str, optional: bool) -> "ReadinessGate":
             try:
                 rows = rows_for(category)
             except Exception:
-                rows = []
+                logger.warning("provider health read failed for %s", category, exc_info=True)
+                # A failed read is not "unconfigured": the gate was never verified.
+                return ReadinessGate(
+                    key=key, status="warning" if optional else "failed",
+                    value="probe_error", threshold="active",
+                    detail=f"{category} provider health read failed",
+                    reason_codes=[f"{category}_probe_failed"],
+                )
             if not rows:
                 if optional:
                     return ReadinessGate(
@@ -812,10 +867,7 @@ class LiveReadinessService:
             provider_gate("exchange", "交易所连接", "cex", optional=False),
             provider_gate("data_source", "数据源健康", "market_data", optional=False),
             provider_gate("notification", "通知可用", "notification", optional=True),
-            ReadinessGate(
-                key="emergency_stop", status="healthy", value="available",
-                threshold="available",
-            ),
+            cls._emergency_stop_gate(db, tenant_id),
         ]
 
     # === Grand status derivation ===
@@ -902,10 +954,10 @@ class LiveReadinessService:
         )
 
     @staticmethod
-    def _check_risk_config() -> CheckResult:
+    def _check_risk_config(tenant_id: int | None = None) -> CheckResult:
         from app.services.account_risk_firewall import AccountRiskFirewall
 
-        locks = AccountRiskFirewall.current_locks()
+        locks = AccountRiskFirewall.current_locks(tenant_id=tenant_id)
         if locks:
             return CheckResult(
                 key="risk_config",
@@ -1032,7 +1084,14 @@ class LiveReadinessService:
         try:
             rows = LiveReadinessService._provider_rows("cex", db=db, tenant_id=tenant_id)
         except Exception:
-            rows = []
+            logger.warning("cex provider health read failed", exc_info=True)
+            # A read failure is not "unconfigured": the surface was never verified.
+            return CheckResult(
+                key="exchange", label="交易所连接", status="failed",
+                value=f"{exchange.upper()} (probe_error)",
+                threshold="connected", group="system",
+                detail="读取 CEX provider 健康状态失败，按不可用处理",
+            )
         if not rows:
             return CheckResult(
                 key="exchange", label="交易所连接", status="warning",
@@ -1061,10 +1120,11 @@ class LiveReadinessService:
         try:
             rows = self._provider_rows("market_data", db=db, tenant_id=tenant_id)
         except Exception:
+            logger.warning("market_data provider health read failed", exc_info=True)
             return CheckResult(
-                key="data_source", label="数据源健康", status="warning",
+                key="data_source", label="数据源健康", status="failed",
                 value="probe_error", threshold="online", group="system",
-                detail="数据源健康探测异常",
+                detail="读取数据源健康状态失败，按不可用处理",
             )
         if not rows:
             return CheckResult(
@@ -1091,7 +1151,12 @@ class LiveReadinessService:
         try:
             rows = LiveReadinessService._provider_rows("notification", db=db, tenant_id=tenant_id)
         except Exception:
-            rows = []
+            logger.warning("notification provider health read failed", exc_info=True)
+            return CheckResult(
+                key="notification", label="通知可用", status="warning",
+                value="probe_error", threshold="optional", group="system",
+                detail="读取通知 provider 健康状态失败，无法确认",
+            )
         if not rows:
             return CheckResult(
                 key="notification", label="通知可用", status="healthy",
@@ -1104,10 +1169,48 @@ class LiveReadinessService:
             threshold="optional", group="system",
         )
 
-    @staticmethod
-    def _check_emergency_stop() -> CheckResult:
+    async def _check_emergency_stop(
+        self,
+        account_id: str = "default",
+        tenant_id: int | None = None,
+    ) -> CheckResult:
+        """Read the recorded emergency state; an unreadable state is never "available"."""
+        from app.services.account_risk_firewall import AccountRiskFirewall
+
+        key, label = "emergency_stop", "紧急停止"
+        if AccountRiskFirewall.current_locks(tenant_id=tenant_id):
+            return CheckResult(
+                key=key, label=label, status="failed",
+                value="engaged", threshold="available", group="system",
+                detail="禁止新开仓开关处于开启状态，实盘前需显式解除",
+            )
+        if not self._store:
+            return CheckResult(
+                key=key, label=label, status="unknown",
+                value="unverified", threshold="available", group="system",
+                detail="运行时存储不可用，无法确认紧急停止状态",
+            )
+        try:
+            state = await self._store.read_account_risk_state(
+                AccountRiskFirewall._state_key(account_id, tenant_id)
+            )
+        except Exception:
+            logger.warning("emergency stop state read failed", exc_info=True)
+            state = None
+        if state and state.get("kill_switch"):
+            return CheckResult(
+                key=key, label=label, status="failed",
+                value="kill switch active", threshold="available", group="system",
+                detail="账户熔断开关已触发，实盘前需显式解除",
+            )
+        if not state:
+            return CheckResult(
+                key=key, label=label, status="unknown",
+                value="not recorded", threshold="available", group="system",
+                detail="紧急停止状态尚未写入运行时存储，无法确认",
+            )
         return CheckResult(
-            key="emergency_stop", label="紧急停止", status="healthy",
+            key=key, label=label, status="healthy",
             value="available", threshold="available", group="system",
         )
 
@@ -1159,13 +1262,50 @@ class LiveReadinessService:
                 detail="禁止新开仓开关处于开启状态", group="system",
             )
         if not self._store:
-            return CheckResult(key="risk", label="风控状态", status="healthy", value="no store", threshold="not locked")
-        state = await self._store.read_account_risk_state(account_id)
+            return CheckResult(
+                key="risk", label="风控状态", status="unknown", value="no store", threshold="not locked",
+                detail="运行时存储不可用，无法确认紧急停止开关状态", group="system",
+            )
+        state = await self._store.read_account_risk_state(
+            AccountRiskFirewall._state_key(account_id, tenant_id)
+        )
         if state and state.get("kill_switch"):
             return CheckResult(key="risk", label="风控状态", status="failed", value="kill switch active", threshold="not locked")
-        return CheckResult(key="risk", label="风控状态", status="healthy", value="normal", threshold="not locked")
+        if not state:
+            return CheckResult(
+                key="risk", label="风控状态", status="unknown", value="not recorded", threshold="not locked",
+                detail="该账户风控状态尚未写入运行时存储，无法确认紧急停止开关", group="system",
+            )
+        # This check only proves the emergency lock is off; it says nothing about whether the
+        # loss budget can be verified, so it must not claim the risk state is "normal".
+        return CheckResult(key="risk", label="风控状态", status="healthy", value="未锁定", threshold="not locked")
 
     # === Serializer ===
+
+    @staticmethod
+    def _cache_key(account_id: str, tenant_id: int | None = None) -> str:
+        """Tenant-scoped cache key: a tenant must never read another tenant's readiness."""
+        return f"tenant:{tenant_id}" if tenant_id is not None else account_id
+
+    @staticmethod
+    def _is_same_selection(
+        cached: dict,
+        mode: str,
+        strategy_id: str,
+        pool_id: str,
+        exchange: str,
+    ) -> bool:
+        """Whether a cached evaluation was computed for exactly this selection.
+
+        Relabelling another selection's gates with the caller's selection would show
+        gates that were never evaluated for it.
+        """
+        return (
+            cached.get("selected_mode") == mode
+            and cached.get("selected_strategy_id") == strategy_id
+            and cached.get("selected_capital_pool_id") == pool_id
+            and cached.get("selected_exchange") == exchange
+        )
 
     @staticmethod
     def _deserialize(data: dict) -> ReadinessResult:
@@ -1209,6 +1349,38 @@ class LiveReadinessService:
 
 
 # ── Module-level helpers ──────────────────────────────────────────────
+
+
+def _scope_to_tenant(query, column, tenant_id: int | None):
+    """Restrict *query* to one tenant; an unknown tenant only sees tenant-less rows."""
+    if tenant_id is None:
+        return query.filter(column.is_(None))
+    return query.filter(column == tenant_id)
+
+
+def _persisted_manual_block_active(db: "Session | None", tenant_id: int | None) -> bool | None:
+    """Whether the persisted entry block is engaged (None when it cannot be read).
+
+    The in-memory mirror is only this process's view; the persisted rows are what every
+    process (API, worker) agrees on. An engaged mirror is never downgraded.
+    """
+    from app.services.account_risk_firewall import AccountRiskFirewall
+    from app.services.system_settings import SystemSettingsService
+
+    if AccountRiskFirewall.current_locks(tenant_id=tenant_id):
+        return True
+    if db is None:
+        return False
+
+    settings_svc = SystemSettingsService()
+    keys = [AccountRiskFirewall.key_for_tenant(None)]
+    if tenant_id is not None:
+        keys.append(AccountRiskFirewall.key_for_tenant(tenant_id))
+    for key in keys:
+        row = settings_svc.get(db, key)
+        if row is not None and (row.value or {}).get("active"):
+            return True
+    return False
 
 
 def _to_utc(dt):

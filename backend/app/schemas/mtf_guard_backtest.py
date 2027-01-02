@@ -41,6 +41,8 @@ class MTFGuardReplaySummary(BaseModel):
     reclaims_confirmed: int = 0
     structures_invalidated: int = 0
     false_breakouts_avoided: int = 0
+    pnl_delta: Optional[float] = None
+    max_drawdown_delta: Optional[float] = None
 
 
 # Fix forward reference

@@ -15,8 +15,9 @@ import {
 import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import WarmTooltip from "@/components/WarmTooltip";
-import { formatPrice, formatVolume } from "@/lib/format";
+import { formatPrice, formatSignedPct, formatVolume, signedTone } from "@/lib/format";
 import { currencyPrefixForSymbol } from "@/lib/market";
+import { VOLUME_RATIO_HINT, VOLUME_RATIO_LABEL, formatVolumeRatio, volumeRatioCap } from "@/lib/volumeRatio";
 import { cn } from "@/lib/utils";
 
 export interface OpportunityRow {
@@ -27,9 +28,17 @@ export interface OpportunityRow {
   sector_name?: string | null;
   price: number;
   change_24h_pct: number;
+  /** False when the ticker published no 24h change; `change_24h_pct` is then a placeholder. */
+  change_24h_known?: boolean;
   quote_volume_24h: number;
+  /** False when the ticker published no turnover; `quote_volume_24h` is then a placeholder. */
+  quote_volume_24h_known?: boolean;
+  /** Equity only: false when the exchange is outside its regular session window, so the quote is a last close or an auction print. */
+  regular_session_open?: boolean | null;
+  /** Estimated from 24h change%/range% (capped), not measured from traded volume — see lib/volumeRatio. */
   volume_ratio: number;
-  score: number;
+  /** null = no measured factor score (snapshot rows only carry a persisted hit's score). */
+  score: number | null;
   tags?: string[];
 }
 
@@ -51,11 +60,13 @@ function derivePlainReason(row: OpportunityRow, preset: string): string {
     const mapped = RAW_TAG_CN[firstTag.toLowerCase()];
     if (mapped) return mapped;
   }
-  if (row.volume_ratio >= 2.2) return `放量 ${row.volume_ratio.toFixed(1)}x`;
-  if (preset === "oversold_reversal" && row.change_24h_pct <= -3) return "急跌超卖";
-  if (row.change_24h_pct >= 5) return "强势领涨";
-  if (row.change_24h_pct <= -5) return "深度回调";
-  if (row.volume_ratio >= 1.4) return "温和放量";
+  if (row.volume_ratio >= 2.2) return `${VOLUME_RATIO_LABEL} ${formatVolumeRatio(row.volume_ratio, 1, volumeRatioCap(row.market_id))}`;
+  // A placeholder change must not be read as a real move.
+  const changeKnown = row.change_24h_known !== false;
+  if (changeKnown && preset === "oversold_reversal" && row.change_24h_pct <= -3) return "急跌超卖";
+  if (changeKnown && row.change_24h_pct >= 5) return "强势领涨";
+  if (changeKnown && row.change_24h_pct <= -5) return "深度回调";
+  if (row.volume_ratio >= 1.4) return "温和放量(估)";
   return "流动性佳";
 }
 
@@ -207,14 +218,20 @@ export function OpportunityMatrixPanel({
       : rows;
     const copy = [...filtered];
     copy.sort((a, b) => {
-      const av = Number(a[sortKey] ?? 0);
-      const bv = Number(b[sortKey] ?? 0);
-      return sortDir === "desc" ? bv - av : av - bv;
+      const av = a[sortKey];
+      const bv = b[sortKey];
+      const aUnknown = av == null || !Number.isFinite(Number(av));
+      const bUnknown = bv == null || !Number.isFinite(Number(bv));
+      // Unknown values stay at the bottom in both directions instead of masquerading as 0.
+      if (aUnknown || bUnknown) return aUnknown && bUnknown ? 0 : aUnknown ? 1 : -1;
+      return sortDir === "desc" ? Number(bv) - Number(av) : Number(av) - Number(bv);
     });
     return copy;
   }, [rows, hideHighRisk, excludedSymbols, riskScoreBySymbol, sortKey, sortDir]);
 
   const visibleRows = expandAllRows ? sortedRows : sortedRows.slice(0, 24);
+  // A snapshot has no factor score, so a score column would be a column of dashes.
+  const anyScored = visibleRows.some((r) => r.score != null && Number.isFinite(r.score));
   const cleanBasketCount = useMemo(
     () => basketSymbols.filter((s) => !excludedSymbols.includes(s)).length,
     [basketSymbols, excludedSymbols]
@@ -231,22 +248,35 @@ export function OpportunityMatrixPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col font-sans">
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 lg:px-6">
-        <div className="quant-card flex flex-col overflow-hidden rounded-2xl">
+      {/*
+        Only the two-column desktop layout gives this panel a bounded height, so only there does the
+        table scroll inside its own region and pin its header. Below xl the grid row is content-sized
+        and the page scrolls, exactly as before.
+      */}
+      <div className="px-5 py-4 lg:px-6 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col">
+        <div className="quant-card flex flex-col overflow-hidden rounded-2xl xl:min-h-0 xl:flex-1">
           {/* Ultra-Clean Single-Row Toolbar (No stacked subtitle clutter) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 py-3">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2">
                 <h2 className="font-display text-[14.5px] font-semibold tracking-tight text-text">
                   {scopeTitle}
                 </h2>
-                {isDeepScored && (
+                {isDeepScored ? (
                   <span
                     className="inline-flex items-center gap-1 rounded-full bg-bull-soft px-2 py-0.5 text-[11px] font-semibold text-bull"
                     title="因子引擎已完成本轮实算评分"
                   >
                     <span className="size-1.5 rounded-full bg-bull" aria-hidden="true" />
                     已实算
+                  </span>
+                ) : (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full bg-surface/60 px-2 py-0.5 text-[11px] font-medium text-text-3"
+                    title="当前为行情快照，尚未做因子实算，因此「机会分」为空；点「重算」可按当前因子实算"
+                  >
+                    <span className="size-1.5 rounded-full bg-text-3" aria-hidden="true" />
+                    快照 · 未实算
                   </span>
                 )}
               </div>
@@ -255,7 +285,7 @@ export function OpportunityMatrixPanel({
                 <button
                   type="button"
                   onClick={onClearSector}
-                  className="inline-flex h-6 items-center gap-1 rounded-full bg-accent-soft px-2.5 text-[11px] font-medium text-accent-text hover:bg-accent hover:text-on-accent"
+                  className="inline-flex min-h-9 items-center gap-1 rounded-full bg-accent-soft px-3 text-[11px] font-medium text-accent-text hover:bg-accent hover:text-on-accent pointer-coarse:min-h-11"
                 >
                   清除板块 <X className="size-3" />
                 </button>
@@ -264,6 +294,7 @@ export function OpportunityMatrixPanel({
               <div className="overflow-x-auto">
                 <SpringPillTabs
                   size="sm"
+                  className="[&_button]:min-h-9 pointer-coarse:[&_button]:min-h-11"
                   value={scanPreset}
                   onChange={onSelectPreset}
                   items={presets.map((p) => ({
@@ -281,7 +312,7 @@ export function OpportunityMatrixPanel({
                 onClick={() => setHideHighRisk((v) => !v)}
                 title="隐藏高操纵风险（≥65 分）或已拉黑标的"
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12px] font-medium transition",
+                  "inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[12px] font-medium transition pointer-coarse:h-11",
                   hideHighRisk
                     ? "border-bull/35 bg-bull-soft text-bull"
                     : "border-border bg-surface/60 text-text-2 hover:border-border-hover hover:text-text"
@@ -297,7 +328,7 @@ export function OpportunityMatrixPanel({
                   disabled={scanning}
                   onClick={onRescanFactor}
                   title="穿透缓存，按当前因子重新计算打分"
-                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-surface/60 px-3 text-[12px] font-medium text-text-2 transition hover:border-border-hover hover:text-text disabled:opacity-50"
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-surface/60 px-3 text-[12px] font-medium text-text-2 transition hover:border-border-hover hover:text-text disabled:opacity-50 pointer-coarse:h-11"
                 >
                   <Radar className={cn("size-3.5", scanning && "animate-spin text-accent-text")} />
                   <span>{scanning ? "计算中…" : "重算"}</span>
@@ -314,7 +345,7 @@ export function OpportunityMatrixPanel({
                       .slice(0, 8);
                     onSetBasket(top8);
                   }}
-                  className="inline-flex h-8 items-center whitespace-nowrap rounded-full border border-accent/30 bg-accent-soft/60 px-3 text-[12px] font-semibold text-accent-text transition hover:bg-accent-soft"
+                  className="inline-flex h-9 items-center whitespace-nowrap rounded-full border border-accent/30 bg-accent-soft/60 px-3 text-[12px] font-semibold text-accent-text transition hover:bg-accent-soft pointer-coarse:h-11"
                 >
                   选前 8 入篮
                 </button>
@@ -328,30 +359,30 @@ export function OpportunityMatrixPanel({
                   onKeyDown={(e) => e.key === "Enter" && onApplyCustomPair()}
                   aria-label="搜索标的代码查 K 线"
                   placeholder="搜代码查 K 线"
-                  className="quant-well h-8 w-40 rounded-full pl-8.5 pr-3 text-[12px] text-text transition placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent"
+                  className="quant-well h-9 w-40 rounded-full pl-8.5 pr-3 text-[12px] text-text transition placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:h-11"
                 />
               </div>
             </div>
           </div>
 
           {/* Quiet Institutional Table — Zero cell progress bars, zero sticker pills, hover-reveal actions */}
+          {/* The table scrolls inside this bounded region so the header row stays pinned while rows move. */}
           <div
             role="region"
             tabIndex={0}
             aria-label="全市场因子机会矩阵"
-            className="matrix-scroll overflow-x-auto"
+            className="matrix-scroll xl:min-h-0 xl:flex-1 xl:overflow-y-auto"
           >
             <table className="matrix-table w-full text-left font-sans text-[13px]">
               <thead>
                 <tr className="border-y border-border/60 text-[11.5px] text-text-3">
                   <th className="w-10 px-4 py-2.5 text-center font-medium">选</th>
                   <th className="sticky-col px-2 py-2.5 font-medium">标的</th>
-                  <th className="px-3 py-2.5 font-medium">板块</th>
                   <th
                     aria-sort={sortKey === "price" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
                     className="px-3 py-2.5 text-right font-medium"
                   >
-                    <button type="button" onClick={() => toggleSort("price")} className="inline-flex items-center gap-1 whitespace-nowrap hover:text-text">
+                    <button type="button" onClick={() => toggleSort("price")} className="inline-flex min-h-8 pointer-coarse:min-h-11 items-center gap-1 whitespace-nowrap hover:text-text">
                       最新价 <SortIcon col="price" />
                     </button>
                   </th>
@@ -359,37 +390,46 @@ export function OpportunityMatrixPanel({
                     aria-sort={sortKey === "change_24h_pct" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
                     className="px-3 py-2.5 text-right font-medium"
                   >
-                    <button type="button" onClick={() => toggleSort("change_24h_pct")} className="inline-flex items-center gap-1 whitespace-nowrap hover:text-text">
+                    <button type="button" onClick={() => toggleSort("change_24h_pct")} className="inline-flex min-h-8 pointer-coarse:min-h-11 items-center gap-1 whitespace-nowrap hover:text-text">
                       24h 涨跌 <SortIcon col="change_24h_pct" />
                     </button>
                   </th>
+                  {anyScored ? (
+                    <th
+                      aria-sort={sortKey === "score" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                      className="px-3 py-2.5 text-right font-medium"
+                    >
+                      <WarmTooltip content="综合机会分（0–100）：结合当前因子量能、相对强弱与流动性打分；≥76 为高机会，操纵风险 ≥65 将标橙预警。「—」表示该行没有因子实算分（快照行情），不代表 0 分。">
+                        <button type="button" onClick={() => toggleSort("score")} className="inline-flex min-h-8 pointer-coarse:min-h-11 items-center gap-1 whitespace-nowrap hover:text-text">
+                          机会分 <SortIcon col="score" />
+                        </button>
+                      </WarmTooltip>
+                    </th>
+                  ) : (
+                    <th className="px-3 py-2.5 text-right font-medium">
+                      <span className="whitespace-nowrap">入选理由</span>
+                    </th>
+                  )}
                   <th
                     aria-sort={sortKey === "volume_ratio" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
                     className="col-optional px-3 py-2.5 text-right font-medium"
                   >
-                    <button type="button" onClick={() => toggleSort("volume_ratio")} className="inline-flex items-center gap-1 whitespace-nowrap hover:text-text">
-                      量比 <SortIcon col="volume_ratio" />
-                    </button>
+                    <WarmTooltip content={VOLUME_RATIO_HINT}>
+                      <button type="button" onClick={() => toggleSort("volume_ratio")} className="inline-flex min-h-8 pointer-coarse:min-h-11 items-center gap-1 whitespace-nowrap hover:text-text">
+                        {VOLUME_RATIO_LABEL} <SortIcon col="volume_ratio" />
+                      </button>
+                    </WarmTooltip>
                   </th>
                   <th
                     aria-sort={sortKey === "quote_volume_24h" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
                     className="col-optional px-3 py-2.5 text-right font-medium"
                   >
-                    <button type="button" onClick={() => toggleSort("quote_volume_24h")} className="inline-flex items-center gap-1 whitespace-nowrap hover:text-text">
+                    <button type="button" onClick={() => toggleSort("quote_volume_24h")} className="inline-flex min-h-8 pointer-coarse:min-h-11 items-center gap-1 whitespace-nowrap hover:text-text">
                       成交额 <SortIcon col="quote_volume_24h" />
                     </button>
                   </th>
-                  <th
-                    aria-sort={sortKey === "score" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
-                    className="px-3 py-2.5 text-right font-medium"
-                  >
-                    <WarmTooltip content="综合机会分（0–100）：结合当前因子量能、相对强弱与流动性打分；≥76 为高机会，操纵风险 ≥65 将标橙预警。">
-                      <button type="button" onClick={() => toggleSort("score")} className="inline-flex items-center gap-1 whitespace-nowrap hover:text-text">
-                        机会分 <SortIcon col="score" />
-                      </button>
-                    </WarmTooltip>
-                  </th>
-                  <th className="w-[152px] px-4 py-2.5 text-right font-medium">操作</th>
+                  <th className="col-wide px-3 py-2.5 font-medium">板块</th>
+                  <th className="sticky-actions w-[152px] px-4 py-2.5 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/35">
@@ -402,7 +442,7 @@ export function OpportunityMatrixPanel({
                             <span className="size-2 animate-ping rounded-full bg-accent" />
                             <span>正在拉取实时全市场行情快照并计算多因子机会评分…</span>
                           </span>
-                          <span className="font-mono text-[10.5px] opacity-80">SYNCING</span>
+                          <span className="font-mono text-[10.5px] opacity-80">同步中</span>
                         </div>
                       </td>
                     </tr>
@@ -412,34 +452,34 @@ export function OpportunityMatrixPanel({
                         aria-busy="true"
                         style={{ opacity: Math.max(0.35, 1 - idx * 0.08) }}
                       >
-                        <td className="px-3 py-3 text-center">
+                        <td className="px-3 py-2 text-center">
                           <div className="mx-auto size-4 animate-pulse rounded bg-surface" />
                         </td>
-                        <td className="px-2 py-3">
+                        <td className="px-2 py-2">
                           <div className="flex items-center gap-2.5">
                             <div className="size-6 shrink-0 animate-pulse rounded-full bg-surface" />
                             <div className="h-4 w-24 animate-pulse rounded bg-surface" />
                           </div>
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-2">
                           <div className="h-3.5 w-14 animate-pulse rounded bg-surface" />
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-2">
                           <div className="ml-auto h-4 w-16 animate-pulse rounded bg-surface" />
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-2">
                           <div className="ml-auto h-4 w-14 animate-pulse rounded bg-surface" />
                         </td>
-                        <td className="col-optional px-3 py-3">
+                        <td className="col-optional px-3 py-2">
                           <div className="ml-auto h-3.5 w-10 animate-pulse rounded bg-surface" />
                         </td>
-                        <td className="col-optional px-3 py-3">
+                        <td className="col-optional px-3 py-2">
                           <div className="ml-auto h-3.5 w-14 animate-pulse rounded bg-surface" />
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="px-3 py-2">
                           <div className="ml-auto h-4 w-10 animate-pulse rounded bg-surface" />
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-4 py-2">
                           <div className="ml-auto flex justify-end gap-1.5">
                             <div className="h-6 w-12 animate-pulse rounded-full bg-surface" />
                             <div className="h-6 w-10 animate-pulse rounded-full bg-surface" />
@@ -458,7 +498,7 @@ export function OpportunityMatrixPanel({
                           <button
                             type="button"
                             onClick={onRetryLoad}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-[12px] font-semibold text-text hover:border-border-hover hover:bg-surface"
+                            className="inline-flex h-11 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-[12px] font-semibold text-text hover:border-border-hover hover:bg-surface"
                           >
                             重新拉取行情
                           </button>
@@ -477,9 +517,10 @@ export function OpportunityMatrixPanel({
                     const isSelected = activeSymbol === item.symbol;
                     const inBasket = basketSymbols.includes(item.symbol);
                     const isBlacklisted = excludedSymbols.includes(item.symbol);
-                    const bull = item.change_24h_pct >= 0;
+                    const changeKnown = item.change_24h_known !== false;
                     const pfx = currencyPrefixForSymbol(item.symbol);
-                    const scoreVal = Number(item.score ?? 0);
+                    const scoreVal =
+                      item.score != null && Number.isFinite(item.score) ? item.score : null;
                     const manipRisk = riskScoreBySymbol[item.symbol];
                     const highRisk = manipRisk != null && manipRisk >= 65;
                     const alreadyTracked = trackedPaperSymbols?.has(item.symbol) ?? false;
@@ -515,7 +556,7 @@ export function OpportunityMatrixPanel({
                             aria-pressed={inBasket}
                             aria-label={`${inBasket ? "移出" : "加入"}策略篮子 ${item.symbol}`}
                             onClick={() => onToggleBasket(item.symbol)}
-                            className="inline-flex size-7 items-center justify-center rounded-lg hover:bg-surface"
+                            className="inline-flex size-8 items-center justify-center rounded-lg hover:bg-surface pointer-coarse:size-11"
                           >
                             <span
                               className={cn(
@@ -530,7 +571,7 @@ export function OpportunityMatrixPanel({
                           </button>
                         </td>
 
-                        <td className="sticky-col px-2 py-3">
+                        <td className="sticky-col px-2 py-2">
                           <div className="flex items-center gap-2">
                             <SymbolIcon symbol={item.symbol} size="sm" />
                             <span
@@ -541,6 +582,14 @@ export function OpportunityMatrixPanel({
                             >
                               {item.symbol}
                             </span>
+                            {item.regular_session_open === false && (
+                              <span
+                                title="该交易所当前不在常规交易时段内，此报价为收盘价或集合竞价价格"
+                                className="shrink-0 rounded border border-border bg-surface px-1 py-0.5 text-[10px] font-medium leading-none text-text-3"
+                              >
+                                非交易时段
+                              </span>
+                            )}
                             {isBlacklisted ? (
                               <span className="text-[11px] font-medium text-bear">已排雷</span>
                             ) : highRisk ? (
@@ -554,7 +603,88 @@ export function OpportunityMatrixPanel({
                           </div>
                         </td>
 
-                        <td className="whitespace-nowrap px-3 py-3 text-[12px] text-text-3">
+                        <td className="px-3 py-2 text-right">
+                          <LivePriceCell price={item.price} symbol={item.symbol} />
+                        </td>
+
+                        <td className="tnum px-3 py-2 text-right font-mono text-[13px] font-semibold">
+                          {changeKnown ? (
+                            <span
+                              className={
+                                signedTone(item.change_24h_pct, 2) === "bull"
+                                  ? "text-bull"
+                                  : signedTone(item.change_24h_pct, 2) === "bear"
+                                    ? "text-bear"
+                                    : "text-text-2"
+                              }
+                            >
+                              {formatSignedPct(item.change_24h_pct, 2)}
+                            </span>
+                          ) : (
+                            <span className="text-text-3" title="该标的未公布 24h 涨跌幅">
+                              —
+                            </span>
+                          )}
+                        </td>
+
+                        {anyScored ? (
+                          <td className="tnum whitespace-nowrap px-3 py-2 text-right">
+                            <div className="inline-flex items-baseline justify-end gap-2 whitespace-nowrap">
+                              <span className="hidden text-[11px] text-text-3 2xl:inline">
+                                {derivePlainReason(item, scanPreset)}
+                              </span>
+                              <span
+                                className={cn(
+                                  "font-mono text-[13px] font-semibold",
+                                  scoreVal == null
+                                    ? "text-text-3"
+                                    : scoreVal >= 76
+                                    ? "text-bull"
+                                    : scoreVal >= 64
+                                    ? "text-accent-text"
+                                    : "text-text-2"
+                                )}
+                                title={scoreVal == null ? "该标的暂无评分" : undefined}
+                              >
+                                {scoreVal == null ? "—" : scoreVal.toFixed(0)}
+                              </span>
+                            </div>
+                          </td>
+                        ) : (
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
+                            <span className="text-[11.5px] text-text-3">
+                              {derivePlainReason(item, scanPreset)}
+                            </span>
+                          </td>
+                        )}
+
+                        <td className="col-optional tnum px-3 py-2 text-right font-mono text-[12.5px]">
+                          <span
+                            title={VOLUME_RATIO_HINT}
+                            className={cn(
+                              item.volume_ratio >= 2
+                                ? "font-semibold text-accent-text"
+                                : "text-text-2"
+                            )}
+                          >
+                            {formatVolumeRatio(item.volume_ratio, 1, volumeRatioCap(item.market_id))}
+                          </span>
+                        </td>
+
+                        <td
+                          className="col-optional tnum px-3 py-2 text-right font-mono text-[12.5px] text-text-3"
+                          title={
+                            item.quote_volume_24h == null || item.quote_volume_24h_known === false
+                              ? "该标的未公布 24h 成交额"
+                              : undefined
+                          }
+                        >
+                          {item.quote_volume_24h_known === false
+                            ? "—"
+                            : formatVolume(item.quote_volume_24h, pfx)}
+                        </td>
+
+                        <td className="col-wide whitespace-nowrap px-3 py-2 text-[12px] text-text-3">
                           {item.sector_name ||
                             (item.market_id === "a_share"
                               ? "A股"
@@ -567,55 +697,8 @@ export function OpportunityMatrixPanel({
                               : item.market_id)}
                         </td>
 
-                        <td className="px-3 py-3 text-right">
-                          <LivePriceCell price={item.price} symbol={item.symbol} />
-                        </td>
-
-                        <td className="tnum px-3 py-3 text-right font-mono text-[13px] font-semibold">
-                          <span className={bull ? "text-bull" : "text-bear"}>
-                            {bull ? "+" : ""}
-                            {item.change_24h_pct.toFixed(2)}%
-                          </span>
-                        </td>
-
-                        <td className="col-optional tnum px-3 py-3 text-right font-mono text-[12.5px]">
-                          <span
-                            className={cn(
-                              item.volume_ratio >= 2
-                                ? "font-semibold text-accent-text"
-                                : "text-text-2"
-                            )}
-                          >
-                            {item.volume_ratio.toFixed(1)}x
-                          </span>
-                        </td>
-
-                        <td className="col-optional tnum px-3 py-3 text-right font-mono text-[12.5px] text-text-3">
-                          {formatVolume(item.quote_volume_24h, pfx)}
-                        </td>
-
-                        <td className="tnum whitespace-nowrap px-3 py-3 text-right">
-                          <div className="inline-flex items-baseline justify-end gap-2 whitespace-nowrap">
-                            <span className="hidden text-[11px] text-text-3 2xl:inline">
-                              {derivePlainReason(item, scanPreset)}
-                            </span>
-                            <span
-                              className={cn(
-                                "font-mono text-[13px] font-semibold",
-                                scoreVal >= 76
-                                  ? "text-bull"
-                                  : scoreVal >= 64
-                                  ? "text-accent-text"
-                                  : "text-text-2"
-                              )}
-                            >
-                              {scoreVal.toFixed(0)}
-                            </span>
-                          </div>
-                        </td>
-
-                        {/* Always-Visible Primary Action (+模拟 / 跟踪中) for touch, keyboard & instant scanning */}
-                        <td className="whitespace-nowrap px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                        {/* Pinned to the right edge so the primary action never needs a horizontal scroll */}
+                        <td className="sticky-actions whitespace-nowrap px-4 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex flex-nowrap items-center justify-end gap-1.5 text-[11.5px]">
                             {alreadyTracked ? (
                               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-bull-soft/70 px-2.5 py-1 text-[11.5px] font-semibold text-bull">
@@ -626,7 +709,7 @@ export function OpportunityMatrixPanel({
                                 type="button"
                                 disabled={trackingSymbol === item.symbol}
                                 onClick={() => onQuickTrackSymbol(item)}
-                                className="shrink-0 whitespace-nowrap rounded-full bg-bull-soft px-2.5 py-1 font-semibold text-bull transition hover:bg-bull hover:text-on-bull disabled:opacity-50"
+                                className="min-h-8 pointer-coarse:min-h-11 shrink-0 whitespace-nowrap rounded-full bg-bull-soft px-3 font-semibold text-bull transition hover:bg-bull hover:text-on-bull disabled:opacity-50"
                               >
                                 {trackingSymbol === item.symbol ? "…" : "+模拟"}
                               </button>
@@ -634,7 +717,7 @@ export function OpportunityMatrixPanel({
                             <button
                               type="button"
                               onClick={() => onInspectSymbol(item.symbol)}
-                              className="shrink-0 whitespace-nowrap rounded-full px-2 py-1 font-medium text-text-2 transition hover:bg-surface hover:text-text"
+                              className="col-optional min-h-8 pointer-coarse:min-h-11 shrink-0 whitespace-nowrap rounded-full px-3 font-medium text-text-2 transition hover:bg-surface hover:text-text"
                             >
                               核验
                             </button>
@@ -649,11 +732,11 @@ export function OpportunityMatrixPanel({
           </div>
 
           {sortedRows.length > 24 && (
-            <div className="flex justify-center border-t border-border/50 py-3">
+            <div className="flex shrink-0 justify-center border-t border-border/50 py-3">
               <button
                 type="button"
                 onClick={() => setExpandAllRows((v) => !v)}
-                className="rounded-full px-4 py-1 text-[12px] font-medium text-text-2 transition hover:bg-surface hover:text-text"
+                className="min-h-11 rounded-full px-4 text-[12px] font-medium text-text-2 transition hover:bg-surface hover:text-text"
               >
                 {expandAllRows ? "收起至前 24 只" : `展开全部 ${sortedRows.length} 只入围标的`}
               </button>
@@ -681,7 +764,7 @@ export function OpportunityMatrixPanel({
                   <span
                     key={s}
                     className={cn(
-                      "quant-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px]",
+                      "quant-well inline-flex h-11 items-center gap-1 rounded-full pl-3 pr-1 font-mono text-[11px]",
                       excludedSymbols.includes(s) ? "text-bear line-through" : "text-text-2"
                     )}
                   >
@@ -689,10 +772,10 @@ export function OpportunityMatrixPanel({
                     <button
                       type="button"
                       onClick={() => onToggleBasket(s)}
-                      className="opacity-60 hover:opacity-100"
+                      className="inline-flex size-11 items-center justify-center rounded-full opacity-60 hover:opacity-100"
                       aria-label={`移出 ${s}`}
                     >
-                      <X className="size-2.5" />
+                      <X className="size-3" />
                     </button>
                   </span>
                 ))}
@@ -706,14 +789,14 @@ export function OpportunityMatrixPanel({
               <button
                 type="button"
                 onClick={() => onSetBasket([])}
-                className="px-2 py-1 text-[12px] text-text-3 hover:text-text"
+                className="min-h-11 px-3 text-[12px] text-text-3 hover:text-text"
               >
                 清空
               </button>
               <button
                 type="button"
                 onClick={() => onJumpRadar()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[12px] font-medium text-text-2 hover:border-border-hover hover:text-text"
+                className="inline-flex h-11 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[12px] font-medium text-text-2 hover:border-border-hover hover:text-text"
               >
                 <Radar className="size-3.5 text-warn" /> 雷达排雷
               </button>
@@ -722,14 +805,14 @@ export function OpportunityMatrixPanel({
                 onClick={() =>
                   onJumpAI(localSector !== "all" ? `SECTOR:${localSector}` : basketSymbols[0] ?? activeSymbol)
                 }
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[12px] font-medium text-text-2 hover:border-border-hover hover:text-text"
+                className="inline-flex h-11 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-[12px] font-medium text-text-2 hover:border-border-hover hover:text-text"
               >
                 <Brain className="size-3.5 text-accent-text" /> AI 研判
               </button>
               <button
                 type="button"
                 onClick={onLaunchBacktest}
-                className="quant-btn-primary inline-flex h-8 items-center gap-1.5 rounded-full px-4 text-[12px] font-semibold"
+                className="quant-btn-primary inline-flex h-11 items-center gap-1.5 rounded-full px-4 text-[12px] font-semibold"
               >
                 <Layers className="size-3.5" /> 送去策略工坊回测 →
               </button>

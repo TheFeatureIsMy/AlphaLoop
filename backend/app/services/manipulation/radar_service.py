@@ -1,6 +1,7 @@
 """ManipulationRadarService — orchestrates feature computation and persistence."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from sqlalchemy import select
@@ -12,12 +13,12 @@ from app.services.manipulation.cross_market_adapter import CrossMarketAdapter
 from app.services.manipulation.onchain_adapter import OnchainAdapter
 from app.services.manipulation.orderbook_adapter import OrderbookAdapter
 from app.services.manipulation.social_adapter import SocialAdapter
-from app.services.manipulation.features import compute_all_features
+from app.services.manipulation.features import PRICE_FEATURE_KEYS, compute_all_features
 from app.services.manipulation.scoring import ManipulationResult, compute_manipulation_scores
-from app.services.manipulation.cross_market_features import compute_cross_market_features
-from app.services.manipulation.onchain_features import compute_onchain_features
-from app.services.manipulation.orderbook_features import compute_orderbook_features
-from app.services.manipulation.social_features import compute_social_features
+from app.services.manipulation.cross_market_features import CROSS_MARKET_FEATURE_KEYS, compute_cross_market_features
+from app.services.manipulation.onchain_features import ONCHAIN_FEATURE_KEYS, compute_onchain_features
+from app.services.manipulation.orderbook_features import ORDERBOOK_FEATURE_KEYS, compute_orderbook_features
+from app.services.manipulation.social_features import SOCIAL_FEATURE_KEYS, compute_social_features
 
 # INTERNAL: test fixture / dev only — production paths must inject real adapters
 from app.services.manipulation.data_adapter import MockMarketDataAdapter  # noqa: F401
@@ -81,30 +82,108 @@ def build_live_radar_service(db: Session, tenant_id: int | None = None) -> "Mani
     )
 
 
+def _measured_share(features: dict[str, Any], keys: tuple[str, ...]) -> float:
+    """Share of a layer's features that could be computed from measured inputs."""
+    if not keys:
+        return 0.0
+    return round(sum(1 for k in keys if k in features) / len(keys), 2)
+
+
+def _known(dq: dict[str, Any], flag: str, legacy: bool) -> bool:
+    """Component measurement flag, falling back to the layer flag on rows stored before it existed."""
+    if dq.get("component_flags") is True:
+        return bool(dq.get(flag))
+    return legacy
+
+
+def _layer_features(features: dict[str, Any], keys: tuple[str, ...]) -> dict[str, dict[str, float]]:
+    """The layer's measured features in the shape clients decode (`{"value": x}`).
+
+    A feature absent from `features` was never measured, so it is omitted instead of reported as 0.
+    """
+    out: dict[str, dict[str, float]] = {}
+    for key in keys:
+        value = features.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            continue
+        out[key] = {"value": round(float(value), 4)}
+    return out
+
+
 def build_evidence_layers(result: ManipulationResult) -> dict[str, dict]:
-    """Summarize 5-layer evidence scores (0..1) and quality for case records & cosine similarity."""
+    """Summarize 5-layer evidence scores (0..1) and measured coverage for case records.
+
+    `quality` is the share of a layer's features that were actually measured, so a layer whose
+    inputs were never published reports low coverage instead of a fixed per-layer constant.
+    `available` is false when no component of the layer could be scored, and `score` then stays a
+    float (0.0) because clients decode it as non-optional. `features` carries only the layer's
+    measured features, each as `{"value": x}`, so an unmeasured input is absent rather than 0.
+    """
     f = result.features or {}
     dq = result.data_quality or {}
-    a_score = round(
-        max(result.stop_hunt_score, result.pump_dump_score, result.liquidity_trap_score) / 100.0,
-        4,
-    )
-    b_score = round(
-        max(f.get("spoof_score", 0.0), f.get("depth_imbalance_score", 0.0), f.get("liquidity_void_score", 0.0)) / 100.0,
-        4,
-    ) if dq.get("layer_b") else 0.0
-    c_score = round(result.holder_concentration_score / 100.0, 4) if dq.get("layer_c") else 0.0
-    d_score = round(
-        max(f.get("kol_pump_score", 0.0), f.get("retail_fomo_score", 0.0), f.get("sentiment_extreme_score", 0.0)) / 100.0,
-        4,
-    ) if dq.get("layer_d") else 0.0
-    e_score = round(result.funding_squeeze_score / 100.0, 4) if dq.get("layer_e") else 0.0
+
+    layer_a = bool(dq.get("layer_a", True))
+    price_scores = [
+        score
+        for score, known in (
+            (result.stop_hunt_score, _known(dq, "stop_hunt", layer_a)),
+            (result.pump_dump_score, _known(dq, "pump_dump", layer_a)),
+            (result.liquidity_trap_score, _known(dq, "liquidity_trap", layer_a)),
+        )
+        if known
+    ]
+    a_available = bool(price_scores)
+    a_score = round(max(price_scores) / 100.0, 4) if price_scores else 0.0
+
+    book_scores = [
+        f[key] for key in ("spoof_score", "depth_imbalance_score", "liquidity_void_score") if key in f
+    ]
+    b_available = bool(dq.get("layer_b")) and bool(book_scores)
+    b_score = round(max(book_scores) / 100.0, 4) if b_available else 0.0
+
+    c_available = _known(dq, "holder_concentration", bool(dq.get("layer_c")))
+    c_score = round(result.holder_concentration_score / 100.0, 4) if c_available else 0.0
+
+    social_scores = [
+        f[key] for key in ("kol_pump_score", "retail_fomo_score", "sentiment_extreme_score") if key in f
+    ]
+    d_available = bool(dq.get("layer_d")) and bool(social_scores)
+    d_score = round(max(social_scores) / 100.0, 4) if d_available else 0.0
+
+    e_available = _known(dq, "funding_squeeze", bool(dq.get("layer_e")))
+    e_score = round(result.funding_squeeze_score / 100.0, 4) if e_available else 0.0
+
     return {
-        "A_price": {"available": bool(dq.get("layer_a", True)), "score": a_score, "quality": 0.9, "features": {}},
-        "B_orderbook": {"available": bool(dq.get("layer_b")), "score": b_score, "quality": 0.85 if dq.get("layer_b") else 0.0, "features": {}},
-        "C_onchain": {"available": bool(dq.get("layer_c")), "score": c_score, "quality": 0.75 if dq.get("layer_c") else 0.0, "features": {}},
-        "D_social": {"available": bool(dq.get("layer_d")), "score": d_score, "quality": 0.65 if dq.get("layer_d") else 0.0, "features": {}},
-        "E_cross_market": {"available": bool(dq.get("layer_e")), "score": e_score, "quality": 0.90 if dq.get("layer_e") else 0.0, "features": {}},
+        "A_price": {
+            "available": a_available,
+            "score": a_score,
+            "quality": _measured_share(f, PRICE_FEATURE_KEYS),
+            "features": _layer_features(f, PRICE_FEATURE_KEYS),
+        },
+        "B_orderbook": {
+            "available": b_available,
+            "score": b_score,
+            "quality": _measured_share(f, ORDERBOOK_FEATURE_KEYS),
+            "features": _layer_features(f, ORDERBOOK_FEATURE_KEYS),
+        },
+        "C_onchain": {
+            "available": c_available,
+            "score": c_score,
+            "quality": _measured_share(f, ONCHAIN_FEATURE_KEYS),
+            "features": _layer_features(f, ONCHAIN_FEATURE_KEYS),
+        },
+        "D_social": {
+            "available": d_available,
+            "score": d_score,
+            "quality": _measured_share(f, SOCIAL_FEATURE_KEYS),
+            "features": _layer_features(f, SOCIAL_FEATURE_KEYS),
+        },
+        "E_cross_market": {
+            "available": e_available,
+            "score": e_score,
+            "quality": _measured_share(f, CROSS_MARKET_FEATURE_KEYS),
+            "features": _layer_features(f, CROSS_MARKET_FEATURE_KEYS),
+        },
     }
 
 
@@ -132,7 +211,8 @@ class ManipulationRadarService:
         candles = self._adapter.get_ohlcv(symbol, timeframe, limit=100)
         ohlcv_features = compute_all_features(candles)
 
-        # Fetch cross-market data (Layer E; request 35 points so window=30 z-scores have >= 31 rows)
+        # Fetch cross-market data (Layer E; the adapter returns its own union time grid, so the
+        # hourly feeds are bounded by `limit` while the 8-hourly funding window is sized upstream)
         cm_features: dict[str, Any] = {}
         if self._cm_adapter is not None:
             try:

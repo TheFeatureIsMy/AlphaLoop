@@ -176,13 +176,16 @@ export function CommandDock() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navigate, toggleZen]);
 
-  const openPositions = status?.open_positions ?? 0;
+  // A count that could not be read is unknown: the dot must not claim "no positions" or light up
+  // on a placeholder zero.
+  const openPositions = status?.open_positions_known === true ? status.open_positions : null;
   const riskWarn =
+    status?.emergency_locked === true ||
     Boolean(status?.risk_state && status.risk_state.toLowerCase() !== "normal");
 
   const renderDomainIcon = (domain: DockDomain, active: boolean) => {
     const Icon = domain.icon;
-    const showPosDot = domain.id === "trade" && openPositions > 0 && !riskWarn;
+    const showPosDot = domain.id === "trade" && openPositions != null && openPositions > 0 && !riskWarn;
     const showRiskDot = domain.id === "trade" && riskWarn;
     const iconTone = active
       ? "text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]"

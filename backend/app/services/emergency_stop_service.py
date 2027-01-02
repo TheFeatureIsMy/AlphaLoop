@@ -121,10 +121,30 @@ class EmergencyStopService:
             )
             ledger_event_ids.append(ledger_event.id)
 
+        # Global/tenant-wide emergency stop also halts active managed StrategyDeployments
+        # (including Nautilus Sidecar and Native OMS deployments).
+        stopped_deployments: list[int] = []
+        if strategy_run_id is None:
+            try:
+                from app.models.v3_execution import StrategyDeployment
+
+                dep_stmt = select(StrategyDeployment).where(StrategyDeployment.status == "active")
+                if tenant_id is not None:
+                    dep_stmt = dep_stmt.where(StrategyDeployment.tenant_id == tenant_id)
+                active_deps = list(self._s.scalars(dep_stmt).all())
+                for dep in active_deps:
+                    dep.status = "stopped"
+                    dep.last_error = f"emergency_stop:{reason}"
+                    stopped_deployments.append(dep.id)
+            except Exception:
+                logger.warning("Failed to stop managed StrategyDeployments during emergency stop", exc_info=True)
+
         self._s.flush()
         return {
             "stopped_runs": [str(rid) for rid in stopped_run_ids],
             "stopped_count": len(stopped_run_ids),
+            "stopped_deployments": stopped_deployments,
+            "stopped_deployment_count": len(stopped_deployments),
             "ledger_event_ids": [str(eid) for eid in ledger_event_ids],
             "reason": reason,
         }

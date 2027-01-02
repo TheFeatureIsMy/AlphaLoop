@@ -130,3 +130,59 @@ async def test_hotspots_ai_digest_builds_chronological_timeline():
     assert all(it["ai_takeaway"] for it in out["timeline"])
     assert out["digest"]["market_tone"] == "bullish"
     assert len(out["digest"]["bullets"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_hotspots_digest_orders_mixed_timestamp_shapes_by_instant():
+    """The wire must be ordered by publish instant, not by how each feed spells the time."""
+    svc = HotspotsService()
+    fake_feed = {
+        "items": [
+            {
+                "id": "iso",
+                "source": "cryptopanic",
+                "title": "Spot ETF flows stay flat",
+                "published_at": "2026-12-29T12:00:00Z",
+                "tickers": ["BTC"],
+                "sentiment_label": "neutral",
+                "heat_score": 60.0,
+            },
+            {
+                "id": "rfc822",
+                "source": "crypto_rss",
+                "title": "Miner reserves fall for a third week",
+                # RFC-822 sorts above every ISO string lexicographically, so it would top the wire.
+                "published_at": "Tue, 29 Dec 2026 13:00:00 GMT",
+                "tickers": ["BTC"],
+                "sentiment_label": "neutral",
+                "heat_score": 61.0,
+            },
+            {
+                "id": "epoch",
+                "source": "cryptocompare_news",
+                "title": "Exchange outflows hit a monthly high",
+                # 2026-12-29T13:30:00Z, the newest item — yet a numeric string sorts below both.
+                "published_at": "1798551000",
+                "tickers": ["BTC"],
+                "sentiment_label": "neutral",
+                "heat_score": 62.0,
+            },
+            {
+                "id": "undated",
+                "source": "cls_cn",
+                "title": "A股盘中异动",
+                "published_at": "",
+                "tickers": [],
+                "sentiment_label": "neutral",
+                "heat_score": 63.0,
+            },
+        ],
+        "total": 4,
+        "active_sources": ["cryptopanic", "crypto_rss", "cryptocompare_news", "cls_cn"],
+        "state": "healthy",
+        "fetched_at": "2026-12-29T13:35:00+00:00",
+    }
+    with patch.object(svc, "get_feed", new=AsyncMock(return_value=fake_feed)):
+        out = await svc.get_ai_digest(None, None, limit=10)
+
+    assert [it["id"] for it in out["timeline"]] == ["epoch", "rfc822", "iso", "undated"]

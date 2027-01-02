@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Activity, ArrowRight, Database, ExternalLink, MessageSquare, Newspaper, Sparkles } from "lucide-react";
+import { Activity, AlertTriangle, ArrowRight, Database, ExternalLink, MessageSquare, Newspaper, Sparkles } from "lucide-react";
 import { Link } from "react-router-dom";
 import { PageHeader } from "@/components/shell/PageHeader";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
@@ -7,7 +7,7 @@ import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { EmptyState } from "@/components/shell/EmptyState";
 import { FadeIn } from "@/components/effects/FadeIn";
-import { formatHotspotSourceCn } from "@/lib/format";
+import { feedTimeCn, formatAmount, formatHotspotSourceCn, formatSignedNumber, numOrNull } from "@/lib/format";
 import {
   useAnalyzeSentiment,
   useHotspotsFeed,
@@ -35,11 +35,32 @@ const REASON_LABELS: Record<string, string> = {
   data_source_unavailable: "情绪数据源不可用",
 };
 
+/**
+ * `unit`   — persisted SentimentData.score means (`/api/sentiment/market`, `/news`, `/social`): 0..1,
+ *            backend label thresholds 0.4 / 0.6.
+ * `signed` — FinBERT `positive - negative` (`/api/v2/hotspots/feed`): -1..1, label thresholds ±0.2.
+ * `raw`   — unknown semantics: render as delivered, never colour it as sentiment.
+ */
+type ScoreScale = "unit" | "signed" | "raw";
+
 interface OverviewItem {
   label: string;
   score: number | null;
+  scale: ScoreScale;
   count?: number;
   rawValue?: string;
+}
+
+function scoreTone(score: number | null, scale: ScoreScale): "bull" | "bear" | "flat" {
+  if (score == null || !Number.isFinite(score) || scale === "raw") return "flat";
+  if (scale === "unit") return score > 0.6 ? "bull" : score < 0.4 ? "bear" : "flat";
+  return score > 0.2 ? "bull" : score < -0.2 ? "bear" : "flat";
+}
+
+function formatScore(score: number, scale: ScoreScale): string {
+  if (scale === "unit") return `${formatAmount(score * 100, "", 0)}/100`;
+  if (scale === "signed") return formatSignedNumber(score, 2);
+  return score.toLocaleString();
 }
 
 function parseOverviewItems(rawOverview: unknown): OverviewItem[] {
@@ -49,15 +70,17 @@ function parseOverviewItems(rawOverview: unknown): OverviewItem[] {
         if (entry && typeof entry === "object") {
           const obj = entry as Record<string, unknown>;
           const sym = String(obj.symbol ?? obj.name ?? obj.key ?? `#${idx + 1}`);
+          const hasScoreField = obj.score != null || obj.sentiment_score != null;
           const numScore = Number(obj.score ?? obj.sentiment_score);
           const count = obj.count != null ? Number(obj.count) : undefined;
           return {
             label: sym,
             score: Number.isFinite(numScore) ? numScore : null,
+            scale: (hasScoreField ? "unit" : "raw") as ScoreScale,
             count: Number.isFinite(count) ? count : undefined,
           };
         }
-        return { label: `#${idx + 1}`, score: null, rawValue: String(entry) };
+        return { label: `#${idx + 1}`, score: null, scale: "raw" as ScoreScale, rawValue: String(entry) };
       })
       .slice(0, 12);
   }
@@ -65,49 +88,64 @@ function parseOverviewItems(rawOverview: unknown): OverviewItem[] {
     return Object.entries(rawOverview as Record<string, unknown>)
       .slice(0, 12)
       .map(([k, v]) => {
-        if (typeof v === "number") return { label: k, score: v };
+        if (typeof v === "number") return { label: k, score: v, scale: "raw" as ScoreScale };
         if (v && typeof v === "object") {
           const obj = v as Record<string, unknown>;
-          const s = Number(obj.score ?? obj.sentiment_score ?? obj.value);
+          const hasScoreField = obj.score != null || obj.sentiment_score != null;
+          const s = Number(hasScoreField ? (obj.score ?? obj.sentiment_score) : obj.value);
           return {
             label: String(obj.symbol ?? k),
             score: Number.isFinite(s) ? s : null,
+            scale: (hasScoreField ? "unit" : "raw") as ScoreScale,
             count: obj.count != null ? Number(obj.count) : undefined,
             rawValue: Number.isFinite(s) ? undefined : JSON.stringify(v),
           };
         }
-        return { label: k, score: null, rawValue: String(v) };
+        return { label: k, score: null, scale: "raw" as ScoreScale, rawValue: String(v) };
       });
   }
   return [];
 }
 
-function resolveTemperature(raw: Record<string, unknown>, items: OverviewItem[]): number | null {
-  const candidates = [
-    raw.fear_greed_index,
-    raw.sentiment_score,
-    raw.market_temperature,
-    raw.score,
-    typeof raw.market_overview === "object" && !Array.isArray(raw.market_overview) && raw.market_overview
-      ? (raw.market_overview as Record<string, unknown>).fear_greed_index
-      : undefined,
-  ];
-  for (const c of candidates) {
-    const n = Number(c);
-    if (c !== undefined && c !== null && Number.isFinite(n)) {
-      // Normalize -1..1 to 0..100 if needed
-      if (n >= -1 && n <= 1 && (n < 0 || String(c).includes("."))) {
-        return Math.min(100, Math.max(0, Math.round((n + 1) * 50)));
-      }
-      return Math.min(100, Math.max(0, Math.round(n)));
+/** Backend documents these as a 0..100 index. */
+const TEMPERATURE_INDEX_FIELDS = ["fear_greed_index", "market_temperature"];
+/** Backend documents these as a 0..1 mean sentiment score. */
+const TEMPERATURE_SCORE_FIELDS = ["sentiment_score", "score"];
+
+function toTemperature(value: unknown, scale: "index" | "unit"): number | null {
+  const n = Number(value);
+  if (value === undefined || value === null || !Number.isFinite(n)) return null;
+  return Math.min(100, Math.max(0, Math.round(scale === "unit" ? n * 100 : n)));
+}
+
+/** `index` = a published Fear & Greed style index; `proxy` = folded from sentiment scores. */
+type TemperatureReading = { value: number; source: "index" | "proxy" };
+
+function resolveTemperature(raw: Record<string, unknown>, items: OverviewItem[]): TemperatureReading | null {
+  const overviewObj =
+    raw.market_overview && typeof raw.market_overview === "object" && !Array.isArray(raw.market_overview)
+      ? (raw.market_overview as Record<string, unknown>)
+      : null;
+  // Scale comes from the field name, never from the shape of the value.
+  for (const src of [raw, overviewObj]) {
+    if (!src) continue;
+    for (const field of TEMPERATURE_INDEX_FIELDS) {
+      const t = toTemperature(src[field], "index");
+      if (t != null) return { value: t, source: "index" };
+    }
+    for (const field of TEMPERATURE_SCORE_FIELDS) {
+      const t = toTemperature(src[field], "unit");
+      if (t != null) return { value: t, source: "proxy" };
     }
   }
-  const scored = items.filter((i) => i.score !== null).map((i) => i.score as number);
-  if (scored.length > 0) {
-    const avg = scored.reduce((a, b) => a + b, 0) / scored.length;
-    if (avg >= -1 && avg <= 1) return Math.min(100, Math.max(0, Math.round((avg + 1) * 50)));
-    return Math.min(100, Math.max(0, Math.round(avg)));
-  }
+  const mean = (scale: ScoreScale) => {
+    const vals = items.filter((i) => i.scale === scale && i.score != null).map((i) => i.score as number);
+    return vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  };
+  const unitAvg = mean("unit");
+  if (unitAvg != null) return { value: toTemperature(unitAvg, "unit") as number, source: "proxy" };
+  const signedAvg = mean("signed");
+  if (signedAvg != null) return { value: toTemperature((signedAvg + 1) * 50, "index") as number, source: "proxy" };
   return null;
 }
 
@@ -126,27 +164,50 @@ function extractFearGreedScore(items: { source?: string; title?: string }[]): nu
   return null;
 }
 
-function sentimentLabelCn(label?: string | null, score?: number | null): { text: string; cls: string } {
-  const s = typeof score === "number" && Number.isFinite(score) ? score : null;
+function labelTone(label: string | null | undefined): "bull" | "bear" | "flat" | null {
   const key = String(label ?? "").toLowerCase();
-  if (key.includes("bull") || key.includes("pos") || (s != null && s >= 0.15)) {
-    return { text: s != null ? `偏多 ${s >= 0 ? "+" : ""}${s.toFixed(2)}` : "偏多", cls: "text-bull" };
-  }
-  if (key.includes("bear") || key.includes("neg") || (s != null && s <= -0.15)) {
-    return { text: s != null ? `偏空 ${s.toFixed(2)}` : "偏空", cls: "text-bear" };
-  }
-  return { text: s != null ? `中性 ${s.toFixed(2)}` : "中性", cls: "text-text-2" };
+  if (key.includes("bull") || key.includes("pos")) return "bull";
+  if (key.includes("bear") || key.includes("neg")) return "bear";
+  if (key.includes("neutral")) return "flat";
+  return null;
+}
+
+function sentimentLabelCn(
+  label: string | null | undefined,
+  score: number | null | undefined,
+  scale: ScoreScale
+): { text: string; cls: string } {
+  const s = typeof score === "number" && Number.isFinite(score) ? score : null;
+  // The backend label wins; without one, fall back to that scale's own thresholds.
+  const tone = labelTone(label) ?? scoreTone(s, scale);
+  const word = tone === "bull" ? "偏多" : tone === "bear" ? "偏空" : "中性";
+  const cls = tone === "bull" ? "text-bull" : tone === "bear" ? "text-bear" : "text-text-2";
+  return { text: s != null ? `${word} ${formatScore(s, scale)}` : word, cls };
 }
 
 export default function MarketSentimentPage() {
   const { notify } = useToast();
   const { meta } = useMarketScope();
-  const { data } = useSentimentMarket();
-  const { data: news } = useSentimentNews();
-  const { data: social } = useSentimentSocial();
-  const { data: hotspots } = useHotspotsFeed();
+  const marketQ = useSentimentMarket();
+  const newsQ = useSentimentNews();
+  const socialQ = useSentimentSocial();
+  const hotspotsQ = useHotspotsFeed();
+  const { data } = marketQ;
+  const { data: news } = newsQ;
+  const { data: social } = socialQ;
+  const { data: hotspots } = hotspotsQ;
   const analyze = useAnalyzeSentiment();
   const [sampleText, setSampleText] = useState("");
+
+  // A read that has not succeeded yet must never render as an empty feed.
+  const feedsLoading = hotspotsQ.isLoading || newsQ.isLoading || socialQ.isLoading;
+  const feedsFailed = hotspotsQ.isError || newsQ.isError || socialQ.isError || marketQ.isError;
+  const retryAll = () => {
+    void hotspotsQ.refetch();
+    void newsQ.refetch();
+    void socialQ.refetch();
+    void marketQ.refetch();
+  };
 
   const hotspotItems = hotspots?.items ?? [];
   const liveNewsItems = hotspotItems.filter((h) => !SOCIAL_HOTSPOT_SOURCES.has(String(h.source ?? "").toLowerCase()));
@@ -160,19 +221,23 @@ export default function MarketSentimentPage() {
           source: formatHotspotSourceCn(h.source),
           url: h.url,
           score: h.sentiment_score,
+          scale: "signed" as ScoreScale,
           label: h.sentiment_label,
           heat: h.heat_score,
           tickers: h.tickers ?? [],
+          publishedAt: h.published_at,
         }))
       : (news ?? []).map((n, idx) => ({
           id: `db-news-${idx}`,
-          title: String(n.title ?? n.headline ?? n.content ?? "市场新闻"),
+          title: String(n.title ?? n.headline ?? n.content ?? n.text ?? "市场新闻"),
           source: formatHotspotSourceCn(String(n.source ?? "news")),
           url: typeof n.url === "string" ? n.url : undefined,
-          score: Number.isFinite(Number(n.score)) ? Number(n.score) : null,
+          score: numOrNull(n.score),
+          scale: "unit" as ScoreScale,
           label: typeof n.sentiment === "string" ? n.sentiment : null,
           heat: null as number | null,
           tickers: [] as string[],
+          publishedAt: typeof n.timestamp === "string" ? n.timestamp : null,
         }));
 
   const mergedSocial =
@@ -183,17 +248,21 @@ export default function MarketSentimentPage() {
           source: formatHotspotSourceCn(h.source),
           url: h.url,
           score: h.sentiment_score,
+          scale: "signed" as ScoreScale,
           label: h.sentiment_label,
           heat: h.heat_score,
+          publishedAt: h.published_at,
         }))
       : (social ?? []).map((s, idx) => ({
           id: `db-social-${idx}`,
           title: String(s.text ?? s.summary ?? s.topic ?? "社交信号"),
           source: formatHotspotSourceCn(String(s.platform ?? s.source ?? "social")),
           url: typeof s.url === "string" ? s.url : undefined,
-          score: Number.isFinite(Number(s.score)) ? Number(s.score) : null,
+          score: numOrNull(s.score),
+          scale: "unit" as ScoreScale,
           label: typeof s.sentiment === "string" ? s.sentiment : null,
           heat: null as number | null,
+          publishedAt: typeof s.timestamp === "string" ? s.timestamp : null,
         }));
 
   const raw = (data ?? {}) as Record<string, unknown>;
@@ -206,6 +275,11 @@ export default function MarketSentimentPage() {
     dot: hasLiveFeed ? "bg-bull" : "bg-text-3",
     hint: hasLiveFeed ? "已接入实时快讯与情绪源" : "",
   };
+  const stateChip = feedsFailed
+    ? { label: "读取失败", cls: "bg-bear-soft text-bear", dot: "bg-bear" }
+    : feedsLoading
+    ? { label: "读取中", cls: "bg-surface text-text-3", dot: "bg-text-3" }
+    : stateInfo;
   const reasonCodes = hasLiveFeed
     ? []
     : Array.isArray(raw.reason_codes)
@@ -217,10 +291,12 @@ export default function MarketSentimentPage() {
     if (parsedOverview.length > 0 || hotspotItems.length === 0) return parsedOverview;
     const byTicker = new Map<string, { sum: number; count: number }>();
     for (const h of hotspotItems) {
+      const sc = Number(h.sentiment_score);
+      if (h.sentiment_score == null || !Number.isFinite(sc)) continue;
       for (const tk of h.tickers ?? []) {
         const key = tk.toUpperCase();
         const prev = byTicker.get(key) ?? { sum: 0, count: 0 };
-        prev.sum += Number(h.sentiment_score ?? 0);
+        prev.sum += sc;
         prev.count += 1;
         byTicker.set(key, prev);
       }
@@ -230,29 +306,39 @@ export default function MarketSentimentPage() {
       .slice(0, 9)
       .map(([sym, st]) => ({
         label: sym,
-        score: st.count > 0 ? st.sum / st.count : 0,
+        score: st.count > 0 ? st.sum / st.count : null,
+        scale: "signed" as ScoreScale,
         count: st.count,
       }));
   })();
   const overviewItems = tickerOverview;
 
   const fngFromLive = extractFearGreedScore(hotspotItems);
+  // Only items that carry a score may move the average; a missing score is unknown, not neutral.
+  const scoredHotspots = hotspotItems.filter(
+    (h) => h.sentiment_score != null && Number.isFinite(Number(h.sentiment_score))
+  );
   const avgHotspotTemp =
-    hotspotItems.length > 0
+    scoredHotspots.length > 0
       ? Math.min(
           100,
           Math.max(
             0,
             Math.round(
-              ((hotspotItems.reduce((acc, h) => acc + Number(h.sentiment_score ?? 0), 0) /
-                hotspotItems.length +
+              ((scoredHotspots.reduce((acc, h) => acc + Number(h.sentiment_score), 0) /
+                scoredHotspots.length +
                 1) *
                 50)
             )
           )
         )
       : null;
-  const temperature = resolveTemperature(raw, overviewItems) ?? fngFromLive ?? avgHotspotTemp;
+  const indexReading = resolveTemperature(raw, overviewItems);
+  const temperature = indexReading?.value ?? fngFromLive ?? avgHotspotTemp;
+  // A reading folded from sentiment scores is not a published Fear & Greed index and must not
+  // be labelled as one.
+  const temperatureIsProxy =
+    temperature != null && (indexReading ? indexReading.source === "proxy" : fngFromLive == null);
   const clampedScore = temperature ?? 50;
   const tempLabel =
     temperature == null
@@ -270,7 +356,7 @@ export default function MarketSentimentPage() {
   const [lastAnalysis, setLastAnalysis] = useState<{
     symbol: string;
     label: string;
-    score: number;
+    score: number | null;
     confidence?: number;
     text: string;
   } | null>(null);
@@ -285,16 +371,19 @@ export default function MarketSentimentPage() {
         onSuccess: (res) => {
           const r = (res ?? {}) as Record<string, unknown>;
           const lbl = String(r.label ?? r.sentiment ?? "neutral");
-          const score = Number(r.score ?? 0);
+          const score = r.score != null && Number.isFinite(Number(r.score)) ? Number(r.score) : null;
           const conf = r.confidence != null ? Number(r.confidence) : undefined;
           setLastAnalysis({ symbol: meta.defaultSymbol, label: lbl, score, confidence: conf, text });
           setSampleText("");
-          notify("情绪分析已完成", `${meta.defaultSymbol} 评级 ${lbl} (${score >= 0 ? "+" : ""}${score.toFixed(2)})`, "bull");
+          notify("情绪分析已完成", `${meta.defaultSymbol} 评级 ${lbl} (${score != null ? score.toFixed(2) : "—"})`, "bull");
         },
         onError: (e) => notify("分析受阻", e instanceof Error ? e.message : "请检查数据源或服务状态", "bear"),
       }
     );
   };
+
+  // `/api/sentiment/analyze` returns a 0..1 magnitude plus a label — never a signed score.
+  const analysisTone = labelTone(lastAnalysis?.label) ?? "flat";
 
   return (
     <div className="w-full space-y-4 px-5 py-4 xl:px-7 2xl:px-8">
@@ -305,9 +394,9 @@ export default function MarketSentimentPage() {
           subtitle="聚合新闻、社交与链上信号的市场情绪视图，支持即时文本情绪评分"
           trailing={
             <div className="flex flex-wrap items-center gap-2">
-              <span className={cn("inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold", stateInfo.cls)}>
-                <span className={cn("size-1.5 rounded-full", stateInfo.dot)} />
-                {stateInfo.label}
+              <span className={cn("inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold", stateChip.cls)}>
+                <span className={cn("size-1.5 rounded-full", stateChip.dot)} />
+                {stateChip.label}
               </span>
               <VoltButton size="sm" variant="primary" disabled={analyze.isPending} onClick={handleAnalyze}>
                 <Sparkles className="size-3.5" /> {analyze.isPending ? "分析中…" : `分析 ${meta.defaultSymbol} 情绪`}
@@ -316,6 +405,23 @@ export default function MarketSentimentPage() {
           }
         />
       </FadeIn>
+
+      {feedsFailed && (
+        <FadeIn index={1}>
+          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-bear/25 bg-bear/10 px-4 py-3">
+            <AlertTriangle className="size-4 shrink-0 text-bear" />
+            <div className="flex-1">
+              <div className="text-[12.5px] font-semibold text-text">情绪情报读取失败</div>
+              <div className="mt-0.5 text-[11.5px] text-text-2">
+                无法连接情绪服务。下方空白不代表“没有情报”，当前无法确认市场情绪读数。
+              </div>
+            </div>
+            <VoltButton size="sm" variant="secondary" onClick={retryAll}>
+              重试
+            </VoltButton>
+          </div>
+        </FadeIn>
+      )}
 
       {(stateKey === "data_source_unavailable" || stateKey === "degraded") && (
         <FadeIn index={1}>
@@ -349,15 +455,14 @@ export default function MarketSentimentPage() {
                 <span
                   className={cn(
                     "rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold uppercase",
-                    lastAnalysis.score > 0.1
+                    analysisTone === "bull"
                       ? "bg-bull-soft text-bull"
-                      : lastAnalysis.score < -0.1
+                      : analysisTone === "bear"
                       ? "bg-bear-soft text-bear"
                       : "bg-surface text-text-2"
                   )}
                 >
-                  {lastAnalysis.label} · {lastAnalysis.score >= 0 ? "+" : ""}
-                  {lastAnalysis.score.toFixed(2)}
+                  {lastAnalysis.label} · {lastAnalysis.score != null ? lastAnalysis.score.toFixed(2) : "—"}
                   {lastAnalysis.confidence != null ? ` (${Math.round(lastAnalysis.confidence * 100)}%)` : ""}
                 </span>
               </div>
@@ -396,7 +501,7 @@ export default function MarketSentimentPage() {
           <div className="grid grid-cols-1 items-center gap-6 md:grid-cols-[240px_1fr]">
             <div className="space-y-2.5 border-b border-border pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-6">
               <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-text-2">
-                市场温度指数 (Fear &amp; Greed)
+                {temperatureIsProxy ? "市场温度（情绪折算）" : "市场温度指数 (Fear & Greed)"}
               </div>
               <div className="flex items-baseline gap-2">
                 <span
@@ -425,6 +530,11 @@ export default function MarketSentimentPage() {
                 />
               </div>
               <div className="font-mono text-[11px] font-medium text-text-2">{tempLabel}</div>
+              {temperatureIsProxy && (
+                <div className="font-mono text-[10.5px] text-text-3">
+                  由新闻/社媒情绪得分折算，非官方恐慌贪婪指数
+                </div>
+              )}
             </div>
 
             <div>
@@ -435,8 +545,7 @@ export default function MarketSentimentPage() {
               {overviewItems.length > 0 ? (
                 <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                   {overviewItems.map((item) => {
-                    const isPos = item.score != null && item.score > 0;
-                    const isNeg = item.score != null && item.score < 0;
+                    const tone = scoreTone(item.score, item.scale);
                     return (
                       <div key={item.label} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5">
                         <div className="flex min-w-0 items-center gap-2">
@@ -453,14 +562,10 @@ export default function MarketSentimentPage() {
                         <span
                           className={cn(
                             "tnum font-mono text-[13px] font-bold",
-                            isPos ? "text-bull" : isNeg ? "text-bear" : "text-text"
+                            tone === "bull" ? "text-bull" : tone === "bear" ? "text-bear" : "text-text"
                           )}
                         >
-                          {item.score != null
-                            ? item.score >= -1 && item.score <= 1
-                              ? `${item.score >= 0 ? "+" : ""}${item.score.toFixed(2)}`
-                              : item.score.toLocaleString()
-                            : item.rawValue ?? "—"}
+                          {item.score != null ? formatScore(item.score, item.scale) : item.rawValue ?? "—"}
                         </span>
                       </div>
                     );
@@ -469,9 +574,13 @@ export default function MarketSentimentPage() {
               ) : (
                 <EmptyState
                   compact
-                  icon={<Activity />}
-                  title="暂无情绪指标"
-                  description="情绪聚合器产出数据或点击上方「提交打分」后，市场温度与多空情绪会显示在这里。"
+                  icon={marketQ.isError ? <AlertTriangle /> : <Activity />}
+                  title={marketQ.isError ? "情绪指标读取失败" : "暂无情绪指标"}
+                  description={
+                    marketQ.isError
+                      ? "无法连接情绪服务，当前无法确认市场温度与多空情绪。"
+                      : "情绪聚合器产出数据或点击上方「提交打分」后，市场温度与多空情绪会显示在这里。"
+                  }
                 />
               )}
             </div>
@@ -490,17 +599,28 @@ export default function MarketSentimentPage() {
               </div>
               <Link
                 to="/settings?tab=connections&group=feed"
-                className="font-mono text-[11px] text-text-3 transition hover:text-accent-text"
+                className="inline-flex min-h-[24px] items-center font-mono text-[11px] text-text-3 transition hover:text-accent-text"
               >
                 管理情报源 →
               </Link>
             </div>
-            {mergedNews.length === 0 ? (
-              <div className="py-6 text-center text-xs text-text-3">暂无最新新闻情绪条目。</div>
+            {feedsLoading ? (
+              <div className="space-y-2">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-12 animate-pulse rounded-xl bg-surface" />
+                ))}
+              </div>
+            ) : mergedNews.length === 0 ? (
+              <div className="py-6 text-center text-xs text-text-3">
+                {hotspotsQ.isError || newsQ.isError
+                  ? "新闻情报源读取失败，无法确认是否存在条目。"
+                  : "暂无最新新闻情绪条目。"}
+              </div>
             ) : (
               <div className="divide-y divide-border">
                 {mergedNews.slice(0, 12).map((n) => {
-                  const sent = sentimentLabelCn(n.label, n.score);
+                  const sent = sentimentLabelCn(n.label, n.score, n.scale);
+                  const time = feedTimeCn(n.publishedAt);
                   return (
                     <div key={n.id} className="py-2.5 text-xs">
                       {n.url ? (
@@ -508,7 +628,7 @@ export default function MarketSentimentPage() {
                           href={n.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="group flex items-start justify-between gap-2 font-medium text-text transition hover:text-accent-text"
+                          className="group flex min-h-[20px] items-start justify-between gap-2 font-medium text-text transition hover:text-accent-text"
                         >
                           <span className="leading-snug">{n.title}</span>
                           <ExternalLink className="mt-0.5 size-3 shrink-0 text-text-3 opacity-70 group-hover:text-accent-text" />
@@ -519,6 +639,7 @@ export default function MarketSentimentPage() {
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-text-3">
                         <div className="flex items-center gap-1.5">
                           <span className="rounded bg-surface px-1.5 py-0.5 text-text-2">{n.source}</span>
+                          {time && <span title={`发布于 ${time.full}`}>{time.short}</span>}
                           {n.heat != null && <span>热度 {Math.round(n.heat)}</span>}
                           {n.tickers.slice(0, 2).map((tk) => (
                             <span key={tk} className="rounded bg-accent-soft px-1.5 py-0.5 text-accent-text">
@@ -544,14 +665,23 @@ export default function MarketSentimentPage() {
                 宏观情绪与社交信号 ({mergedSocial.length})
               </div>
             </div>
-            {mergedSocial.length === 0 ? (
+            {feedsLoading ? (
+              <div className="space-y-2">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-12 animate-pulse rounded-xl bg-surface" />
+                ))}
+              </div>
+            ) : mergedSocial.length === 0 ? (
               <div className="py-6 text-center text-xs text-text-3">
-                暂无社交情绪条目，可在「外部连接 → 消息」中接入恐慌贪婪指数或 X 社交源。
+                {hotspotsQ.isError || socialQ.isError
+                  ? "社交情报源读取失败，无法确认是否存在条目。"
+                  : "暂无社交情绪条目，可在「外部连接 → 消息」中接入恐慌贪婪指数或 X 社交源。"}
               </div>
             ) : (
               <div className="divide-y divide-border">
                 {mergedSocial.slice(0, 10).map((s) => {
-                  const sent = sentimentLabelCn(s.label, s.score);
+                  const sent = sentimentLabelCn(s.label, s.score, s.scale);
+                  const time = feedTimeCn(s.publishedAt);
                   return (
                     <div key={s.id} className="py-2.5 text-xs">
                       {s.url ? (
@@ -559,7 +689,7 @@ export default function MarketSentimentPage() {
                           href={s.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="group flex items-start justify-between gap-2 font-medium text-text transition hover:text-accent-text"
+                          className="group flex min-h-[20px] items-start justify-between gap-2 font-medium text-text transition hover:text-accent-text"
                         >
                           <span className="leading-snug">{s.title}</span>
                           <ExternalLink className="mt-0.5 size-3 shrink-0 text-text-3 opacity-70 group-hover:text-accent-text" />
@@ -568,7 +698,10 @@ export default function MarketSentimentPage() {
                         <div className="font-medium leading-snug text-text">{s.title}</div>
                       )}
                       <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-text-3">
-                        <span className="rounded bg-surface px-1.5 py-0.5 text-text-2">{s.source}</span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="rounded bg-surface px-1.5 py-0.5 text-text-2">{s.source}</span>
+                          {time && <span title={`发布于 ${time.full}`}>{time.short}</span>}
+                        </span>
                         <span className={cn("font-semibold", sent.cls)}>{sent.text}</span>
                       </div>
                     </div>

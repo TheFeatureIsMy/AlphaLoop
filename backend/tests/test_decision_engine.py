@@ -20,6 +20,20 @@ def firewall(store):
 def engine(store, firewall):
     return DecisionEngine(redis_store=store, risk_firewall=firewall)
 
+
+EQUITY = 10_000.0
+
+
+async def _seed_known_state(firewall, account_id: str = "acc1"):
+    """Record a fully-known realized state so the budget can be evaluated."""
+    await firewall.publish_realized_state(
+        account_id,
+        daily_pnl=0.0,
+        weekly_pnl=0.0,
+        consecutive_losses=0,
+        equity=EQUITY,
+    )
+
 def _make_dsl():
     return {
         "schema_version": "2.5",
@@ -80,7 +94,8 @@ async def test_no_signal_returns_none(engine):
     assert result is None
 
 @pytest.mark.asyncio
-async def test_signal_generates_allow_snapshot(engine):
+async def test_signal_generates_allow_snapshot(engine, firewall):
+    await _seed_known_state(firewall)
     dsl = _make_dsl()
     df = _make_df_with_low_rsi()
     result = await engine.evaluate(
@@ -92,6 +107,50 @@ async def test_signal_generates_allow_snapshot(engine):
         assert "rsi_triggered" in result.reason_codes
         assert result.snapshot_id.startswith("snap_")
         assert result.latency_ms is not None
+        # Remaining budget is a fraction of equity, not currency minus fraction.
+        assert result.risk_context.daily_loss_remaining == pytest.approx(0.03)
+        assert result.risk_context.weekly_loss_remaining == pytest.approx(0.08)
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_account_is_allowed_but_reports_no_budget(engine):
+    """No recorded realized state → entries allowed, remaining budget reported as unknown."""
+    dsl = _make_dsl()
+    df = _make_df_with_low_rsi()
+    result = await engine.evaluate(
+        strategy_id="strat1", dsl=dsl, dataframe=df,
+        account_id="acc_unknown", exchange="binance", symbol="BTC/USDT", timeframe="5m",
+    )
+    if result is not None:
+        assert result.execution_plan.decision == "allow_trade"
+        assert "account_risk_unverified" in result.reason_codes
+        assert result.risk_context.daily_loss_remaining is None
+        assert result.risk_context.weekly_loss_remaining is None
+
+
+@pytest.mark.asyncio
+async def test_stale_snapshot_rejects_instead_of_allowing(engine, firewall):
+    """A publisher that exists and went blind must still refuse entries."""
+    await firewall.publish_realized_state(
+        "acc_stale", daily_pnl=0.0, weekly_pnl=0.0, consecutive_losses=0, equity=10_000.0,
+    )
+    await firewall._save_state("acc_stale", {
+        "daily_pnl": 0.0,
+        "weekly_pnl": 0.0,
+        "consecutive_losses": 0,
+        "equity": 10_000.0,
+        "as_of": 0.0,
+    })
+    dsl = _make_dsl()
+    df = _make_df_with_low_rsi()
+    result = await engine.evaluate(
+        strategy_id="strat1", dsl=dsl, dataframe=df,
+        account_id="acc_stale", exchange="binance", symbol="BTC/USDT", timeframe="5m",
+    )
+    if result is not None:
+        assert result.execution_plan.decision == "reject_trade"
+        assert "risk_state_stale" in result.reason_codes
+
 
 @pytest.mark.asyncio
 async def test_risk_blocked_generates_reject(engine, firewall):
@@ -106,8 +165,10 @@ async def test_risk_blocked_generates_reject(engine, firewall):
         assert result.execution_plan.decision == "reject_trade"
         assert "kill_switch_active" in result.reason_codes
 
+
 @pytest.mark.asyncio
-async def test_snapshot_written_to_redis(engine, store):
+async def test_snapshot_written_to_redis(engine, store, firewall):
+    await _seed_known_state(firewall)
     dsl = _make_dsl()
     df = _make_df_with_low_rsi()
     result = await engine.evaluate(
@@ -119,8 +180,10 @@ async def test_snapshot_written_to_redis(engine, store):
         assert cached is not None
         assert cached["snapshot_id"] == result.snapshot_id
 
+
 @pytest.mark.asyncio
-async def test_ai_cache_missing_by_default(engine):
+async def test_ai_cache_missing_by_default(engine, firewall):
+    await _seed_known_state(firewall)
     dsl = _make_dsl()
     df = _make_df_with_low_rsi()
     result = await engine.evaluate(

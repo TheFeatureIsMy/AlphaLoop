@@ -121,7 +121,7 @@ export function AlertRulesSection() {
           onClose={() => setShowNew(false)}
           tone="amber"
           maxWidth="max-w-[520px]"
-          eyebrow="ALERT ENGINE"
+          eyebrow="告警引擎"
           title="新建告警规则"
           subtitle="系统按条件定期评估并在触发时推送至通知流与已绑定机器人。"
           footer={

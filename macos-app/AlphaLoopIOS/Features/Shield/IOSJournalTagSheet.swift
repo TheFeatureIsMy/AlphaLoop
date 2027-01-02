@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// Clean Apple-native Trade Journal Review Sheet (Monochrome Selection Pills + Sticky Primary CTA).
 struct IOSJournalTagSheet: View {
     private let trade: IOSJournalTradeItem
     @Bindable var env: IOSAppEnvironment
@@ -9,6 +10,13 @@ struct IOSJournalTagSheet: View {
     @State private var notesText: String
     @State private var isSaving = false
     @State private var errorMsg: String?
+
+    private static let presetSetups = [
+        L10n.zh("突破回踩", en: "Breakout Retest"),
+        L10n.zh("均值回归", en: "Mean Reversion"),
+        L10n.zh("顺势动量", en: "Trend Momentum"),
+        L10n.zh("流动性扫损", en: "Liquidity Sweep"),
+    ]
 
     private static let presetMistakes = [
         L10n.zh("追高", en: "Chasing"),
@@ -33,125 +41,163 @@ struct IOSJournalTagSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section(L10n.zh("成交概览", en: "Trade Summary")) {
-                    HStack {
-                        Text(trade.symbol)
-                            .font(IOSTheme.cardTitle)
-                            .foregroundStyle(IOSTheme.text)
-                        IOSBadge(
-                            text: trade.side.uppercased(),
-                            color: trade.side.lowercased() == "short" || trade.side.lowercased() == "sell" ? env.gainDownColor : env.gainUpColor
-                        )
-                        Spacer()
-                        PnLText(value: trade.pnlUsd, color: env.gainColor(for: trade.pnlUsd))
-                    }
-                    HStack {
-                        Text("\(L10n.IOS.entryPrice) \(IOSTheme.formatPrice(trade.entryPrice))")
-                            .font(IOSTheme.mono)
-                            .foregroundStyle(IOSTheme.textSecondary)
-                        Spacer()
-                        if let exit = trade.exitPrice {
-                            Text("\(L10n.IOS.currentPrice) \(IOSTheme.formatPrice(exit))")
-                                .font(IOSTheme.mono)
-                                .foregroundStyle(IOSTheme.textSecondary)
-                        }
-                    }
-                    PnLText(
-                        value: trade.pnlPct,
-                        color: env.gainColor(for: trade.pnlPct),
-                        format: .percent,
-                        font: IOSTheme.mono
-                    )
-                }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: IOSSpacing.md) {
+                    summaryHeader
+                    setupSection
+                    mistakesSection
+                    notesSection
 
-                Section(L10n.IOS.setupTag) {
-                    TextField(L10n.IOS.setupTag, text: $setupTag)
-                        .font(IOSTheme.bodyText)
-                }
-
-                Section(L10n.IOS.mistakeTags) {
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: IOSSpacing.xs), GridItem(.flexible(), spacing: IOSSpacing.xs), GridItem(.flexible(), spacing: IOSSpacing.xs)],
-                        spacing: IOSSpacing.xs
-                    ) {
-                        ForEach(mistakeOptions, id: \.self) { tag in
-                            let selected = selectedMistakes.contains(tag)
-                            Button {
-                                if selected {
-                                    selectedMistakes.remove(tag)
-                                } else {
-                                    selectedMistakes.insert(tag)
-                                }
-                            } label: {
-                                Text(tag)
-                                    .font(IOSTheme.captionText)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(
-                                        selected ? IOSTheme.accent.opacity(0.2) : IOSTheme.surface,
-                                        in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
-                                    )
-                                    .foregroundStyle(selected ? IOSTheme.accent : IOSTheme.textSecondary)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
-                                            .stroke(selected ? IOSTheme.accent.opacity(0.6) : IOSTheme.border, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                Section(L10n.IOS.notes) {
-                    TextField(L10n.IOS.notes, text: $notesText, axis: .vertical)
-                        .lineLimit(3...6)
-                        .font(IOSTheme.bodyText)
-                }
-
-                if let errorMsg, !errorMsg.isEmpty {
-                    Section {
+                    if let errorMsg, !errorMsg.isEmpty {
                         IOSStatusBanner(message: errorMsg, kind: .error, onDismiss: { self.errorMsg = nil })
                     }
                 }
-
-                Section {
-                    Button {
-                        Task { await save() }
-                    } label: {
-                        HStack(spacing: IOSSpacing.xs) {
-                            if isSaving { ProgressView().tint(IOSTheme.onAccent) }
-                            Text(isSaving ? L10n.IOS.loading : L10n.IOS.save)
-                                .font(IOSTheme.bodyStrong)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.iosPrimary)
-                    .disabled(isSaving)
-                    .accessibilityIdentifier("journal-tag-save-button")
-                }
-                .listRowBackground(Color.clear)
+                .padding(.horizontal, IOSSpacing.md)
+                .padding(.top, IOSSpacing.xs)
+                .padding(.bottom, 96)
             }
-            .scrollContentBackground(.hidden)
-            .iosPageBackground()
-            .tint(IOSTheme.accent)
+            .safeAreaInset(edge: .bottom) {
+                saveDock
+            }
+            .background(IOSTheme.background)
             .navigationTitle(L10n.IOS.reviewTag)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(L10n.IOS.cancel) { env.dismissSheet() }
-                        .font(IOSTheme.bodyStrong)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(L10n.IOS.save) {
-                        Task { await save() }
-                    }
-                    .font(IOSTheme.bodyStrong)
-                    .disabled(isSaving)
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
             }
         }
+    }
+
+    private var summaryHeader: some View {
+        let isShort = trade.side.lowercased() == "short" || trade.side.lowercased() == "sell"
+        return HStack(spacing: 11) {
+            IOSAssetGlyph(symbol: trade.symbol, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(trade.symbol).font(IOSTheme.cardTitle).foregroundStyle(IOSTheme.text)
+                    Text(isShort ? L10n.IOS.short : L10n.IOS.long)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isShort ? env.gainDownColor : env.gainUpColor)
+                }
+                Text("\(IOSTheme.formatPrice(trade.entryPrice)) → \(trade.exitPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(IOSTheme.textSecondary)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                PnLText(value: trade.pnlUsd, color: env.gainColor(for: trade.pnlUsd), font: IOSTheme.monoMetric)
+                Text(IOSTheme.formatPct(trade.pnlPct))
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(IOSTheme.textSecondary)
+            }
+        }
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) { IOSHairlineDivider() }
+    }
+
+    private var setupSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.zh("交易形态 / Setup", en: "Setup Tag"))
+                .font(.system(size: 13))
+                .foregroundStyle(IOSTheme.textSecondary)
+            TextField(L10n.zh("如：突破回踩 / 趋势延续", en: "e.g. Breakout Retest"), text: $setupTag)
+                .font(IOSTheme.bodyText)
+                .foregroundStyle(IOSTheme.text)
+                .padding(.horizontal, IOSSpacing.sm)
+                .frame(height: 44)
+                .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Self.presetSetups, id: \.self) { preset in
+                        let active = setupTag == preset
+                        Button {
+                            IOSHaptics.selection()
+                            setupTag = preset
+                        } label: {
+                            Text(preset)
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 12)
+                                .frame(height: 32)
+                                .background(active ? IOSTheme.primaryActionBg : IOSTheme.card, in: Capsule())
+                                .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var mistakesSection: some View {
+        let cols = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.zh("复盘失误标签", en: "Mistake Tags"))
+                .font(.system(size: 13))
+                .foregroundStyle(IOSTheme.textSecondary)
+            LazyVGrid(columns: cols, spacing: 6) {
+                ForEach(mistakeOptions, id: \.self) { tag in
+                    let selected = selectedMistakes.contains(tag)
+                    Button {
+                        IOSHaptics.selection()
+                        if selected { selectedMistakes.remove(tag) } else { selectedMistakes.insert(tag) }
+                    } label: {
+                        Text(tag)
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(selected ? IOSTheme.warning.opacity(0.18) : IOSTheme.card, in: Capsule())
+                            .foregroundStyle(selected ? IOSTheme.warning : IOSTheme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var notesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.zh("复盘笔记", en: "Review Notes"))
+                .font(.system(size: 13))
+                .foregroundStyle(IOSTheme.textSecondary)
+            TextEditor(text: $notesText)
+                .scrollContentBackground(.hidden)
+                .font(IOSTheme.bodyText)
+                .foregroundStyle(IOSTheme.text)
+                .frame(minHeight: 100)
+                .padding(IOSSpacing.sm)
+                .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+        }
+    }
+
+    private var saveDock: some View {
+        VStack(spacing: 0) {
+            IOSHairlineDivider()
+            Button {
+                Task { await save() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSaving { ProgressView().tint(IOSTheme.primaryActionFg) }
+                    Text(isSaving ? L10n.IOS.loading : L10n.IOS.save)
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .foregroundStyle(IOSTheme.primaryActionFg)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(IOSTheme.primaryActionBg.opacity(isSaving ? 0.45 : 1.0), in: Capsule())
+            }
+            .buttonStyle(.iosCardPress)
+            .disabled(isSaving)
+            .accessibilityIdentifier("journal-tag-save-button")
+            .padding(.horizontal, IOSSpacing.md)
+            .padding(.vertical, 12)
+        }
+        .background(.ultraThinMaterial)
     }
 
     private func save() async {
@@ -160,20 +206,18 @@ struct IOSJournalTagSheet: View {
         errorMsg = nil
         defer { isSaving = false }
 
-        let cleanSetup = setupTag.trimmingCharacters(in: .whitespacesAndNewlines)
-        let orderedMistakes = mistakeOptions.filter { selectedMistakes.contains($0) }
-
         do {
+            let trimmedSetup = setupTag.trimmingCharacters(in: .whitespacesAndNewlines)
             _ = try await IOSJournalAPI(client: env.client).upsertTag(
                 trade: trade,
-                setupTag: cleanSetup.isEmpty ? nil : cleanSetup,
-                mistakeTags: orderedMistakes,
-                notes: notesText
+                setupTag: trimmedSetup.isEmpty ? nil : trimmedSetup,
+                mistakeTags: Array(selectedMistakes).sorted(),
+                notes: notesText.trimmingCharacters(in: .whitespacesAndNewlines)
             )
             IOSHaptics.orderSuccess()
             env.journalRevision += 1
-            env.showToast(L10n.zh("复盘标签已保存", en: "Review tags saved"))
             env.dismissSheet()
+            env.showToast(L10n.IOS.save)
         } catch {
             IOSHaptics.warning()
             errorMsg = IOSActionErrorText.format(error)

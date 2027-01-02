@@ -11,6 +11,7 @@ export function mapErrorsToNodes(
 
   const outputNode = nodes.find(n => n.type === 'executionOutput')
   const signalNode = nodes.find(n => n.type === 'signalInput')
+  const guardNodes = nodes.filter(n => n.type === 'mtfGuard')
 
   const entryEdges = edges.filter(e => e.target === outputNode?.id && e.targetHandle === 'entryConditions')
   const exitEdges = edges.filter(e => e.target === outputNode?.id && e.targetHandle === 'exitConditions')
@@ -21,21 +22,27 @@ export function mapErrorsToNodes(
   for (const err of allErrors) {
     const path = err.path
     let targetId: string | undefined
+    const idx = parseInt(path.match(/\[(\d+)\]/)?.[1] ?? '0')
 
-    if (path.startsWith('entry.rules[')) {
-      const idx = parseInt(path.match(/\[(\d+)\]/)?.[1] ?? '0')
+    if (path.startsWith('entry_logic.rules[')) {
+      targetId = entryEdges[idx]?.source
+    } else if (path.startsWith('exit_logic.rules[')) {
+      targetId = exitEdges[idx]?.source
+    } else if (path.startsWith('entry.rules[')) {
       targetId = entryEdges[idx]?.source
     } else if (path.startsWith('exit.rules[')) {
-      const idx = parseInt(path.match(/\[(\d+)\]/)?.[1] ?? '0')
       targetId = exitEdges[idx]?.source
     } else if (path.startsWith('filters[')) {
-      const idx = parseInt(path.match(/\[(\d+)\]/)?.[1] ?? '0')
       targetId = filterEdges[idx]?.source
-    } else if (path.startsWith('risk')) {
+    } else if (path.startsWith('mtf_guards[')) {
+      targetId = guardNodes[idx]?.id
+    } else if (path.startsWith('account_risk_policy')) {
+      targetId = nodes.find(n => n.type === 'accountRisk')?.id
+    } else if (path.startsWith('risk') || path.startsWith('stop_policy') || path.startsWith('disconnect_protection')) {
       targetId = nodes.find(n => n.type === 'riskPolicy')?.id
-    } else if (path.startsWith('position_sizing')) {
+    } else if (path.startsWith('position_sizing') || path.startsWith('position_policy')) {
       targetId = nodes.find(n => n.type === 'positionSizing')?.id
-    } else if (path === 'timeframe' || path === 'symbols' || path.startsWith('symbols[')) {
+    } else if (path.startsWith('strategy') || path === 'timeframe' || path === 'symbols' || path.startsWith('symbols[')) {
       targetId = signalNode?.id
     } else if (path === 'schema_version') {
       targetId = outputNode?.id

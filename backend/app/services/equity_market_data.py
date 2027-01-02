@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.services.sector_catalog import SECTOR_CATALOG, resolve_symbol_sector
 from app.services.system_trust import client_ssl_context
@@ -27,11 +29,13 @@ _EASTMONEY_KLT = {
     "15m": "15",
     "30m": "30",
     "1h": "60",
-    "2h": "60",
-    "4h": "60",
     "12h": "101",
     "1d": "101",
 }
+# Timeframes the equity upstream can actually serve.  Eastmoney publishes no 2h/4h
+# klt, so mapping them to 60 would hand back 1h bars under a 4h label.
+_EQUITY_INTRADAY_TF = frozenset({"1m", "5m", "15m", "30m", "1h"})
+_EQUITY_DAILY_TF = frozenset({"1d", "12h"})
 
 _CURRENCY_BY_MARKET = {
     "a_share": "CNY",
@@ -40,15 +44,23 @@ _CURRENCY_BY_MARKET = {
 }
 
 
+# Crypto venues publish shapes that carry no "/": OKX instIds (BTC-USDT-SWAP,
+# BTC-USD), perp shorthand (BTC-PERP), delivery contracts (BTCUSDT_240329) and
+# stablecoin quotes other than USDT/USDC/BUSD.  Treating those as tickers sends
+# them to the stock feed, which answers "unavailable" where the data exists.
+_CRYPTO_QUOTE_SUFFIXES = ("USDT", "USDC", "BUSD", "FDUSD", "TUSD")
+_CRYPTO_INST_SUFFIXES = ("-SWAP", "-PERP", "-USD", "-USDT", "-USDC", "-BUSD")
+
+
 def is_equity_symbol(symbol: str) -> bool:
     s = (symbol or "").strip().upper()
     if not s:
         return False
-    if s.endswith((".SH", ".SZ", ".BJ", ".HK")):
-        return True
-    if re.fullmatch(r"\d{6}|\d{5}", s):
-        return True
-    return "/" not in s and not s.endswith(("USDT", "USDC", "BUSD"))
+    if "/" in s or ":" in s or "_" in s:
+        return False
+    if s.endswith(_CRYPTO_QUOTE_SUFFIXES) or s.endswith(_CRYPTO_INST_SUFFIXES):
+        return False
+    return True
 
 
 def infer_equity_market(symbol: str) -> str:
@@ -152,6 +164,27 @@ def _parse_bar_ts_ms(raw_dt: str) -> int:
     return int(datetime.strptime(s, fmt).replace(tzinfo=timezone.utc).timestamp() * 1000)
 
 
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+def _parse_cn_minute_ts_ms(raw_dt: str) -> int:
+    """Tencent minute bars are stamped in China Standard Time (UTC+8, no DST)."""
+    return int(datetime.strptime(raw_dt.strip(), "%Y%m%d%H%M").replace(tzinfo=_CN_TZ).timestamp() * 1000)
+
+
+def _parse_cn_bar_ts_ms(raw_dt: str) -> int:
+    """Eastmoney intraday bars are stamped in China Standard Time (UTC+8, no DST).
+
+    The A-share 15:00 close and the US 16:00 ET close (05:00 the next day in Beijing) both
+    arrive as Beijing wall-clock.  Reading them as UTC would place every intraday bar 8
+    hours early, so the same session minute would be cached twice under two timestamps —
+    once from Tencent and once from Eastmoney.
+    """
+    s = raw_dt.strip()
+    fmt = "%Y-%m-%d %H:%M:%S" if s.count(":") == 2 else "%Y-%m-%d %H:%M"
+    return int(datetime.strptime(s, fmt).replace(tzinfo=_CN_TZ).timestamp() * 1000)
+
+
 def fetch_tencent_klines(symbol: str, limit: int = 160) -> list[dict[str, Any]]:
     """Fetch daily qfq OHLCV bars from Tencent Finance (A-share, HK, US)."""
     sym_upper = symbol.strip().upper()
@@ -190,8 +223,15 @@ def fetch_tencent_klines(symbol: str, limit: int = 160) -> list[dict[str, Any]]:
 def fetch_eastmoney_klines(symbol: str, timeframe: str = "1d", limit: int = 240) -> list[dict[str, Any]]:
     """Fetch OHLCV bars from Eastmoney public API (supports intraday & daily)."""
     sym_upper = symbol.strip().upper()
-    klt = _EASTMONEY_KLT.get(timeframe, "101")
+    if timeframe not in _EASTMONEY_KLT:
+        # Never fall back to another bar size: daily bars drawn under an intraday
+        # label are a wrong chart, not a degraded one.
+        return []
+    klt = _EASTMONEY_KLT[timeframe]
     lmt = max(10, min(int(limit), 500))
+    # Daily bars carry a date only and stay on the UTC-midnight convention shared with
+    # Tencent's daily series; intraday bars carry a Beijing wall-clock time.
+    intraday = timeframe in _EQUITY_INTRADAY_TF
     for secid in eastmoney_secids(sym_upper):
         try:
             url = (
@@ -217,7 +257,7 @@ def fetch_eastmoney_klines(symbol: str, timeframe: str = "1d", limit: int = 240)
                 parts = str(line).split(",")
                 if len(parts) < 6:
                     continue
-                ts_ms = _parse_bar_ts_ms(parts[0])
+                ts_ms = _parse_cn_bar_ts_ms(parts[0]) if intraday else _parse_bar_ts_ms(parts[0])
                 bars.append(
                     {
                         "timestamp": ts_ms,
@@ -236,18 +276,88 @@ def fetch_eastmoney_klines(symbol: str, timeframe: str = "1d", limit: int = 240)
     return []
 
 
-def fetch_equity_klines(symbol: str, timeframe: str = "1d", limit: int = 160) -> list[dict[str, Any]]:
-    """Fetch real equity OHLCV bars across A-Share, HK, and US tickers."""
+_TENCENT_MINUTE_KLT = {"5m": "m5", "15m": "m15", "30m": "m30", "1h": "m60"}
+
+
+def fetch_tencent_minute_klines(symbol: str, timeframe: str, limit: int = 240) -> list[dict[str, Any]]:
+    """Fetch intraday OHLCV bars from Tencent Finance.
+
+    The ``mkline`` endpoint serves Shanghai/Shenzhen tickers only; HK and US tickers
+    answer "param error", so they yield ``[]`` instead of another market's bars.
+    """
     sym_upper = symbol.strip().upper()
-    if timeframe in ("1d", "12h"):
+    klt = _TENCENT_MINUTE_KLT.get(timeframe)
+    if klt is None or infer_equity_market(sym_upper) != "a_share":
+        return []
+    bars_count = max(10, min(int(limit), 320))
+    for code in tencent_codes(sym_upper):
+        try:
+            url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={code},{klt},,{bars_count}"
+            payload = _http_get_json(url, timeout=4.0)
+            item = ((payload or {}).get("data") or {}).get(code)
+            if not isinstance(item, dict):
+                continue
+            rows = item.get(klt) or []
+            bars: list[dict[str, Any]] = []
+            for row in rows:
+                if not isinstance(row, list) or len(row) < 6:
+                    continue
+                ts_ms = _parse_cn_minute_ts_ms(str(row[0]))
+                bars.append(
+                    {
+                        "timestamp": ts_ms,
+                        "time": ts_ms // 1000,
+                        "open": float(row[1]),
+                        "close": float(row[2]),
+                        "high": float(row[3]),
+                        "low": float(row[4]),
+                        "volume": float(row[5]),
+                    }
+                )
+            if bars:
+                return bars[-limit:]
+        except Exception as exc:
+            logger.debug("Tencent minute klines skipped (%s/%s): %s", sym_upper, code, exc)
+    return []
+
+
+def fetch_equity_klines(symbol: str, timeframe: str = "1d", limit: int = 160) -> list[dict[str, Any]]:
+    """Fetch real equity OHLCV bars across A-Share, HK, and US tickers.
+
+    Only bar sizes an upstream actually publishes are returned.  An intraday
+    request no upstream can serve yields ``[]`` rather than daily bars,
+    because a chart labelled 1h must never be drawn from 1d data.
+    """
+    sym_upper = symbol.strip().upper()
+    tf = (timeframe or "1d").strip().lower()
+    if tf in _EQUITY_DAILY_TF:
         bars = fetch_tencent_klines(sym_upper, limit=limit)
+        if len(bars) >= 2:
+            return bars
+        # A single bar is not a series (some US tickers answer with today's row only),
+        # so complete it from the second upstream when that one has more history.
+        alt = fetch_eastmoney_klines(sym_upper, timeframe="1d", limit=limit)
+        return alt if len(alt) > len(bars) else bars
+    if tf in _EQUITY_INTRADAY_TF:
+        bars = fetch_tencent_minute_klines(sym_upper, tf, limit=limit)
         if bars:
             return bars
-        return fetch_eastmoney_klines(sym_upper, timeframe=timeframe, limit=limit)
-    bars = fetch_eastmoney_klines(sym_upper, timeframe=timeframe, limit=limit)
-    if bars:
-        return bars
-    return fetch_tencent_klines(sym_upper, limit=limit)
+        return fetch_eastmoney_klines(sym_upper, timeframe=tf, limit=limit)
+    return []
+
+
+def effective_equity_timeframe(timeframe: str) -> str | None:
+    """Bar size the equity upstream will really return for ``timeframe``.
+
+    ``12h`` is served as a daily alias; every other unsupported size returns
+    ``None`` so callers can refuse it instead of relabelling another series.
+    """
+    tf = (timeframe or "1d").strip().lower()
+    if tf in _EQUITY_DAILY_TF:
+        return "1d"
+    if tf in _EQUITY_INTRADAY_TF:
+        return tf
+    return None
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -257,6 +367,60 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return float(val)
     except (TypeError, ValueError):
         return default
+
+
+def _published_float(val: Any) -> float | None:
+    """The number the upstream quote actually published, or None when it published none.
+
+    Eastmoney marks an unavailable field with "-", Tencent with an empty string; both must read as
+    "unknown" rather than as a measured 0.0.
+    """
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+# Regular continuous-trading windows per market, in exchange local time. Exchange holidays are
+# deliberately not modelled: the flag answers "is the exchange inside its regular session window",
+# never "is the market trading today".
+_EQUITY_REGULAR_SESSIONS: dict[str, tuple[str, tuple[tuple[int, int], tuple[int, int]], ...]] = {
+    "a_share": ("Asia/Shanghai", ((9, 30), (11, 30)), ((13, 0), (15, 0))),
+    "hk_stock": ("Asia/Hong_Kong", ((9, 30), (12, 0)), ((13, 0), (16, 0))),
+    "us_stock": ("America/New_York", ((9, 30), (16, 0))),
+}
+
+
+def regular_session_open(market_id: str, *, now: datetime | None = None) -> bool | None:
+    """True when the exchange is inside its regular session window, None when unknowable.
+
+    None (unknown market, or no timezone database) must never be reported as "closed".
+    """
+    spec = _EQUITY_REGULAR_SESSIONS.get((market_id or "").strip().lower())
+    if spec is None:
+        return None
+    tz_name, *windows = spec
+    try:
+        local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz_name))
+    except Exception:  # pragma: no cover - only when the tz database is unavailable
+        return None
+    if local.weekday() >= 5:
+        return False
+    minutes = local.hour * 60 + local.minute
+    return any(sh * 60 + sm <= minutes < eh * 60 + em for (sh, sm), (eh, em) in windows)
+
+
+def snapshot_source_mode(items: list[dict[str, Any]]) -> str:
+    """Provenance label for a live-fetched batch.
+
+    Crypto trades around the clock, so a crypto row is always a live quote. Equity quotes fetched
+    outside the exchange's regular session window are last-close or auction prints, so a payload
+    made only of those must not be labelled a live exchange snapshot.
+    """
+    if items and all(r.get("regular_session_open") is False for r in items):
+        return "off_session"
+    return "live_exchange"
 
 
 def _build_snapshot_row(
@@ -271,13 +435,20 @@ def _build_snapshot_row(
     ask: float | None = None,
     exchange: str = "eastmoney",
     ts_ms: int | None = None,
+    change_known: bool = True,
+    range_known: bool = True,
+    volume_known: bool = True,
 ) -> dict[str, Any]:
     mkt = infer_equity_market(symbol)
     quote_ccy = _CURRENCY_BY_MARKET.get(mkt, "USD")
     sid, sname = resolve_symbol_sector(symbol, mkt)
+    session_open = regular_session_open(mkt)
     b = bid if (bid and bid > 0) else price * 0.9997
     a = ask if (ask and ask > 0) else price * 1.0003
     spread_bps = ((a - b) / price * 10_000.0) if (price > 0 and a >= b) else 2.5
+    # The ±0.03% band is a placeholder whenever the upstream published no two-sided quote.
+    quote_known = bool(bid and bid > 0 and ask and ask > 0)
+    spread_known = quote_known and ask >= bid and price > 0
     rng_pct = ((high - low) / low * 100.0) if (low > 0 and high >= low) else abs(change_pct)
     vol_ratio = round(max(0.4, min(6.0, 1.0 + abs(change_pct) / 3.0 + rng_pct / 12.0)), 2)
     return {
@@ -291,12 +462,18 @@ def _build_snapshot_row(
         "price": round(price, 4),
         "bid": round(b, 4),
         "ask": round(a, 4),
+        "bid_ask_known": quote_known,
         "spread_bps": round(spread_bps, 2),
+        "spread_bps_known": spread_known,
         "change_24h_pct": round(change_pct, 4),
+        "change_24h_known": bool(change_known),
         "range_24h_pct": round(rng_pct, 4),
+        "range_24h_pct_known": bool(range_known),
         "quote_volume_24h": round(max(0.0, turnover), 2),
+        "quote_volume_24h_known": bool(volume_known),
         "funding_rate": None,
         "volume_ratio": vol_ratio,
+        "regular_session_open": session_open,
         "ts": ts_ms or int(time.time() * 1000),
     }
 
@@ -354,12 +531,20 @@ def fetch_eastmoney_active_board(market_id: str, *, limit: int = 80) -> list[dic
                 if sym in seen:
                     continue
                 seen.add(sym)
-                chg = _safe_float(row.get("f3"))
-                high = _safe_float(row.get("f15"), price)
-                low = _safe_float(row.get("f16"), price)
-                turnover = _safe_float(row.get("f6"))
+                chg_raw = _published_float(row.get("f3"))
+                chg = chg_raw if chg_raw is not None else 0.0
+                high_raw = _published_float(row.get("f15"))
+                low_raw = _published_float(row.get("f16"))
+                high = high_raw if high_raw is not None else price
+                low = low_raw if low_raw is not None else price
+                turnover_raw = _published_float(row.get("f6"))
+                turnover = turnover_raw if turnover_raw is not None else 0.0
+                volume_known = turnover_raw is not None
                 if turnover <= 0:
-                    turnover = _safe_float(row.get("f5")) * price
+                    vol_raw = _published_float(row.get("f5"))
+                    if vol_raw is not None:
+                        turnover = vol_raw * price
+                        volume_known = True
                 out.append(
                     _build_snapshot_row(
                         sym,
@@ -369,6 +554,9 @@ def fetch_eastmoney_active_board(market_id: str, *, limit: int = 80) -> list[dic
                         low=low,
                         turnover=turnover,
                         exchange="eastmoney",
+                        change_known=chg_raw is not None,
+                        range_known=high_raw is not None and low_raw is not None,
+                        volume_known=volume_known,
                     )
                 )
         except Exception as exc:
@@ -425,12 +613,20 @@ def fetch_equity_batch_snapshots(
                 price = _safe_float(row.get("f2"))
                 if price <= 0:
                     continue
-                chg = _safe_float(row.get("f3"))
-                high = _safe_float(row.get("f15"), price)
-                low = _safe_float(row.get("f16"), price)
-                turnover = _safe_float(row.get("f6"))
+                chg_raw = _published_float(row.get("f3"))
+                chg = chg_raw if chg_raw is not None else 0.0
+                high_raw = _published_float(row.get("f15"))
+                low_raw = _published_float(row.get("f16"))
+                high = high_raw if high_raw is not None else price
+                low = low_raw if low_raw is not None else price
+                turnover_raw = _published_float(row.get("f6"))
+                turnover = turnover_raw if turnover_raw is not None else 0.0
+                volume_known = turnover_raw is not None
                 if turnover <= 0:
-                    turnover = _safe_float(row.get("f5")) * price
+                    vol_raw = _published_float(row.get("f5"))
+                    if vol_raw is not None:
+                        turnover = vol_raw * price
+                        volume_known = True
                 items_by_sym[sym] = _build_snapshot_row(
                     sym,
                     price=price,
@@ -439,6 +635,9 @@ def fetch_equity_batch_snapshots(
                     low=low,
                     turnover=turnover,
                     exchange="eastmoney",
+                    change_known=chg_raw is not None,
+                    range_known=high_raw is not None and low_raw is not None,
+                    volume_known=volume_known,
                 )
         except Exception as exc:
             logger.debug("Eastmoney batch quote chunk skipped: %s", exc)
@@ -472,19 +671,28 @@ def fetch_equity_batch_snapshots(
                     price = _safe_float(parts[3])
                     if price <= 0:
                         continue
-                    prev_close = _safe_float(parts[4], price)
-                    chg = _safe_float(parts[32])
+                    prev_close_raw = _published_float(parts[4])
+                    prev_close = prev_close_raw if prev_close_raw is not None else price
+                    chg_raw = _published_float(parts[32])
+                    chg = chg_raw if chg_raw is not None else 0.0
+                    change_known = chg_raw is not None or (prev_close_raw is not None and prev_close_raw > 0)
                     if chg == 0.0 and prev_close > 0:
                         chg = (price - prev_close) / prev_close * 100.0
-                    high = _safe_float(parts[33], price)
-                    low = _safe_float(parts[34], price)
-                    raw_turnover = _safe_float(parts[37])
+                    high_raw = _published_float(parts[33])
+                    low_raw = _published_float(parts[34])
+                    high = high_raw if high_raw is not None else price
+                    low = low_raw if low_raw is not None else price
+                    turnover_raw = _published_float(parts[37])
+                    raw_turnover = turnover_raw if turnover_raw is not None else 0.0
                     mkt = infer_equity_market(sym)
                     # Tencent reports A-share turnover (field 37) in 10,000 CNY (万元)
                     turnover = raw_turnover * 10_000.0 if mkt == "a_share" else raw_turnover
+                    volume_known = turnover_raw is not None
                     if turnover <= 0:
-                        vol = _safe_float(parts[6])
+                        vol_raw = _published_float(parts[6])
+                        vol = vol_raw if vol_raw is not None else 0.0
                         turnover = (vol * 100.0 * price) if mkt == "a_share" else (vol * price)
+                        volume_known = vol_raw is not None
                     bid = _safe_float(parts[9])
                     ask = _safe_float(parts[19])
                     items_by_sym[sym] = _build_snapshot_row(
@@ -497,6 +705,9 @@ def fetch_equity_batch_snapshots(
                         bid=bid if bid > 0 else None,
                         ask=ask if ask > 0 else None,
                         exchange="tencent",
+                        change_known=change_known,
+                        range_known=high_raw is not None and low_raw is not None,
+                        volume_known=volume_known,
                     )
             except Exception as exc:
                 logger.debug("Tencent batch quote chunk skipped: %s", exc)

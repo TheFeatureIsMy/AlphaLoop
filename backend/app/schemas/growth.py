@@ -27,8 +27,13 @@ class TradeMetrics(BaseModel):
     best_trade_pct: float = 0.0
     worst_trade_pct: float = 0.0
     avg_hold_duration_hours: float = 0.0
-    profit_factor: float = 0.0
+    # None when the run had no losing trade: gross profit over zero gross loss is
+    # undefined, not 0.0.
+    profit_factor: Optional[float] = None
     symbols_traded: list[str] = []
+    # Written by compute_metrics. Its absence marks a report persisted before the
+    # percentage-point conversion, whose *_pct fields may still hold fractions.
+    pct_unit: Optional[Literal["percentage_points"]] = None
 
 
 # ── Finding ───────────────────────────────────────────────────────────

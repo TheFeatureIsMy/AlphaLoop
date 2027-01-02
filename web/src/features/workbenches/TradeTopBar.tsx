@@ -13,6 +13,7 @@ import { SpringPillTabs } from "@/components/clarity/MotionPrimitives";
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { useDisableAuto, useEmergencyResume } from "@/lib/hooks";
+import { globalRiskState } from "@/lib/guardState";
 import { MARKET_LIST, useMarketScope } from "@/lib/market";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -23,18 +24,27 @@ export interface TradeTopBarProps {
   activeTab: TradeTabId;
   onChangeTab: (next: TradeTabId) => void;
   openPositionsCount: number;
+  /** True when the live feed failed, so the count covers paper positions only. */
+  openPositionsPartial?: boolean;
   riskAlertCount: number;
   readinessPassed: number;
   readinessTotal: number;
-  emergencyLocked: boolean;
-  firewallState: string;
+  emergencyLocked: boolean | null;
+  firewallState: string | null;
 }
 
-function firewallLabel(state: string, emergencyLocked: boolean): { text: string; tone: "bull" | "warn" | "bear" } {
-  if (emergencyLocked) return { text: "紧急锁定", tone: "bear" };
-  const s = state.toLowerCase();
-  if (s === "normal" || s === "allow" || s === "healthy") return { text: "防火墙正常", tone: "bull" };
-  if (s === "restricted" || s === "warning") return { text: "已限流", tone: "warn" };
+function firewallLabel(
+  state: string | null,
+  emergencyLocked: boolean | null,
+): { text: string; tone: "bull" | "warn" | "bear" | "muted" } {
+  if (emergencyLocked === true) return { text: "紧急锁定", tone: "bear" };
+  // An unread firewall state is not a clear guard, and an unknown state is not a block.
+  if (emergencyLocked == null || state == null) return { text: "防火墙待确认", tone: "muted" };
+  const s = globalRiskState(state);
+  if (s === "normal") return { text: "防火墙正常", tone: "bull" };
+  if (s === "restricted") return { text: "已限流", tone: "warn" };
+  // Entries are allowed but no guard could be evaluated — never "已拦截".
+  if (s === "unknown") return { text: "防线未校验", tone: "muted" };
   return { text: "已拦截", tone: "bear" };
 }
 
@@ -42,6 +52,7 @@ export function TradeTopBar({
   activeTab,
   onChangeTab,
   openPositionsCount,
+  openPositionsPartial,
   riskAlertCount,
   readinessPassed,
   readinessTotal,
@@ -58,9 +69,12 @@ export function TradeTopBar({
 
   return (
     <>
-      <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:px-6">
+      {/* One line only when this bar is wide enough for all three clusters. The centred tabs need
+          equal 1fr tracks, so a left cluster wider than its track paints underneath the tab strip and
+          the market scope becomes unreachable. Below that width the tab strip takes its own row. */}
+      <header className="quant-topbar @container sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 lg:px-6 @min-[880px]:grid @min-[880px]:h-[52px] @min-[880px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
         {/* Left: Mobile Nav + Title + Market Scope */}
-        <div className="flex min-w-0 items-center gap-2.5 justify-self-start">
+        <div className="flex shrink-0 items-center gap-2.5 justify-self-start">
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("alphaloop:open-mobile-nav"))}
@@ -74,13 +88,13 @@ export function TradeTopBar({
             交易中心
           </h1>
 
-          <span className="hidden h-4 w-px shrink-0 bg-border xl:block" aria-hidden="true" />
+          <span className="hidden h-4 w-px shrink-0 bg-border @min-[1140px]:block" aria-hidden="true" />
 
           <select
             value={market}
             onChange={(e) => setMarket(e.target.value as typeof market)}
             aria-label="切换实盘市场范围"
-            className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent xl:hidden"
+            className="h-8 rounded-[8px] border border-border bg-card px-2.5 font-mono text-[11.5px] font-semibold text-text focus:border-accent @min-[1140px]:hidden"
           >
             {MARKET_LIST.map((m) => (
               <option key={m.id} value={m.id}>
@@ -90,7 +104,7 @@ export function TradeTopBar({
           </select>
 
           <div
-            className="hidden shrink-0 items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 xl:inline-flex"
+            className="hidden shrink-0 items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 @min-[1140px]:inline-flex"
             role="group"
             aria-label="切换实盘市场范围"
           >
@@ -118,7 +132,7 @@ export function TradeTopBar({
         </div>
 
         {/* Center: Mathematically Pinned 4-Tab Pill Navigation */}
-        <div className="flex min-w-0 items-center overflow-x-auto justify-self-center">
+        <div className="order-3 flex w-full min-w-0 items-center overflow-x-auto justify-self-center @min-[880px]:order-none @min-[880px]:w-auto">
           <SpringPillTabs
             size="sm"
             value={activeTab}
@@ -127,7 +141,12 @@ export function TradeTopBar({
               {
                 id: "execution",
                 label: "交易与持仓",
-                badge: openPositionsCount > 0 ? openPositionsCount : undefined,
+                badge:
+                  openPositionsCount > 0
+                    ? openPositionsPartial
+                      ? `${openPositionsCount}+`
+                      : openPositionsCount
+                    : undefined,
                 icon: Activity,
               },
               {
@@ -155,24 +174,32 @@ export function TradeTopBar({
         <div className="hidden shrink-0 items-center justify-end gap-2 justify-self-end sm:flex">
           <span
             className={cn(
-              "hidden items-center gap-1.5 rounded-[8px] border px-2.5 py-1 font-mono text-[11px] font-semibold 2xl:inline-flex",
+              "hidden items-center gap-1.5 rounded-[8px] border px-2.5 py-1 font-mono text-[11px] font-semibold xl:inline-flex",
               fw.tone === "bull"
                 ? "border-bull/35 bg-bull-soft text-bull"
                 : fw.tone === "warn"
                 ? "border-warn/40 bg-warn/12 text-warn"
+                : fw.tone === "muted"
+                ? "border-border bg-surface text-text-3"
                 : "border-bear/45 bg-bear-soft text-bear"
             )}
           >
             <span
               className={cn(
                 "size-1.5 rounded-full",
-                fw.tone === "bull" ? "bg-bull" : fw.tone === "warn" ? "bg-warn" : "bg-bear"
+                fw.tone === "bull"
+                  ? "bg-bull"
+                  : fw.tone === "warn"
+                  ? "bg-warn"
+                  : fw.tone === "muted"
+                  ? "bg-text-3"
+                  : "bg-bear"
               )}
             />
             {fw.text}
           </span>
 
-          {emergencyLocked ? (
+          {emergencyLocked === true ? (
             <VoltButton
               size="sm"
               variant="primary"
@@ -207,7 +234,7 @@ export function TradeTopBar({
           onClose={() => setConfirmDisable(false)}
           tone="danger"
           maxWidth="max-w-[420px]"
-          eyebrow="TRADING SAFETY GATE"
+          eyebrow="交易安全闸"
           title={
             <span className="flex items-center gap-2">
               <ShieldAlert className="size-5 text-bear" />

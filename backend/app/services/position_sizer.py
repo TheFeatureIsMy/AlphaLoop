@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.services.order_ticket_notifier import normalize_market_id
+from app.services.paper_signal_service import calc_liquidation_price
 
 
 @dataclass
@@ -97,13 +98,14 @@ def compute_position_size(
     raw_qty = risk_budget / stop_dist
 
     # Cap by max allowed notional exposure (account_equity * leverage * max_position_pct / 100)
-    max_notional = account_equity * lev * (max(1.0, min(max_position_pct, 100.0)) / 100.0)
+    cap_pct = min(max(float(max_position_pct), 0.0), 100.0)
+    max_notional = account_equity * lev * (cap_pct / 100.0)
     max_qty_by_cap = max_notional / entry_price
     if raw_qty > max_qty_by_cap:
         raw_qty = max_qty_by_cap
-        warnings.append(f"已按单仓上限 {max_position_pct:.0f}%（杠杆 {lev:.1f}x）自动限幅")
+        warnings.append(f"已按单仓上限 {cap_pct:.2f}%（杠杆 {lev:.1f}x）自动限幅")
 
-    # Apply market-specific lot rounding
+    # Apply market-specific lot rounding (never round UP — that would overstate the risk budget)
     if mkt == "a_share":
         lot_rule = "A股 100 股/手（T+1）"
         qty = float(math.floor(raw_qty / 100.0) * 100)
@@ -117,15 +119,24 @@ def compute_position_size(
             warnings.append(f"按当前风险预算不足 1 手（{lot}股）")
     elif mkt == "us_stock":
         lot_rule = "美股整股（支持 1 股起）"
-        qty = float(math.floor(raw_qty)) if raw_qty >= 1 else round(raw_qty, 4)
+        qty = float(math.floor(raw_qty + 1e-9))
+        if qty < 1 and raw_qty > 0:
+            warnings.append("按当前风险预算不足 1 股，已输出 0 股；可适度放宽单笔风险或换低价标的")
     else:
         lot_rule = "Crypto 连续小数精度"
         if entry_price >= 1000:
-            qty = round(raw_qty, 4)
+            decimals = 4
         elif entry_price >= 1:
-            qty = round(raw_qty, 3)
+            decimals = 3
         else:
-            qty = round(raw_qty, 1)
+            # Price-scaled precision so sub-$1 assets keep a meaningful lot size
+            decimals = min(8, max(1, int(math.ceil(-math.log10(entry_price))) + 3))
+        scale = 10.0 ** decimals
+        qty = math.floor(raw_qty * scale + 1e-9) / scale
+        if qty <= 0 and raw_qty > 0:
+            warnings.append(
+                f"按当前风险预算可买数量低于最小精度（{decimals} 位小数），已输出 0；可适度放宽单笔风险"
+            )
 
     notional = qty * entry_price
     util_pct = (notional / (account_equity * lev)) * 100.0 if account_equity > 0 else 0.0
@@ -141,15 +152,12 @@ def compute_position_size(
 
     est_liq: float | None = None
     if mkt == "crypto" and lev > 1.0:
-        # Maintenance margin approximation (~0.5%)
-        mm = 0.005
-        if clean_side == "buy":
-            est_liq = entry_price * max(0.0, 1.0 - (1.0 / lev) + mm)
-            if est_liq >= stop_loss:
+        # Single source of truth: the exact helper the paper ledger liquidates at.
+        est_liq = calc_liquidation_price("long" if clean_side == "buy" else "short", entry_price, lev)
+        if est_liq is not None:
+            if clean_side == "buy" and est_liq >= stop_loss:
                 warnings.append(f"预估强平价 {est_liq:.4f} 高于止损价，请降低杠杆！")
-        else:
-            est_liq = entry_price * (1.0 + (1.0 / lev) - mm)
-            if est_liq <= stop_loss:
+            elif clean_side == "sell" and est_liq <= stop_loss:
                 warnings.append(f"预估强平价 {est_liq:.4f} 低于止损价，请降低杠杆！")
 
     return PositionSizeResult(

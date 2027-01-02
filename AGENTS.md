@@ -2,9 +2,14 @@
 
 This file provides guidance for AI coding agents working in this repository.
 
-AlphaLoop (v2.5.0) is an AI-driven crypto quant trading terminal and multi-tenant SaaS platform.
+AlphaLoop (v2.5.0) is an AI-driven crypto quant trading terminal for **single-user personal use** (multi-tenant SaaS plumbing exists but is frozen).
 
-> **Current direction (2026-11-15+):** **Web (`web/`) + iOS (`macos-app/AlphaLoopIOS/`) first** against a remote multi-tenant FastAPI server with PostgreSQL RLS and per-tenant execution isolation. `macos-app/AlphaLoop/` (macOS native UI) is paused (still compiled in CI and reused as shared Swift source for iOS). Android/Windows clients are deferred. See `docs/superpowers/specs/2026-11-15-web-ios-first-architecture-design.md` (supersedes the Flutter client plan in `2026-11-15-multi-client-saas-architecture-design.md`).
+> **Current direction (2027-01-02+): personal-first, NautilusTrader-first two-layer architecture.** Target markets: **Crypto + US Equities + FX (IBKR) + Polymarket (CLOB)**, scaling from small to large capital.
+> - **Layer 1 (Execution & High-Fidelity Backtest)**: converge onto **NautilusTrader** (`sidecar/nautilus/`) with native Python `Strategy` classes as first-class citizens (stop expanding the toy DSL→Nautilus transpiler). **Freqtrade** is maintenance-only for existing legacy strategies; **Native OMS** is lightweight manual/paper fallback only.
+> - **Layer 2 (Alpha Brain, Gate, Risk & Cockpit)**: AlphaLoop owns the 5-pillar overfitting/capacity gate, deterministic sizing, `AccountRiskFirewall` + emergency stop (wired into Nautilus), ledger reconciliation, and Web/iOS cockpit; integrate OSS (TradingAgents, Kronos, OpenBB) via sidecars/adapters.
+> - **Frozen**: multi-tenant SaaS features (billing, invites, subscriptions, tenant provisioning). **Hard rule**: no LLM output may carry quantity/notional into the order path. See `docs/superpowers/specs/2027-01-02-nautilus-first-two-layer-architecture-design.md`.
+>
+> **Client direction (2026-11-15+):** **Web (`web/`) + iOS (`macos-app/AlphaLoopIOS/`) first** against a remote multi-tenant FastAPI server with PostgreSQL RLS and per-tenant execution isolation. `macos-app/AlphaLoop/` (macOS native UI) is paused (still compiled in CI and reused as shared Swift source for iOS). Android/Windows clients are deferred. See `docs/superpowers/specs/2026-11-15-web-ios-first-architecture-design.md` (supersedes the Flutter client plan in `2026-11-15-multi-client-saas-architecture-design.md`).
 
 ## Project Structure
 

@@ -10,16 +10,23 @@ from app.schemas.execution_bff import (
 )
 from app.schemas.common import AvailableAction
 from app.database import get_db
+from app.security.deps import get_current_tenant_id, parse_tenant_int
+from app.security.execution_access import get_execution_client
 
 router = APIRouter(prefix="/api/reconciliation", tags=["reconciliation-bff"])
 logger = logging.getLogger(__name__)
 
 
 @router.get("/bus", response_model=ReconciliationBusResponse)
-def get_reconciliation_bus(db: Session = Depends(get_db)):
+def get_reconciliation_bus(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     try:
         from app.domain.command import CommandBusCommand
         from app.domain.reconciliation import ReconciliationEvent
+
+        tenant_id = parse_tenant_int(tenant_raw)
 
         # Query recent commands (last 20)
         cmd_stmt = (
@@ -27,6 +34,8 @@ def get_reconciliation_bus(db: Session = Depends(get_db)):
             .order_by(CommandBusCommand.created_at.desc())
             .limit(20)
         )
+        if tenant_id is not None:
+            cmd_stmt = cmd_stmt.where(CommandBusCommand.tenant_id == tenant_id)
         commands = list(db.scalars(cmd_stmt).all())
 
         recent_commands = [
@@ -46,6 +55,8 @@ def get_reconciliation_bus(db: Session = Depends(get_db)):
             .order_by(ReconciliationEvent.started_at.desc())
             .limit(10)
         )
+        if tenant_id is not None:
+            recon_stmt = recon_stmt.where(ReconciliationEvent.tenant_id == tenant_id)
         recon_events = list(db.scalars(recon_stmt).all())
 
         reconciliation_runs = [
@@ -88,15 +99,21 @@ def get_reconciliation_bus(db: Session = Depends(get_db)):
 
 
 @router.get("/runs")
-def get_reconciliation_runs(db: Session = Depends(get_db)):
+def get_reconciliation_runs(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     try:
         from app.domain.reconciliation import ReconciliationEvent
 
+        tenant_id = parse_tenant_int(tenant_raw)
         stmt = (
             select(ReconciliationEvent)
             .order_by(ReconciliationEvent.started_at.desc())
             .limit(50)
         )
+        if tenant_id is not None:
+            stmt = stmt.where(ReconciliationEvent.tenant_id == tenant_id)
         events = list(db.scalars(stmt).all())
 
         runs = [
@@ -119,12 +136,16 @@ def get_reconciliation_runs(db: Session = Depends(get_db)):
 
 
 @router.post("/runs/{run_id}/retry")
-def retry_reconciliation_run(run_id: str, db: Session = Depends(get_db)):
+def retry_reconciliation_run(
+    run_id: str,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     try:
         from app.services.reconciliation_service import ReconciliationService
 
         svc = ReconciliationService(db)
-        svc.run_reconciliation(run_id=run_id)
+        svc.run_reconciliation(run_id=run_id, tenant_id=parse_tenant_int(tenant_raw))
         return {"status": "retrying", "run_id": run_id, "reason_codes": []}
     except Exception as e:
         logger.exception("[recon-retry-single] failed: %s", e)
@@ -132,12 +153,15 @@ def retry_reconciliation_run(run_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/retry")
-def retry_reconciliation_batch(db: Session = Depends(get_db)):
+def retry_reconciliation_batch(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     try:
         from app.services.reconciliation_service import ReconciliationService
 
         svc = ReconciliationService(db)
-        result = svc.run_reconciliation()
+        result = svc.run_reconciliation(tenant_id=parse_tenant_int(tenant_raw))
         return {"status": "retrying", "affected_count": result.get("affected", 0), "reason_codes": []}
     except Exception as e:
         logger.exception("[recon-retry-batch] failed: %s", e)
@@ -145,11 +169,10 @@ def retry_reconciliation_batch(db: Session = Depends(get_db)):
 
 
 @router.post("/refresh-exchange-state")
-async def refresh_exchange_state():
+async def refresh_exchange_state(ft=Depends(get_execution_client)):
     try:
         from app.services.freqtrade_client import FreqtradeClient
 
-        ft = FreqtradeClient()
         status_data = await ft.get_status()
 
         if FreqtradeClient.is_success(status_data):

@@ -8,9 +8,11 @@ from app.schemas.common import AvailableAction
 class RiskGuard(BaseModel):
     key: str
     label: str
-    current_value: float = 0
+    # None = the guard cannot be evaluated (no realized PnL / no equity); it is
+    # never rendered as 0 consumed or a healthy full budget.
+    current_value: float | None = None
     limit_value: float = 0
-    remaining_pct: float = 1.0
+    remaining_pct: float | None = None
     status: str = "healthy"
     reason_codes: list[str] = Field(default_factory=list)
 
@@ -20,9 +22,12 @@ class RiskOverviewResponse(BaseModel):
     reason_codes: list[str] = Field(default_factory=list)
     available_actions: list[AvailableAction] = Field(default_factory=list)
     account_state: str = "normal"
-    emergency_locked: bool = False
+    # None = unknown (data source unavailable); never reported as "not locked".
+    emergency_locked: bool | None = None
     guards: list[RiskGuard] = Field(default_factory=list)
     active_locks: list[dict] = Field(default_factory=list)
+    # Seconds since the realized snapshot was measured; None when nothing is recorded.
+    state_age_s: float | None = None
 
 
 class StopLevel(BaseModel):
@@ -71,6 +76,19 @@ class CircuitBreakersResponse(BaseModel):
     total_count: int = 0
 
 
+class EnforcedRiskLimits(BaseModel):
+    """The limits the firewall actually enforces.
+
+    A stored threshold that is unusable (<= 0 or non-finite) is reported verbatim
+    by the thresholds above but enforced as the DSL default, so clients must read
+    these to know what is in force.
+    """
+
+    daily_loss_limit: float
+    weekly_loss_limit: float
+    consecutive_losses_limit: int
+
+
 class RiskRulesResponse(BaseModel):
     daily_loss_limit: float
     weekly_loss_limit: float
@@ -78,6 +96,7 @@ class RiskRulesResponse(BaseModel):
     max_drawdown: float
     correlation_threshold: float
     kill_switch: dict  # {threshold, active}
+    enforced: EnforcedRiskLimits | None = None
 
 
 class ResolveResponse(BaseModel):

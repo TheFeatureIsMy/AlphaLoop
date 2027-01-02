@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { ShieldAlert } from "lucide-react";
 import { WorkbenchEmbedProvider } from "@/components/shell/WorkbenchSection";
+import { VoltButton } from "@/components/shell/VoltButton";
 import { AntigravityAuthCard } from "@/features/cockpit/AntigravityAuthModal";
 import { useAdminProviders, useCurrentUser, useSystemServices } from "@/lib/hooks";
 import { ALL_PROVIDER_SCHEMAS, LEGACY_PROVIDER_SCHEMAS } from "@/lib/provider-schemas";
@@ -41,6 +43,21 @@ function isServiceHealthy(status: string): boolean {
   );
 }
 
+function NoPermissionState({ onBack }: { onBack: () => void }) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-20 text-center">
+      <ShieldAlert className="size-7 text-warn" />
+      <div className="font-display text-[15px] font-bold text-text">需要平台管理员权限</div>
+      <p className="max-w-sm text-[12.5px] leading-relaxed text-text-3">
+        平台用户与异常观测仅对超级管理员开放，当前账号没有该权限。
+      </p>
+      <VoltButton size="sm" variant="secondary" onClick={onBack}>
+        返回连接设置
+      </VoltButton>
+    </div>
+  );
+}
+
 export default function SettingsHubPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -55,9 +72,11 @@ export default function SettingsHubPage() {
   }, [rawTab, rawSub, navigate]);
 
   const [tab, setTab] = useUrlTab("connections", TABS);
-  const { data: providers } = useAdminProviders();
+  const providersQuery = useAdminProviders();
+  const providers = providersQuery.data;
   const { data: liveServices } = useSystemServices();
-  const { data: currentUser } = useCurrentUser();
+  const userQuery = useCurrentUser();
+  const currentUser = userQuery.data;
   const isSuperuser = Boolean(currentUser?.is_superuser);
 
   const { configuredCount, totalSchemas } = useMemo(() => {
@@ -68,16 +87,20 @@ export default function SettingsHubPage() {
       )
     );
     const catalog = [...ALL_PROVIDER_SCHEMAS, ...activeLegacy];
-    const configured = catalog.filter((schema) => {
-      const row = rows.find(
-        (r) => String(r.category) === schema.category && String(r.provider_name) === schema.name
-      );
-      if (!row) return schema.credentialFields.length === 0 && !schema.legacy;
-      if (row.enabled === false) return false;
-      return schema.credentialFields.length === 0 || row.credential_status === "configured";
-    }).length;
+    // Until the provider list resolves, counting the schemas that need no credentials would
+    // publish a "configured" figure nobody measured.
+    const configured = providersQuery.isSuccess
+      ? catalog.filter((schema) => {
+          const row = rows.find(
+            (r) => String(r.category) === schema.category && String(r.provider_name) === schema.name
+          );
+          if (!row) return schema.credentialFields.length === 0 && !schema.legacy;
+          if (row.enabled === false) return false;
+          return schema.credentialFields.length === 0 || row.credential_status === "configured";
+        }).length
+      : null;
     return { configuredCount: configured, totalSchemas: catalog.length };
-  }, [providers]);
+  }, [providers, providersQuery.isSuccess]);
 
   const totalServices = liveServices?.length ?? 0;
   const healthyServices = (liveServices ?? []).filter((s) =>
@@ -106,7 +129,14 @@ export default function SettingsHubPage() {
           )}
           {tab === "workstation" && <SystemSettingsPage />}
           {tab === "services" && <ServiceManagementPage />}
-          {tab === "observatory" && isSuperuser && <PlatformObservatoryPage />}
+          {tab === "observatory" &&
+            (!userQuery.isSuccess ? (
+              <SettingsLoader />
+            ) : isSuperuser ? (
+              <PlatformObservatoryPage />
+            ) : (
+              <NoPermissionState onBack={() => setTab("connections")} />
+            ))}
         </Suspense>
       </WorkbenchEmbedProvider>
     </div>

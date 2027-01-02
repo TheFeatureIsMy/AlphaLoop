@@ -13,6 +13,15 @@ from app.services.manipulation.features import (
 
 
 def _flat_candles(n: int = 30, price: float = 100.0, volume: float = 10000.0) -> list[dict]:
+    """A calm, fully measurable market: small real bodies, tight range, constant volume."""
+    return [
+        {"open": price, "high": price + 0.12, "low": price - 0.12, "close": price + 0.1, "volume": volume}
+        for _ in range(n)
+    ]
+
+
+def _doji_candles(n: int = 30, price: float = 100.0, volume: float = 10000.0) -> list[dict]:
+    """Zero-body candles with wicks: a wick-to-body ratio has no denominator here."""
     return [
         {"open": price, "high": price * 1.001, "low": price * 0.999, "close": price, "volume": volume}
         for _ in range(n)
@@ -41,7 +50,11 @@ class TestWickRatio:
         assert wick_ratio_up(_spike_up_candles()) > 50
 
     def test_insufficient_data(self):
-        assert wick_ratio_up([{"open": 1, "high": 2, "low": 0, "close": 1, "volume": 1}]) == 0.0
+        assert wick_ratio_up([{"open": 1, "high": 2, "low": 0, "close": 1, "volume": 1}]) is None
+
+    def test_zero_body_candles_are_unmeasurable_not_calm(self):
+        assert wick_ratio_up(_doji_candles()) is None
+        assert wick_ratio_down(_doji_candles()) is None
 
 
 class TestVolumeZscore:
@@ -57,7 +70,7 @@ class TestVolumeZscore:
         assert volume_zscore(candles) > 50
 
     def test_insufficient_data(self):
-        assert volume_zscore(_flat_candles(5)) == 0.0
+        assert volume_zscore(_flat_candles(5)) is None
 
 
 class TestPumpThenDump:
@@ -111,3 +124,9 @@ class TestComputeAll:
         features = compute_all_features(_flat_candles())
         for k, v in features.items():
             assert 0 <= v <= 100, f"{k} = {v} out of bounds"
+
+    def test_unmeasurable_features_are_dropped_not_zeroed(self):
+        features = compute_all_features(_doji_candles())
+        assert "wick_ratio_up" not in features
+        assert "wick_ratio_down" not in features
+        assert "volume_zscore" in features

@@ -128,6 +128,24 @@ def _cs_zscore_panel(panel: pd.DataFrame, feature_cols: list[str]) -> pd.DataFra
     return out
 
 
+def _hac_std(values: np.ndarray, max_lag: int) -> float:
+    """Standard deviation adjusted for autocorrelation (Newey-West).
+
+    Forward returns over `forward_days` bars overlap, so consecutive IC observations are
+    dependent and the plain sample std understates dispersion, inflating IR.
+    """
+    n = len(values)
+    if n < 3:
+        return float(np.std(values, ddof=1)) if n > 1 else 0.0
+    d = values - values.mean()
+    var = float(d @ d) / (n - 1)
+    lags = min(max(0, int(max_lag)), n - 2)
+    for lag in range(1, lags + 1):
+        weight = 1.0 - lag / (lags + 1.0)
+        var += 2.0 * weight * float(d[lag:] @ d[:-lag]) / (n - 1)
+    return math.sqrt(var) if var > 0.0 else 0.0
+
+
 def _fit_predict_model(
     X_train: np.ndarray,
     y_train: np.ndarray,
@@ -303,12 +321,14 @@ def compute_qlib_rank(
 
     ic_mean = float(ic_s.mean()) if len(ic_s) else 0.0
     ic_std = float(ic_s.std()) if len(ic_s) > 1 else 0.0
-    ic_ir = ic_mean / ic_std if ic_std > 1e-9 else 0.0
+    ic_std_hac = _hac_std(ic_s.to_numpy(dtype=float), forward_days - 1)
+    ic_ir = ic_mean / ic_std_hac if ic_std_hac > 1e-9 else 0.0
     rank_ic_mean = float(ric_s.mean()) if len(ric_s) else 0.0
     ls_cum = float((1.0 + ls_s).prod() - 1.0) if len(ls_s) else 0.0
     ls_std = float(ls_s.std()) if len(ls_s) > 1 else 0.0
     ann_days = 365.0 if market == "crypto" else 252.0
-    ls_sharpe = (float(ls_s.mean()) / ls_std * math.sqrt(ann_days)) if ls_std > 1e-9 else 0.0
+    # Overlapping windows leave only every forward_days-th sample independent: annualise with ann_days / forward_days periods.
+    ls_sharpe = (float(ls_s.mean()) / ls_std * math.sqrt(ann_days / max(1, forward_days))) if ls_std > 1e-9 else 0.0
 
     latest_norm["pred"] = latest_pred
     pred_mean = float(latest_norm["pred"].mean())
@@ -373,6 +393,7 @@ def compute_qlib_rank(
         "metrics": {
             "ic_mean": round(ic_mean, 4),
             "ic_std": round(ic_std, 4),
+            "ic_std_hac": round(ic_std_hac, 4),
             "ic_ir": round(ic_ir, 4),
             "rank_ic_mean": round(rank_ic_mean, 4),
             "long_short_return": round(ls_cum, 4),

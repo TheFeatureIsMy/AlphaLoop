@@ -56,10 +56,24 @@ class BacktestRunSummary(BaseModel):
     status: str
     total_return: Optional[float] = None
     win_rate: Optional[float] = None
+    win_rate_unit_ambiguous: bool = False
     max_drawdown: Optional[float] = None
     sharpe_ratio: Optional[float] = None
 
     model_config = {"from_attributes": True}
+
+    @model_validator(mode="after")
+    def _uncompleted_runs_carry_no_metrics(self) -> "BacktestRunSummary":
+        # The metric columns default to 0, so a run that never completed holds zeros that
+        # were never measured; serving them would show a failed or running backtest as a
+        # zero-performance one.
+        if self.status != "completed":
+            self.total_return = None
+            self.win_rate = None
+            self.win_rate_unit_ambiguous = False
+            self.max_drawdown = None
+            self.sharpe_ratio = None
+        return self
 
 
 class StrategyRunSummary(BaseModel):

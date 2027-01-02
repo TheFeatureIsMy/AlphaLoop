@@ -459,7 +459,7 @@ export const WarmTooltipGroup = forwardRef<WarmTooltipGroupHandle, WarmTooltipGr
                       ref={el => {
                         if (el) textRef.current = el;
                       }}
-                      className="inline-flex max-w-[260px] items-center gap-[7px] whitespace-normal text-left font-medium leading-[1.4] tracking-[-0.01em] [font-size:var(--wt-font)]"
+                      className="inline-flex w-max max-w-[260px] shrink-0 items-center gap-[7px] whitespace-normal text-left font-medium leading-[1.4] tracking-[-0.01em] [font-size:var(--wt-font)]"
                     >
                       {current.content}
                       {current.shortcut ? (

@@ -82,6 +82,20 @@ def _series_metrics(
     }
 
 
+def _periods_per_year(timeline: pd.DatetimeIndex) -> float:
+    """Bars per year implied by the timeline itself.
+
+    A 24/7 crypto timeline yields ~365 daily bars a year, an exchange calendar ~252.
+    Annualizing the wrong one misstates CAGR, Sharpe and turnover.
+    """
+    if len(timeline) < 3:
+        return 252.0
+    span_days = (timeline[-1] - timeline[0]).total_seconds() / 86400.0
+    if span_days <= 0:
+        return 252.0
+    return round(365.0 * (len(timeline) - 1) / span_days, 2)
+
+
 def _resolve_role_soft_weight(role_key: str, raw_rw: dict[str, float]) -> float:
     if role_key in raw_rw:
         return float(raw_rw[role_key])
@@ -224,6 +238,7 @@ class StrategyGroupBacktestService:
         timeline = pd.DatetimeIndex(idx[-req.bars:])
         closes = pd.DataFrame({sym: df["close"].reindex(timeline).ffill() for sym, df in candles.items()})
         rets = closes.pct_change().fillna(0.0).clip(-0.3, 0.3)
+        periods_per_year = _periods_per_year(timeline)
 
         # Causal macro regime classified on lagged weekly benchmark closes
         bench_sym = benchmark if benchmark in closes.columns else next(iter(closes.columns))
@@ -291,7 +306,7 @@ class StrategyGroupBacktestService:
                 bar_ret = float((leg_arr[t] * ret_arr[t]).sum()) - delta_t * req.fee_per_side
                 eq[t] = eq[t - 1] * max(0.0, 1.0 + bar_ret)
                 prev_w = leg_arr[t]
-            lm = _series_metrics(eq, exp, turn, turn)
+            lm = _series_metrics(eq, exp, turn, turn, periods_per_year=periods_per_year)
             leg_metrics.append(
                 LegBacktestMetrics(
                     leg_key=lk,
@@ -364,7 +379,7 @@ class StrategyGroupBacktestService:
                 prev_net = net_w
 
             mode_curves[mode] = eq
-            mm = _series_metrics(eq, exp, net_turn, gross_turn)
+            mm = _series_metrics(eq, exp, net_turn, gross_turn, periods_per_year=periods_per_year)
             mode_metrics.append(
                 ModeBacktestMetrics(
                     allocation_mode=mode,
@@ -429,6 +444,7 @@ class StrategyGroupBacktestService:
             start_date=timeline[0].strftime("%Y-%m-%d"),
             end_date=timeline[-1].strftime("%Y-%m-%d"),
             fee_per_side=req.fee_per_side,
+            periods_per_year=periods_per_year,
             regime_counts=regime_counts,
             latest_regime=str(lagged_regime.iloc[-1]),
             series=series,

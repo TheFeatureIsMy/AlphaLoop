@@ -6,29 +6,40 @@ export function IndicatorConditionNode({ data, selected }: NodeProps) {
   const errors = (data.validationErrors ?? []) as DSLError[]
   const invalid = errors.some(e => e.severity === 'error')
   const ruleType = data.ruleType as string
-  const indicator = data.indicator as string
-  const operator = data.operator as string
+  const indicator = data.indicator as string | undefined
+  const operator = data.operator as string | undefined
   const value = data.value as number | undefined
   const minValue = data.minValue as number | undefined
   const maxValue = data.maxValue as number | undefined
+  const rhsIndicator = data.rhsIndicator as string | undefined
   const crossIndicator = data.crossIndicator as string | undefined
   const direction = data.direction as string | undefined
   const params = (data.params ?? {}) as Record<string, number>
 
   let conditionText: string
   if (ruleType === 'indicator_cross') {
-    conditionText = `${indicator} ${direction ?? 'crosses'} ${crossIndicator ?? '?'}`
-  } else if (['between', 'not_between'].includes(operator)) {
+    conditionText = `${indicator ?? '?'} ${direction ?? 'crosses'} ${crossIndicator ?? '?'}`
+  } else if (['between', 'not_between'].includes(operator ?? '')) {
     conditionText = `${minValue ?? '?'} ~ ${maxValue ?? '?'}`
+  } else if (ruleType === 'indicator_threshold') {
+    conditionText = rhsIndicator != null
+      ? `${operator ?? ''} ${rhsIndicator}`.trim()
+      : `${operator ?? ''} ${value ?? '?'}`.trim()
   } else {
-    conditionText = `${operator ?? ''} ${value ?? '?'}`.trim()
+    // A rule type the canvas cannot edit must not be drawn as a threshold it is not.
+    conditionText = operator != null || value != null
+      ? `${operator ?? ''} ${value ?? '?'}`.trim()
+      : '未在画布中建模'
   }
 
   const rows = [
-    { k: '指标', v: indicator?.toUpperCase() ?? '未选择' },
+    { k: '指标', v: indicator ? indicator.toUpperCase() : '—' },
     { k: '条件', v: conditionText },
   ]
   if (params.period != null) rows.push({ k: '周期', v: String(params.period) })
+  if (ruleType !== 'indicator_cross' && ruleType !== 'indicator_threshold') {
+    rows.push({ k: '类型', v: ruleType ?? '—' })
+  }
 
   return (
     <NodeShell

@@ -77,13 +77,37 @@ class LunarCrushProvider:
         if not matched:
             return None
         c = matched[0]
-        social_vol = int(c.get("social_volume_24h") or c.get("interactions_24h") or 0)
-        galaxy = float(c.get("galaxy_score") or 50.0)
-        sent = float(c.get("sentiment") or 50.0)
-        text = f"{asset} LunarCrush galaxy={galaxy:.1f} sentiment={sent:.1f}% interactions={social_vol}"
-        return {
+
+        def _number(key: str) -> float | None:
+            raw = c.get(key)
+            if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+                return None
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                return None
+
+        social_vol = _number("social_volume_24h")
+        if social_vol is None:
+            social_vol = _number("interactions_24h")
+        galaxy = _number("galaxy_score")
+        sent = _number("sentiment")
+
+        parts = [f"{asset} LunarCrush"]
+        if galaxy is not None:
+            parts.append(f"galaxy={galaxy:.1f}")
+        if sent is not None:
+            parts.append(f"sentiment={sent:.1f}%")
+        if social_vol is not None:
+            parts.append(f"interactions={int(social_vol)}")
+        text = " ".join(parts)
+
+        result: dict = {
             "provider": self.provider_name,
-            "post_count": max(1, social_vol),
-            "texts": [text],
+            # The summary is a metric digest, not a post: it is never fed to the text classifier.
+            "texts": [],
             "items": [{"source": "lunarcrush", "author": "LunarCrush", "title": text, "url": "", "published_at": ""}],
         }
+        if sent is not None:
+            result["score"] = round((sent - 50.0) / 50.0, 3)
+        return result

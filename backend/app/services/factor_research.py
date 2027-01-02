@@ -34,6 +34,27 @@ _MAX_FACTOR_UNIVERSE = 24
 MIN_UNIVERSE_SIZE = 10  # Minimum assets per date for cross-sectional IC
 TRADING_DAYS_PER_YEAR = 365  # Crypto trades 24/7
 
+
+def finite_stat(value: object) -> float | None:
+    """A statistic that could not be computed is unknown, never a measured zero.
+
+    A constant cross-section has no correlation and a single observation has no
+    dispersion; reporting 0.0 for either makes an unmeasured result read as a
+    measurement and drags every aggregate toward zero.
+    """
+    if value is None:
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def round_stat(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
 # ---------------------------------------------------------------------------
 # Factor Functions
 # ---------------------------------------------------------------------------
@@ -358,6 +379,24 @@ _FACTOR_INPUTS: dict[str, list[str]] = {
 # ---------------------------------------------------------------------------
 
 
+def hac_std(values: np.ndarray, max_lag: int) -> float:
+    """Standard deviation adjusted for autocorrelation (Newey-West).
+
+    Forward returns over `forward_days` bars overlap, so consecutive IC observations are
+    dependent and the plain sample std understates dispersion, inflating IR.
+    """
+    n = len(values)
+    if n < 3:
+        return float(np.std(values, ddof=1)) if n > 1 else 0.0
+    d = values - values.mean()
+    var = float(d @ d) / (n - 1)
+    lags = min(max(0, int(max_lag)), n - 2)
+    for lag in range(1, lags + 1):
+        weight = 1.0 - lag / (lags + 1.0)
+        var += 2.0 * weight * float(d[lag:] @ d[:-lag]) / (n - 1)
+    return math.sqrt(var) if var > 0.0 else 0.0
+
+
 def cross_sectional_ic(
     factor_values: dict[str, pd.Series],
     returns: dict[str, pd.Series],
@@ -393,12 +432,16 @@ def cross_sectional_ic(
             continue
         fv_vals = fv_row[common_syms].astype(float)
         ret_vals = ret_row[common_syms].astype(float)
-        if fv_vals.std() == 0 or ret_vals.std() == 0:
-            ic_values[date] = 0.0
-        else:
-            ic_values[date] = float(fv_vals.corr(ret_vals))
+        # A constant cross-section has no correlation; recording 0.0 would add a
+        # fabricated "no relationship" observation to the series.
+        if np.ptp(fv_vals.to_numpy()) == 0 or np.ptp(ret_vals.to_numpy()) == 0:
+            continue
+        corr = finite_stat(fv_vals.corr(ret_vals))
+        if corr is None:
+            continue
+        ic_values[date] = corr
 
-    return pd.Series(ic_values, name="ic")
+    return pd.Series(ic_values, name="ic", dtype=float)
 
 
 def cross_sectional_rank_ic(
@@ -413,16 +456,16 @@ def cross_sectional_rank_ic(
     try:
         from scipy.stats import spearmanr as _spearmanr
 
-        def _rank_corr(a: np.ndarray, b: np.ndarray) -> float:
+        def _rank_corr(a: np.ndarray, b: np.ndarray) -> float | None:
+            if np.ptp(a) == 0 or np.ptp(b) == 0:
+                return None
             corr, _ = _spearmanr(a, b)
-            return float(corr) if not math.isnan(corr) else 0.0
+            return finite_stat(corr)
 
     except ImportError:
         # Pure pandas fallback
-        def _rank_corr(a: np.ndarray, b: np.ndarray) -> float:
-            s1 = pd.Series(a).rank()
-            s2 = pd.Series(b).rank()
-            return float(s1.corr(s2))
+        def _rank_corr(a: np.ndarray, b: np.ndarray) -> float | None:
+            return finite_stat(pd.Series(a).rank().corr(pd.Series(b).rank()))
 
     fv_df = pd.DataFrame(factor_values)
     ret_df = pd.DataFrame(returns)
@@ -439,9 +482,12 @@ def cross_sectional_rank_ic(
             continue
         fv_vals = fv_row[common_syms].astype(float).values
         ret_vals = ret_row[common_syms].astype(float).values
-        ic_values[date] = _rank_corr(fv_vals, ret_vals)
+        corr = _rank_corr(fv_vals, ret_vals)
+        if corr is None:
+            continue
+        ic_values[date] = corr
 
-    return pd.Series(ic_values, name="rank_ic")
+    return pd.Series(ic_values, name="rank_ic", dtype=float)
 
 
 def long_short_returns(
@@ -808,39 +854,58 @@ class CryptoFactorBackend:
         ls_rets = long_short_returns(factor_values, forward_returns)
         to_series = portfolio_turnover(factor_values)
 
-        def _safe_stats(s: pd.Series) -> tuple[float, float]:
+        def _safe_stats(s: pd.Series) -> tuple[float | None, float | None]:
             if len(s) == 0:
-                return 0.0, 0.0
-            return float(s.mean()), float(s.std())
+                return None, None
+            return finite_stat(s.mean()), finite_stat(s.std())
 
         ic_mean, ic_std = _safe_stats(ic_series)
         rank_ic_mean, rank_ic_std = _safe_stats(rank_ic_series)
         ls_mean, ls_std = _safe_stats(ls_rets)
         to_mean, _ = _safe_stats(to_series)
 
-        ic_ir = ic_mean / ic_std if ic_std > 0 else 0.0
-        ls_sharpe = (ls_mean / ls_std * math.sqrt(TRADING_DAYS_PER_YEAR)) if ls_std > 0 else 0.0
-        ls_cum = float((1.0 + ls_rets.clip(-0.5, 0.5)).prod() - 1.0) if len(ls_rets) > 0 else 0.0
+        ic_std_hac = (
+            finite_stat(hac_std(ic_series.to_numpy(dtype=float), forward_days - 1))
+            if len(ic_series) > 0
+            else None
+        )
+        ic_ir = (
+            ic_mean / ic_std_hac
+            if ic_mean is not None and ic_std_hac is not None and ic_std_hac > 0
+            else None
+        )
+        # Overlapping windows leave only every forward_days-th sample independent.
+        ls_sharpe = (
+            ls_mean / ls_std * math.sqrt(TRADING_DAYS_PER_YEAR / max(1, forward_days))
+            if ls_mean is not None and ls_std is not None and ls_std > 0
+            else None
+        )
+        ls_cum = (
+            float((1.0 + ls_rets.clip(-0.5, 0.5)).prod() - 1.0)
+            if len(ls_rets) > 0
+            else None
+        )
 
         res = FactorResult(
             status="ok",
             factor_name=factor_name,
             market=market,
             metrics={
-                "ic_mean": round(ic_mean, 4),
-                "ic_std": round(ic_std, 4),
-                "ic_ir": round(ic_ir, 4),
-                "rank_ic_mean": round(rank_ic_mean, 4),
-                "rank_ic_std": round(rank_ic_std, 4),
-                "long_short_sharpe": round(ls_sharpe, 4),
-                "long_short_mean_return": round(ls_mean, 6),
-                "long_short_return": round(ls_cum, 4),
-                "turnover_mean": round(to_mean, 4),
-                "ic_valid": ic_mean > 0.03,
-                "ic_ir_valid": ic_ir > 0.5,
-                "rank_ic_valid": rank_ic_mean > 0.04,
-                "sharpe_valid": ls_sharpe > 1.0,
-                "turnover_valid": to_mean < 0.3,
+                "ic_mean": round_stat(ic_mean, 4),
+                "ic_std": round_stat(ic_std, 4),
+                "ic_std_hac": round_stat(ic_std_hac, 4),
+                "ic_ir": round_stat(ic_ir, 4),
+                "rank_ic_mean": round_stat(rank_ic_mean, 4),
+                "rank_ic_std": round_stat(rank_ic_std, 4),
+                "long_short_sharpe": round_stat(ls_sharpe, 4),
+                "long_short_mean_return": round_stat(ls_mean, 6),
+                "long_short_return": round_stat(ls_cum, 4),
+                "turnover_mean": round_stat(to_mean, 4),
+                "ic_valid": ic_mean is not None and ic_mean > 0.03,
+                "ic_ir_valid": ic_ir is not None and ic_ir > 0.5,
+                "rank_ic_valid": rank_ic_mean is not None and rank_ic_mean > 0.04,
+                "sharpe_valid": ls_sharpe is not None and ls_sharpe > 1.0,
+                "turnover_valid": to_mean is not None and to_mean < 0.3,
                 "universe_size": len(factor_values),
                 "observation_days": len(ic_series),
             },
@@ -1016,17 +1081,18 @@ def fama_macbeth_regression(
             # betas[0] = intercept, betas[1:] = factor coefficients
             betas_list.append(betas[1:])
 
-            # R-squared
+            # R-squared is undefined when the cross-section's returns do not vary;
+            # recording 0.0 would read as "the factors explain nothing".
             y_pred = X_with_intercept @ betas
             ss_res = np.sum((y - y_pred) ** 2)
             ss_tot = np.sum((y - np.mean(y)) ** 2)
-            r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
-            r_squared_list.append(r2)
+            if ss_tot > 0:
+                r_squared_list.append(1.0 - ss_res / ss_tot)
         except np.linalg.LinAlgError:
             continue
 
     if not betas_list:
-        return {"factor_premiums": {}, "t_statistics": {}, "r_squared_mean": 0.0,
+        return {"factor_premiums": {}, "t_statistics": {}, "r_squared_mean": None,
                 "observation_days": 0, "significant_factors": []}
 
     # Pass 2: time-series average of betas
@@ -1034,24 +1100,26 @@ def fama_macbeth_regression(
     T = betas_arr.shape[0]
 
     factor_premiums: dict[str, float] = {}
-    t_statistics: dict[str, float] = {}
+    t_statistics: dict[str, float | None] = {}
     significant_factors: list[str] = []
 
     for j, fn in enumerate(factor_names):
         beta_ts = betas_arr[:, j]
         mean_beta = float(np.mean(beta_ts))
         std_beta = float(np.std(beta_ts, ddof=1)) if T > 1 else 0.0
-        t_stat = mean_beta / (std_beta / math.sqrt(T)) if std_beta > 0 else 0.0
+        t_stat = mean_beta / (std_beta / math.sqrt(T)) if std_beta > 0 else None
 
         factor_premiums[fn] = round(mean_beta, 6)
-        t_statistics[fn] = round(t_stat, 4)
-        if abs(t_stat) > 2.0:
+        t_statistics[fn] = round_stat(t_stat, 4)
+        if t_stat is not None and abs(t_stat) > 2.0:
             significant_factors.append(fn)
 
     return {
         "factor_premiums": factor_premiums,
         "t_statistics": t_statistics,
-        "r_squared_mean": round(float(np.mean(r_squared_list)), 4),
+        "r_squared_mean": (
+            round(float(np.mean(r_squared_list)), 4) if r_squared_list else None
+        ),
         "observation_days": T,
         "significant_factors": significant_factors,
     }
@@ -1169,14 +1237,14 @@ def out_of_sample_test(
         all_dates &= set(returns[sym].index)
 
     if not all_dates or len(all_dates) < 20:
-        return {"train_ic_mean": 0.0, "test_ic_mean": 0.0,
-                "ic_decay": 0.0, "is_robust": False}
+        return {"train_ic_mean": None, "test_ic_mean": None,
+                "ic_decay": None, "is_robust": False}
 
     sorted_dates = sorted(all_dates)
     split_idx = int(len(sorted_dates) * train_ratio)
     if split_idx < 10 or split_idx >= len(sorted_dates):
-        return {"train_ic_mean": 0.0, "test_ic_mean": 0.0,
-                "ic_decay": 0.0, "is_robust": False}
+        return {"train_ic_mean": None, "test_ic_mean": None,
+                "ic_decay": None, "is_robust": False}
 
     train_dates = set(sorted_dates[:split_idx])
     test_dates = set(sorted_dates[split_idx:])
@@ -1198,21 +1266,30 @@ def out_of_sample_test(
     ic_train = cross_sectional_ic(fv_train, ret_train)
     ic_test = cross_sectional_ic(fv_test, ret_test)
 
-    train_ic_mean = float(ic_train.mean()) if len(ic_train) > 0 else 0.0
-    test_ic_mean = float(ic_test.mean()) if len(ic_test) > 0 else 0.0
+    train_ic_mean = finite_stat(ic_train.mean()) if len(ic_train) > 0 else None
+    test_ic_mean = finite_stat(ic_test.mean()) if len(ic_test) > 0 else None
 
     # Decay: relative drop from train to test
-    ic_decay = 0.0
-    if abs(train_ic_mean) > 1e-6:
+    ic_decay: float | None = None
+    if (
+        train_ic_mean is not None
+        and test_ic_mean is not None
+        and abs(train_ic_mean) > 1e-6
+    ):
         ic_decay = 1.0 - abs(test_ic_mean) / abs(train_ic_mean)
-    ic_decay = max(0.0, min(ic_decay, 1.0))  # clamp to [0, 1]
+        ic_decay = max(0.0, min(ic_decay, 1.0))  # clamp to [0, 1]
 
-    is_robust = abs(test_ic_mean) > 0.02 and ic_decay < 0.5
+    is_robust = (
+        test_ic_mean is not None
+        and abs(test_ic_mean) > 0.02
+        and ic_decay is not None
+        and ic_decay < 0.5
+    )
 
     return {
-        "train_ic_mean": round(train_ic_mean, 6),
-        "test_ic_mean": round(test_ic_mean, 6),
-        "ic_decay": round(ic_decay, 4),
+        "train_ic_mean": round_stat(train_ic_mean, 6),
+        "test_ic_mean": round_stat(test_ic_mean, 6),
+        "ic_decay": round_stat(ic_decay, 4),
         "is_robust": is_robust,
     }
 
@@ -1279,17 +1356,21 @@ def factor_decay_analysis(
             ic = cross_sectional_ic(factor_values, multi_day_rets)
 
         if len(ic) > 0:
-            ic_mean = float(ic.mean())
-            ic_std = float(ic.std()) if len(ic) > 1 else 0.0
+            ic_mean = finite_stat(ic.mean())
+            ic_std = finite_stat(ic.std()) if len(ic) > 1 else None
             # Significant if |t| > 2.0 (t = mean / (std / sqrt(n)))
-            t_stat = abs(ic_mean) / (ic_std / math.sqrt(len(ic))) if ic_std > 0 else 0.0
+            t_stat = (
+                abs(ic_mean) / (ic_std / math.sqrt(len(ic)))
+                if ic_mean is not None and ic_std is not None and ic_std > 0
+                else None
+            )
             results[h] = {
-                "ic_mean": round(ic_mean, 6),
-                "ic_std": round(ic_std, 6),
-                "significant": t_stat > 2.0,
+                "ic_mean": round_stat(ic_mean, 6),
+                "ic_std": round_stat(ic_std, 6),
+                "significant": t_stat is not None and t_stat > 2.0,
             }
         else:
-            results[h] = {"ic_mean": 0.0, "ic_std": 0.0, "significant": False}
+            results[h] = {"ic_mean": None, "ic_std": None, "significant": False}
 
     return results
 

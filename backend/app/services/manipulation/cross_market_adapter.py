@@ -24,9 +24,13 @@ class CrossMarketSnapshot:
     liquidation_24h_long: float = 0.0     # USD value
     liquidation_24h_short: float = 0.0
     data_quality: float = 0.85
+    # Fields the producer never published for this instant; they keep their numeric defaults but
+    # must not be read as measurements.
+    unmeasured: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
+            "timestamp": self.timestamp,
             "spot_price": self.spot_price,
             "perpetual_price": self.perpetual_price,
             "basis": self.basis,
@@ -40,6 +44,7 @@ class CrossMarketSnapshot:
             "liquidation_24h_long": self.liquidation_24h_long,
             "liquidation_24h_short": self.liquidation_24h_short,
             "data_quality": self.data_quality,
+            "unmeasured": list(self.unmeasured),
         }
 
 

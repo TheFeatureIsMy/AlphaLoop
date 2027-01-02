@@ -13,7 +13,8 @@ import { ObsidianDrawer } from "@/components/shell/ObsidianDrawer";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { api } from "@/lib/api";
-import { formatExitReasonCn, formatPrice } from "@/lib/format";
+import { formatExitReasonCn, formatPrice, formatSignedCurrency, formatSignedPct, signedTone } from "@/lib/format";
+import { currencyPrefixForSymbol } from "@/lib/market";
 import { useTheme } from "@/theme/ThemeProvider";
 import { cn } from "@/lib/utils";
 
@@ -144,12 +145,15 @@ export function TradeReplayDrawer({
   const entryPrice = Number(trade?.open_price ?? trade?.open_rate ?? NaN);
   const exitPrice = Number(trade?.close_price ?? trade?.close_rate ?? NaN);
   const hasPrices = Number.isFinite(entryPrice) && entryPrice > 0;
-  const stopPrice = hasPrices ? entryPrice * (1 - Math.abs(stopLossPct) / 100) : NaN;
+  const isShort = String(trade?.side ?? "long").toLowerCase().includes("short");
+  const sideLabel = isShort ? "做空" : "做多";
+  // A short loses when price rises, so its hard stop sits above the entry; a long stop sits below.
+  const stopPrice = hasPrices
+    ? entryPrice * (isShort ? 1 + Math.abs(stopLossPct) / 100 : 1 - Math.abs(stopLossPct) / 100)
+    : NaN;
   const profitPct = trade?.profit_pct != null ? Number(trade.profit_pct) : null;
   const profitAbs = trade?.profit != null ? Number(trade.profit) : null;
   const isWin = (profitPct ?? profitAbs ?? 0) >= 0;
-  const isShort = String(trade?.side ?? "long").toLowerCase().includes("short");
-  const sideLabel = isShort ? "做空" : "做多";
 
   const { candles, markers, priceLines, inCandleRange } = useMemo(() => {
     const list = candlesQ.data?.candles ?? [];
@@ -166,28 +170,25 @@ export function TradeReplayDrawer({
     if (Number.isFinite(entryPrice) && entryPrice > 0) {
       lines.push({
         price: entryPrice,
-        title: `买入 ${formatPrice(entryPrice, symbol, { withPrefix: false })}`,
+        title: `${isShort ? "卖出" : "买入"} ${formatPrice(entryPrice, symbol, { withPrefix: false })}`,
         color: accentHex,
         dashed: true,
-        hidePaneTitle: true,
       });
     }
     if (Number.isFinite(exitPrice) && exitPrice > 0) {
       lines.push({
         price: exitPrice,
-        title: `卖出 ${formatPrice(exitPrice, symbol, { withPrefix: false })}`,
+        title: `${isShort ? "买入" : "卖出"} ${formatPrice(exitPrice, symbol, { withPrefix: false })}`,
         color: exitColor,
         dashed: false,
-        hidePaneTitle: true,
       });
     }
     if (Number.isFinite(stopPrice) && stopPrice > 0) {
       lines.push({
         price: stopPrice,
-        title: `止损线 -${stopLossPct}% (${formatPrice(stopPrice, symbol, { withPrefix: false })})`,
+        title: `止损线 ${isShort ? "+" : "-"}${stopLossPct}% (${formatPrice(stopPrice, symbol, { withPrefix: false })})`,
         color: warnHex,
         dashed: true,
-        hidePaneTitle: true,
       });
     }
 
@@ -208,26 +209,32 @@ export function TradeReplayDrawer({
       const snappedOpen = snapToNearestCandle(list, openSec);
       const snappedClose = snapToNearestCandle(list, closeSec);
       if (snappedOpen != null) {
+        // Opening a short is a sell and closing it is a buy, so both markers follow the trade's
+        // own side instead of the long-side 买 / 卖 pair.
         mk.push({
           time: snappedOpen,
-          position: "belowBar",
+          position: isShort ? "aboveBar" : "belowBar",
           color: accentHex,
-          shape: "arrowUp",
+          shape: isShort ? "arrowDown" : "arrowUp",
           text: Number.isFinite(entryPrice)
-            ? `买 ${formatPrice(entryPrice, symbol, { withPrefix: false })}`
-            : "买",
+            ? `${isShort ? "卖" : "买"} ${formatPrice(entryPrice, symbol, { withPrefix: false })}`
+            : isShort
+              ? "卖"
+              : "买",
         });
       }
       if (snappedClose != null) {
         mk.push({
           time: snappedClose,
-          position: "aboveBar",
+          position: isShort ? "belowBar" : "aboveBar",
           color: exitColor,
-          shape: "arrowDown",
+          shape: isShort ? "arrowUp" : "arrowDown",
           text:
             profitPct != null
-              ? `卖 ${profitPct >= 0 ? "+" : ""}${profitPct.toFixed(1)}%`
-              : "卖",
+              ? `${isShort ? "买" : "卖"} ${formatSignedPct(profitPct, 1)}`
+              : isShort
+                ? "买"
+                : "卖",
         });
       }
     }
@@ -243,6 +250,7 @@ export function TradeReplayDrawer({
     stopPrice,
     stopLossPct,
     isWin,
+    isShort,
     profitPct,
     symbol,
     palette,
@@ -319,12 +327,21 @@ export function TradeReplayDrawer({
           {/* 4 Key Trade Metrics */}
           <div className="grid grid-cols-2 divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface/50 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             <div className="px-4 py-3">
-              <div className="text-[11px] text-text-3">单笔收益率</div>
-              <div className={cn("tnum mt-1 font-display text-[19px] font-bold", isWin ? "text-bull" : "text-bear")}>
+              <div className="text-[11px] text-text-3">{profitPct != null ? "单笔收益率" : "单笔盈亏"}</div>
+              <div
+                className={cn(
+                  "tnum mt-1 font-display text-[19px] font-bold",
+                  signedTone(profitPct ?? profitAbs, 2) === "bull"
+                    ? "text-bull"
+                    : signedTone(profitPct ?? profitAbs, 2) === "bear"
+                      ? "text-bear"
+                      : "text-text-2"
+                )}
+              >
                 {profitPct != null
-                  ? `${profitPct >= 0 ? "+" : ""}${profitPct.toFixed(2)}%`
+                  ? formatSignedPct(profitPct, 2)
                   : profitAbs != null
-                    ? `${profitAbs >= 0 ? "+" : ""}${profitAbs.toFixed(2)}`
+                    ? formatSignedCurrency(profitAbs, currencyPrefixForSymbol(symbol))
                     : "—"}
               </div>
             </div>
@@ -357,13 +374,14 @@ export function TradeReplayDrawer({
               </div>
               <div className="flex items-center gap-3 text-[11px] text-text-3">
                 <span className="inline-flex items-center gap-1">
-                  <span className="size-2 rounded-full bg-accent" /> 买入线
+                  <span className="size-2 rounded-full bg-accent" /> {isShort ? "卖出线" : "买入线"}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className={cn("size-2 rounded-full", isWin ? "bg-bull" : "bg-bear")} /> 卖出线
+                  <span className={cn("size-2 rounded-full", isWin ? "bg-bull" : "bg-bear")} /> {isShort ? "买入线" : "卖出线"}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="size-2 rounded-full bg-warn" /> 硬止损 (-{stopLossPct}%)
+                  <span className="size-2 rounded-full bg-warn" /> 硬止损 ({isShort ? "+" : "-"}
+                  {stopLossPct}%)
                 </span>
               </div>
             </div>
@@ -386,7 +404,7 @@ export function TradeReplayDrawer({
                   </VoltButton>
                 </div>
               ) : candles.length >= 2 ? (
-                <DeskChart candles={candles} markers={markers} priceLines={priceLines} volume />
+                <DeskChart candles={candles} markers={markers} priceLines={priceLines} volume seriesKey={symbol} />
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
                   <ShieldAlert className="size-5 text-text-3" />
@@ -427,9 +445,22 @@ export function TradeReplayDrawer({
                 <div className="tnum mt-1 font-mono text-[12.5px] font-semibold text-text">
                   {formatDateTime(closeTimeRaw)}
                 </div>
-                <div className={cn("tnum mt-0.5 font-mono text-[12px] font-semibold", isWin ? "text-bull" : "text-bear")}>
+                <div
+                  className={cn(
+                    "tnum mt-0.5 font-mono text-[12px] font-semibold",
+                    profitAbs == null
+                      ? "text-text"
+                      : signedTone(profitAbs, 2) === "bull"
+                        ? "text-bull"
+                        : signedTone(profitAbs, 2) === "bear"
+                          ? "text-bear"
+                          : "text-text-2"
+                  )}
+                >
                   出场价 {Number.isFinite(exitPrice) ? formatPrice(exitPrice, symbol) : "—"}
-                  {profitAbs != null ? ` · 盈亏 ${profitAbs >= 0 ? "+" : ""}${profitAbs.toFixed(2)}` : ""}
+                  {profitAbs != null
+                    ? ` · 盈亏 ${formatSignedCurrency(profitAbs, currencyPrefixForSymbol(symbol))}`
+                    : ""}
                 </div>
               </div>
             </div>

@@ -1,39 +1,49 @@
 import SwiftUI
 
-/// Matte OLED ambient backdrop with pure matte surfaces.
+/// Clean achromatic backdrop — zero tinted neon fog.
 struct IOSMatteBackdrop: View {
     let modeAccent: Color
 
     var body: some View {
-        ZStack {
-            Color(hex: "000000")
-            RadialGradient(
-                colors: [modeAccent.opacity(0.07), Color.clear],
-                center: .top,
-                startRadius: 10,
-                endRadius: 520
-            )
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
+        IOSTheme.background
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
     }
 }
 
-struct IOSMatteCardModifier: ViewModifier {
+/// Real native iOS Gaussian blur surface reserved strictly for floating overlays (toasts, sticky docks, sheets).
+struct IOSFrostedChromeModifier: ViewModifier {
+    var cornerRadius: CGFloat = IOSRadius.lg
     var accentBorder: Color? = nil
-    var cornerRadius: CGFloat = IOSRadius.md
     var padding: CGFloat = IOSSpacing.md
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .padding(padding)
-            .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(.ultraThinMaterial, in: shape)
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(
-                        accentBorder.map { $0.opacity(0.45) } ?? IOSTheme.hairline,
-                        lineWidth: accentBorder == nil ? 0.5 : 1
-                    )
+                shape.stroke(accentBorder?.opacity(0.42) ?? IOSTheme.hairline, lineWidth: 0.5)
             )
+            .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
+    }
+}
+
+/// Native iOS frosted chrome on NavigationBar and TabBar.
+struct IOSGlassNavigationChromeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .tabBar)
+    }
+}
+
+/// Native iOS bottom sheet presentation with crisp corner radius & drag indicator.
+struct IOSFrostedSheetModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .presentationBackground(IOSTheme.background)
+            .presentationCornerRadius(28)
+            .presentationDragIndicator(.visible)
     }
 }

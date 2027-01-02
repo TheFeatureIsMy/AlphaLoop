@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { motion } from "motion/react";
 import {
+  Bell,
   LogOut,
   MessageSquarePlus,
   OctagonAlert,
@@ -17,15 +18,17 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api, logout } from "@/lib/api";
 import { useActiveContext, ACCOUNT_MODES, type AccountModeId } from "@/lib/activeContext";
 import { useAppMode } from "@/lib/appMode";
-import { ACCOUNT_BASE_CURRENCY, ACCOUNT_BASE_CURRENCY_CODE } from "@/lib/format";
-import { useCurrentTenant, useCurrentUser, useDashboard, useLiveReadiness } from "@/lib/hooks";
-import { usePaperBrokerAccount } from "@/lib/v3Hooks";
+import { ACCOUNT_BASE_CURRENCY, ACCOUNT_BASE_CURRENCY_CODE, formatSignedCurrency } from "@/lib/format";
+import { useCurrentTenant, useCurrentUser, useGlobalStatus, useLiveReadiness } from "@/lib/hooks";
+import { useActiveAccountEquity, usePaperBrokerAccount } from "@/lib/v3Hooks";
 import { navGroupsForMode } from "@/lib/nav";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import { useToast } from "@/lib/toast";
+import { useDialogFocus } from "@/lib/useDialogFocus";
 import { cn } from "@/lib/utils";
 import { THEME_PALETTE_META, useTheme } from "@/theme/ThemeProvider";
 import { EmergencyStopDialog } from "./EmergencyStopDialog";
+import { NotificationPopover } from "./NotificationPopover";
 import { ObsidianModal } from "./ObsidianModal";
 import { VoltButton } from "./VoltButton";
 
@@ -52,6 +55,8 @@ export function AppSidebar({
   const [showEmergency, setShowEmergency] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const bellRef = useRef<HTMLButtonElement>(null);
   const [fbCategory, setFbCategory] = useState<"idea" | "bug" | "ux">("idea");
   const [fbTitle, setFbTitle] = useState("");
   const [fbContent, setFbContent] = useState("");
@@ -64,11 +69,13 @@ export function AppSidebar({
   const navGroups = navGroupsForMode(appMode);
   const queryClient = useQueryClient();
   const { palette, isCyber, setPalette, cyclePalette } = useTheme();
-  const { data: dashboard } = useDashboard();
   const { data: paperAccount } = usePaperBrokerAccount();
   const { data: readiness } = useLiveReadiness();
   const { data: currentUser } = useCurrentUser();
   const { data: currentTenant } = useCurrentTenant();
+  const { data: globalStatus } = useGlobalStatus();
+  // Same source the notification panel lists, so the dot never claims an alert the panel cannot show.
+  const alertCount = globalStatus?.reason_codes?.length ?? 0;
 
   const submitFeedback = async () => {
     const clean = fbContent.trim();
@@ -111,23 +118,35 @@ export function AppSidebar({
     }
   }, [collapsed]);
 
-  useEffect(() => {
-    if (!mobileOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseMobile();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [mobileOpen, onCloseMobile]);
+  const mobileDrawerRef = useRef<HTMLElement>(null);
+  useDialogFocus(mobileOpen, mobileDrawerRef, onCloseMobile);
 
-  const { passed: passedCount, total: totalCount, pct } = countPassedReadinessChecks(readiness?.checks);
+  const { passed: passedCount, total: totalCount, pct, known: readinessKnown } = countPassedReadinessChecks(readiness?.checks);
   const liveReady = Boolean(readiness?.can_start_live_small);
-  const liveEquity = dashboard?.account?.equity;
-  const isPaperMode = accountMode === "paper";
-  const displayEquity = isPaperMode ? paperAccount?.equity : liveEquity;
+  const { isPaper: isPaperMode, equity: displayEquity } = useActiveAccountEquity();
   const paperTotalPnl = paperAccount?.total_pnl ?? 0;
 
   const swatchColor = (id: string) => (id === "cyber" ? "#00ff9d" : "#d8ff3d");
+
+  const renderBell = (tone: string) => (
+    <button
+      ref={bellRef}
+      type="button"
+      onClick={() => setShowNotifications((v) => !v)}
+      aria-label={alertCount > 0 ? `消息通知，${alertCount} 条系统事件待处理` : "消息通知"}
+      title={alertCount > 0 ? `${alertCount} 条系统事件待处理` : "消息通知"}
+      className={cn(
+        "relative inline-flex shrink-0 items-center justify-center rounded-[8px] border text-text-3 transition-colors hover:text-text",
+        tone,
+        showNotifications && "border-border bg-surface text-text"
+      )}
+    >
+      <Bell className="size-4" />
+      {alertCount > 0 && (
+        <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-bear shadow-[0_0_8px_var(--bear)]" />
+      )}
+    </button>
+  );
 
   const renderContent = (isCollapsed: boolean) => (
     <div className="quant-sidebar flex h-full flex-col font-sans">
@@ -141,7 +160,7 @@ export function AppSidebar({
         <NavLink
           to="/"
           onClick={onCloseMobile}
-          className="flex items-center gap-2.5 no-underline"
+          className="flex min-h-[32px] items-center gap-2.5 no-underline"
           title="AlphaLoop · VOLT Terminal"
         >
           {isCyber ? (
@@ -181,15 +200,18 @@ export function AppSidebar({
         </NavLink>
 
         {!isCollapsed && (
-          <button
-            type="button"
-            onClick={() => setCollapsed(true)}
-            title="收起导航栏"
-            aria-label="收起导航栏"
-            className="hidden size-7 items-center justify-center rounded-[8px] border border-transparent text-text-3 hover:border-border hover:bg-surface hover:text-text lg:inline-flex"
-          >
-            <PanelLeftClose className="size-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {renderBell("size-7 border-transparent hover:border-border hover:bg-surface")}
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              title="收起导航栏"
+              aria-label="收起导航栏"
+              className="hidden size-7 items-center justify-center rounded-[8px] border border-transparent text-text-3 hover:border-border hover:bg-surface hover:text-text lg:inline-flex"
+            >
+              <PanelLeftClose className="size-4" />
+            </button>
+          </div>
         )}
 
         <button
@@ -204,7 +226,7 @@ export function AppSidebar({
 
       {/* Expand Trigger when collapsed */}
       {isCollapsed && (
-        <div className="hidden justify-center pt-2.5 lg:flex">
+        <div className="hidden justify-center gap-1.5 pt-2.5 lg:flex">
           <button
             type="button"
             onClick={() => setCollapsed(false)}
@@ -214,6 +236,7 @@ export function AppSidebar({
           >
             <PanelLeftOpen className="size-4" />
           </button>
+          {renderBell("size-9 border-border bg-card hover:border-border-hover")}
         </div>
       )}
 
@@ -253,7 +276,7 @@ export function AppSidebar({
             type="button"
             onClick={() => setAppMode(appMode === "lite" ? "pro" : "lite")}
             title={appMode === "lite" ? "当前 Lite 极简版，点击切至 Pro 专业版" : "当前 Pro 专业版，点击切回 Lite 极简版"}
-            className="rounded-[6px] border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-text"
+            className="h-7 rounded-[6px] border border-border bg-surface px-2 font-mono text-[10px] font-bold text-accent-text"
           >
             {appMode === "lite" ? "LITE" : "PRO"}
           </button>
@@ -340,6 +363,8 @@ export function AppSidebar({
                   ? "模拟账本权益"
                   : accountMode === "broker_demo"
                   ? "券商模拟账户"
+                  : !readinessKnown
+                  ? "准入未确认"
                   : liveReady
                   ? "实盘就绪"
                   : "实盘准入中"}
@@ -347,11 +372,13 @@ export function AppSidebar({
               <span className="tnum rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[11px] font-bold text-accent-text">
                 {isPaperMode
                   ? `${paperAccount?.open_count ?? 0}仓·${paperAccount?.pending_count ?? 0}挂`
-                  : `${passedCount}/${totalCount}`}
+                  : readinessKnown
+                    ? `${passedCount}/${totalCount}`
+                    : "—"}
               </span>
             </div>
             <div className="tnum mt-1.5 flex items-baseline gap-1.5 font-display text-[19px] font-extrabold tracking-tight text-text">
-              {displayEquity != null && displayEquity > 0 ? (
+              {displayEquity != null ? (
                 <>
                   <span>
                     {ACCOUNT_BASE_CURRENCY}
@@ -362,7 +389,7 @@ export function AppSidebar({
                   </span>
                 </>
               ) : isPaperMode ? (
-                "$100,000.00"
+                "—"
               ) : liveReady ? (
                 "可小仓实盘"
               ) : (
@@ -374,13 +401,18 @@ export function AppSidebar({
                 <span className="text-text-3">
                   可用 ${paperAccount.cash.toLocaleString(undefined, { maximumFractionDigits: 0 })}
                 </span>
-                <span className={cn("tnum font-semibold", paperTotalPnl >= 0 ? "text-bull" : "text-bear")}>
-                  {paperTotalPnl >= 0 ? "+" : ""}${paperTotalPnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                <span
+                  className={cn(
+                    "tnum font-semibold",
+                    paperTotalPnl > 0 ? "text-bull" : paperTotalPnl < 0 ? "text-bear" : "text-text-3"
+                  )}
+                >
+                  盈亏 {formatSignedCurrency(paperTotalPnl)}
                 </span>
               </div>
             ) : (
               <div className="volt-bar mt-2">
-                <i className="volt-bar-fill" style={{ width: `${Math.max(4, pct)}%` }} />
+                <i className="volt-bar-fill" style={{ width: `${readinessKnown ? Math.max(4, pct) : 0}%` }} />
               </div>
             )}
           </button>
@@ -388,8 +420,8 @@ export function AppSidebar({
           <button
             type="button"
             onClick={onOpenIgnition}
-            title={`实盘准入 ${passedCount}/${totalCount}`}
-            aria-label={`实盘准入 ${passedCount}/${totalCount}`}
+            title={`实盘准入 ${readinessKnown ? `${passedCount}/${totalCount}` : "未确认"}`}
+            aria-label={`实盘准入 ${readinessKnown ? `${passedCount}/${totalCount}` : "未确认"}`}
             className="mx-auto flex size-10 items-center justify-center rounded-[10px] border border-border bg-card text-accent-text hover:border-accent/50"
           >
             <ShieldCheck className="size-4" />
@@ -414,7 +446,7 @@ export function AppSidebar({
                     onClick={() => setAccountMode(m)}
                     title={info.description}
                     className={cn(
-                      "rounded-[6px] py-1 font-mono text-[10px] font-semibold transition",
+                      "h-7 rounded-[6px] font-mono text-[10px] font-semibold transition",
                       active
                         ? m === "live"
                           ? "bg-danger text-white"
@@ -470,25 +502,31 @@ export function AppSidebar({
                   <User className="size-3" />
                 </span>
                 <div className="min-w-0 leading-tight">
-                  <div className="truncate text-[11.5px] font-semibold text-text">
+                  <div
+                    className="truncate text-[11.5px] font-semibold text-text"
+                    title={currentUser?.username ?? "已登录终端"}
+                  >
                     {currentUser?.username ?? "已登录终端"}
                   </div>
                   {currentTenant?.name && currentTenant.name !== currentUser?.username && (
-                    <div className="truncate font-mono text-[11px] text-text-3">
+                    <div
+                      className="truncate font-mono text-[11px] text-text-3"
+                      title={currentTenant.name}
+                    >
                       {currentTenant.name}
                     </div>
                   )}
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setFeedbackOpen(true)}
                   title="提建议 / 报 Bug"
                   aria-label="提建议 / 报 Bug"
-                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors hover:bg-surface hover:text-accent-text"
+                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors hover:bg-surface hover:text-accent-text"
                 >
-                  <MessageSquarePlus className="size-3.5" />
+                  <MessageSquarePlus className="size-4" />
                 </button>
                 <button
                   type="button"
@@ -496,14 +534,20 @@ export function AppSidebar({
                   onClick={handleLogout}
                   title="退出登录"
                   aria-label="退出登录"
-                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors hover:bg-surface hover:text-bear disabled:opacity-45"
+                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors hover:bg-surface hover:text-bear disabled:opacity-45"
                 >
-                  <LogOut className="size-3.5" />
+                  <LogOut className="size-4" />
                 </button>
               </div>
             </div>
           </div>
         ) : null}
+
+        {/* AI 管家 launcher is portalled here, so the shell lays it out and it can never cover page data */}
+        <div
+          data-copilot-dock
+          className={cn(isCollapsed ? "mx-auto size-9" : "h-9 w-full")}
+        />
 
         {/* Quick Utilities: Search, Theme Cycle (collapsed), VOLT Emergency Stop */}
         <div
@@ -597,9 +641,11 @@ export function AppSidebar({
             aria-hidden="true"
           />
           <aside
+            ref={mobileDrawerRef}
             role="dialog"
             aria-modal="true"
             aria-label="主导航菜单"
+            tabIndex={-1}
             className="relative z-10 h-full w-[248px] border-r border-border shadow-modal"
           >
             {renderContent(false)}
@@ -608,6 +654,10 @@ export function AppSidebar({
       )}
 
       {showEmergency && <EmergencyStopDialog onClose={() => setShowEmergency(false)} />}
+
+      {showNotifications && (
+        <NotificationPopover anchor={bellRef.current} onClose={() => setShowNotifications(false)} />
+      )}
 
       {feedbackOpen && (
         <ObsidianModal

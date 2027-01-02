@@ -11,8 +11,9 @@ class _FakeReconService:
     def __init__(self, *args, **kwargs):
         self.run_id = None
 
-    def run_reconciliation(self, run_id=None):
+    def run_reconciliation(self, run_id=None, tenant_id=None):
         self.run_id = run_id
+        self.tenant_id = tenant_id
         return {"affected": 1}
 
 

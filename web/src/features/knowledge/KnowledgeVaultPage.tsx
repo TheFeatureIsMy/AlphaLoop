@@ -34,6 +34,7 @@ import {
 import { EmptyState } from "@/components/shell/EmptyState";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { api } from "@/lib/api";
+import { useDialogFocus } from "@/lib/useDialogFocus";
 import {
   useCreateRagNote,
   useDeleteRagDocument,
@@ -127,6 +128,8 @@ export default function KnowledgeVaultPage() {
 
   // Quick Switcher (Cmd+O)
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(switcherOpen, switcherRef, () => setSwitcherOpen(false));
 
   // Live Markdown Editor state
   const [editTitle, setEditTitle] = useState("");
@@ -355,6 +358,7 @@ export default function KnowledgeVaultPage() {
   };
 
   const totalDocs = docs?.length ?? 0;
+  const totalDocsLabel = isLoading ? "—" : String(totalDocs);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
@@ -379,8 +383,8 @@ export default function KnowledgeVaultPage() {
       />
 
       {/* 1. Obsidian-Style Top Bar */}
-      <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 px-4 lg:px-5">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="quant-topbar @container sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-4 lg:px-5">
+        <div className="flex shrink-0 items-center gap-2.5">
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("alphaloop:open-mobile-nav"))}
@@ -395,24 +399,24 @@ export default function KnowledgeVaultPage() {
               投研知识库
             </h1>
           </div>
-          <span className="hidden rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-text-3 sm:inline">
-            Vault · {totalDocs} 篇
+          <span className="hidden shrink-0 rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-text-3 2xl:inline">
+            Vault · {totalDocsLabel} 篇
           </span>
 
           <button
             type="button"
             onClick={() => setSwitcherOpen(true)}
-            className="hidden items-center gap-2 rounded-[8px] border border-border bg-surface/70 px-2.5 py-1 text-[12px] text-text-3 transition hover:border-accent/45 hover:text-text md:inline-flex"
+            className="hidden shrink-0 items-center gap-2 rounded-[8px] border border-border bg-surface/70 px-2.5 py-1 text-[12px] text-text-3 transition hover:border-accent/45 hover:text-text md:inline-flex"
             title="快速切换笔记 / 研报 (Cmd+O)"
           >
             <Search className="size-3.5" />
-            <span>快速跳转…</span>
+            <span className="whitespace-nowrap">快速跳转…</span>
             <kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px]">⌘O</kbd>
           </button>
         </div>
 
         {/* Center Stage Mode Switcher */}
-        <div className="inline-flex items-center rounded-[9px] border border-border bg-surface p-0.5 text-[12px]">
+        <div className="order-3 inline-flex w-full items-center rounded-[9px] border border-border bg-surface p-0.5 text-[12px] @min-[820px]:order-none @min-[820px]:w-auto">
           {[
             { id: "vault" as const, label: "笔记与研报", icon: BookOpen },
             { id: "graph" as const, label: "星云图谱", icon: Network },
@@ -425,19 +429,19 @@ export default function KnowledgeVaultPage() {
                 type="button"
                 onClick={() => setStageMode(item.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium transition",
+                  "inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 font-medium transition @max-[819px]:flex-1 @max-[819px]:justify-center",
                   stageMode === item.id ? "bg-card text-text shadow-sm" : "text-text-2 hover:text-text"
                 )}
               >
                 <Icon className="size-3.5" />
-                <span className="hidden sm:inline">{item.label}</span>
+                <span className="hidden whitespace-nowrap sm:inline">{item.label}</span>
               </button>
             );
           })}
         </div>
 
         {/* Right Vault Actions */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -447,7 +451,7 @@ export default function KnowledgeVaultPage() {
             className="inline-flex items-center gap-1 rounded-[8px] bg-accent px-2.5 py-1.5 text-[12px] font-semibold text-on-accent transition hover:bg-accent-light"
           >
             <FilePlus2 className="size-3.5" />
-            <span className="hidden md:inline">新建笔记</span>
+            <span className="hidden whitespace-nowrap md:inline">新建笔记</span>
           </button>
           <button
             type="button"
@@ -457,7 +461,7 @@ export default function KnowledgeVaultPage() {
             title="上传 .md / .html / .pdf / .txt"
           >
             <Upload className="size-3.5" />
-            <span className="hidden xl:inline">{uploadDoc.isPending ? "索引中…" : "导入"}</span>
+            <span className="hidden whitespace-nowrap xl:inline">{uploadDoc.isPending ? "索引中…" : "导入"}</span>
           </button>
           <button
             type="button"
@@ -478,7 +482,7 @@ export default function KnowledgeVaultPage() {
             title="同步最近投研结论到知识库"
           >
             <RefreshCw className={cn("size-3.5", syncReflections.isPending && "animate-spin")} />
-            <span className="hidden xl:inline">同步复盘</span>
+            <span className="hidden whitespace-nowrap xl:inline">同步复盘</span>
           </button>
           <button
             type="button"
@@ -488,7 +492,7 @@ export default function KnowledgeVaultPage() {
             title="打包导出为标准 Obsidian Vault (.zip)"
           >
             <Package className="size-3.5" />
-            <span className="hidden xl:inline">{exportingVault ? "打包中…" : "导出 Vault"}</span>
+            <span className="hidden whitespace-nowrap xl:inline">{exportingVault ? "打包中…" : "导出 Vault"}</span>
           </button>
           {stageMode === "vault" && (
             <button
@@ -521,7 +525,7 @@ export default function KnowledgeVaultPage() {
                 leftTab === "files" ? "bg-surface text-text" : "text-text-3 hover:text-text-2"
               )}
             >
-              文件树 ({totalDocs})
+              文件树 ({totalDocsLabel})
             </button>
             <button
               type="button"
@@ -904,7 +908,7 @@ export default function KnowledgeVaultPage() {
                     <EmptyState
                       icon={<BookOpen />}
                       title="打开一篇研报或新建笔记"
-                      description="按 ⌘O 快速搜索并跳转，或在左侧文件树选择文档；所有归档研报均支持同页样式 HTML 与 Markdown 双视图。"
+                      description="按 ⌘O 快速搜索并跳转，或在文件树中选择文档；所有归档研报均支持同页样式 HTML 与 Markdown 双视图。"
                     />
                   </div>
                 ) : detailLoading ? (
@@ -1165,7 +1169,7 @@ export default function KnowledgeVaultPage() {
                   <button
                     type="button"
                     onClick={() => setStageMode("graph")}
-                    className="font-mono text-[10.5px] text-accent-text hover:underline"
+                    className="inline-flex min-h-[24px] items-center px-1 font-mono text-[10.5px] text-accent-text hover:underline"
                   >
                     全图 →
                   </button>
@@ -1271,6 +1275,11 @@ export default function KnowledgeVaultPage() {
           onClick={() => setSwitcherOpen(false)}
         >
           <div
+            ref={switcherRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="知识库快速切换"
+            tabIndex={-1}
             className="w-full max-w-[540px] overflow-hidden rounded-2xl border border-border-hover bg-popover shadow-modal"
             onClick={(e) => e.stopPropagation()}
           >

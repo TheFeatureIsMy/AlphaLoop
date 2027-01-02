@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef } from 'react'
+import { useEffect, useCallback } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import type { Node, Edge } from '@xyflow/react'
 import { setBridgeHandler, sendToSwift } from '../bridge'
@@ -10,23 +10,54 @@ interface UseBridgeParams {
   setNodes: Dispatch<SetStateAction<Node[]>>
   setEdges: Dispatch<SetStateAction<Edge[]>>
   setValidation: (report: ValidationReport | null) => void
+  /** Always-current graph refs owned by the canvas, so validate/save never read a debounced snapshot. */
+  nodesRef: { current: Node[] }
+  edgesRef: { current: Edge[] }
   onReadOnlyChange?: (readOnly: boolean) => void
+  onLoadError?: (message: string | null) => void
+  /** Called with the nodes of a package or graph that was successfully loaded. */
+  onLoaded?: (nodes: Node[]) => void
 }
 
-export function useCanvasBridge({ setNodes, setEdges, setValidation, onReadOnlyChange }: UseBridgeParams) {
-  const nodesRef = useRef<Node[]>([])
-  const edgesRef = useRef<Edge[]>([])
+export function useCanvasBridge({
+  setNodes, setEdges, setValidation, nodesRef, edgesRef, onReadOnlyChange, onLoadError, onLoaded,
+}: UseBridgeParams) {
+  const notifyGraphChanged = useCallback((nodes: Node[], edges: Edge[]) => {
+    nodesRef.current = nodes
+    edgesRef.current = edges
+    const result = graphToDsl(nodes, edges)
+    sendToSwift({
+      type: 'graphChanged',
+      payload: {
+        dsl: result.dsl,
+        graphState: JSON.stringify({ nodes, edges }),
+      },
+    })
+  }, [nodesRef, edgesRef])
 
   const handleMessage = useCallback((msg: SwiftToReactMessage) => {
     switch (msg.type) {
       case 'loadDSL': {
-        const dsl = msg.payload.dsl as AnyRulePackageDSL
-        const { nodes, edges } = dslToGraph(dsl)
-        setNodes(nodes)
-        setEdges(edges)
-        nodesRef.current = nodes
-        edgesRef.current = edges
-        setValidation(null)
+        try {
+          const { nodes, edges } = dslToGraph(msg.payload.dsl as AnyRulePackageDSL)
+          setNodes(nodes)
+          setEdges(edges)
+          setValidation(null)
+          onLoadError?.(null)
+          onLoaded?.(nodes)
+        } catch (e) {
+          // Keep the current graph: replacing it with a partial one would silently
+          // drop the strategy the host just asked us to edit.
+          const message = e instanceof Error ? e.message : String(e)
+          onLoadError?.(`策略加载失败：${message}`)
+          sendToSwift({
+            type: 'graphChanged',
+            payload: {
+              dsl: null,
+              graphState: JSON.stringify({ nodes: nodesRef.current, edges: edgesRef.current }),
+            },
+          })
+        }
         break
       }
       case 'loadGraph': {
@@ -34,9 +65,8 @@ export function useCanvasBridge({ setNodes, setEdges, setValidation, onReadOnlyC
         const edges = msg.payload.edges as Edge[]
         setNodes(nodes)
         setEdges(edges)
-        nodesRef.current = nodes
-        edgesRef.current = edges
         setValidation(null)
+        onLoaded?.(nodes)
         break
       }
       case 'validationResult': {
@@ -48,12 +78,25 @@ export function useCanvasBridge({ setNodes, setEdges, setValidation, onReadOnlyC
         break
       }
       case 'updateNodeData': {
-        setNodes(ns => ns.map(n => n.id === msg.nodeId ? { ...n, data: msg.data } : n))
+        // Shallow merge: the host sends the fields it edits, and keys it does not
+        // know about (sourceDsl / sourceRule) must survive. An explicit
+        // `undefined` clears a field.
+        const target = nodesRef.current.find(n => n.id === msg.nodeId)
+        if (!target) break
+        const merged: Record<string, unknown> = { ...(target.data as Record<string, unknown>) }
+        for (const [k, v] of Object.entries(msg.data)) {
+          if (v === undefined) delete merged[k]
+          else merged[k] = v
+        }
+        const next = nodesRef.current.map(n => (n.id === msg.nodeId ? { ...n, data: merged } : n))
+        setNodes(next)
+        // The host keeps `lastDSL` from this event, so an edit it made itself must
+        // be reported or a later save would persist the pre-edit package.
+        notifyGraphChanged(next, edgesRef.current)
         break
       }
       case 'mtfGuardStateUpdate': {
         const { guardId, state, reasonCodes } = msg.payload
-        // Update all edges whose data.guardId matches
         const updatedEdges = edgesRef.current.map(edge => {
           const edgeData = edge.data as Record<string, unknown> | undefined
           if (edge.type === 'mtfGuard' && edgeData?.guardId === guardId) {
@@ -68,30 +111,16 @@ export function useCanvasBridge({ setNodes, setEdges, setValidation, onReadOnlyC
           }
           return edge
         })
-        edgesRef.current = updatedEdges
         setEdges(updatedEdges)
         break
       }
     }
-  }, [setNodes, setEdges, setValidation, onReadOnlyChange])
+  }, [setNodes, setEdges, setValidation, nodesRef, edgesRef, onReadOnlyChange, onLoadError, onLoaded, notifyGraphChanged])
 
   useEffect(() => {
     setBridgeHandler(handleMessage)
     sendToSwift({ type: 'canvasReady' })
   }, [handleMessage])
-
-  const notifyGraphChanged = useCallback((nodes: Node[], edges: Edge[]) => {
-    nodesRef.current = nodes
-    edgesRef.current = edges
-    const result = graphToDsl(nodes, edges)
-    sendToSwift({
-      type: 'graphChanged',
-      payload: {
-        dsl: result.dsl,
-        graphState: JSON.stringify({ nodes, edges }),
-      },
-    })
-  }, [])
 
   const requestValidation = useCallback(() => {
     const result = graphToDsl(nodesRef.current, edgesRef.current)
@@ -99,7 +128,7 @@ export function useCanvasBridge({ setNodes, setEdges, setValidation, onReadOnlyC
       sendToSwift({ type: 'requestValidation', payload: { dsl: result.dsl } })
     }
     return result
-  }, [])
+  }, [nodesRef, edgesRef])
 
   const requestSaveVersion = useCallback(() => {
     const result = graphToDsl(nodesRef.current, edgesRef.current)
@@ -107,7 +136,7 @@ export function useCanvasBridge({ setNodes, setEdges, setValidation, onReadOnlyC
       sendToSwift({ type: 'requestSaveVersion', payload: { dsl: result.dsl } })
     }
     return result
-  }, [])
+  }, [nodesRef, edgesRef])
 
   return { notifyGraphChanged, requestValidation, requestSaveVersion }
 }

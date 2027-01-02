@@ -1,27 +1,33 @@
 import SwiftUI
 
+/// Tab 3: Risk Shield — Apple Health / Security Clarity.
+/// - Zero arcade 88 progress ring, zero raw float dumps, zero raw English reason codes
+/// - Human-readable guard water-levels, clean hairline rules table, unified 21-day PnL review
+/// - Physical CoreHaptics Slide-to-Emergency-Stop lever at bottom
 struct IOSShieldView: View {
     @Bindable var env: IOSAppEnvironment
     @State private var vm: ShieldViewModel
     @State private var showEmergencyConfirm = false
+    @State private var showBarChart = false
 
     init(env: IOSAppEnvironment) {
         self.env = env
         _vm = State(initialValue: ShieldViewModel(env: env))
     }
 
+    private var warningGuardCount: Int {
+        vm.guards.filter { guardStatusColor($0.status) != IOSTheme.riskSafe }.count
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: IOSSpacing.md) {
-                IOSAccountModeStrip(mode: env.accountMode) { target in
-                    env.switchAccountMode(to: target)
-                }
-
+            VStack(alignment: .leading, spacing: 0) {
                 banners
-                safetyControlsCard
+                firewallStatusCard
 
                 if vm.isInitialLoading {
                     IOSSkeletonRows(count: 4)
+                        .padding(.top, IOSSpacing.sm)
                 } else {
                     if !vm.activeLocks.isEmpty {
                         activeLocksSection
@@ -30,18 +36,35 @@ struct IOSShieldView: View {
                         guardsSection
                     }
                     if let rules = vm.riskRules {
-                        rulesCard(rules)
+                        rulesSection(rules)
                     }
                     journalSection
                 }
             }
             .padding(.horizontal, IOSSpacing.md)
-            .padding(.top, IOSSpacing.sm)
-            .padding(.bottom, IOSSpacing.xl)
+            .padding(.bottom, 28)
         }
-        .iosPageBackground()
+        .background(IOSTheme.background)
+        .iosGlassNavigationChrome()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !vm.isInitialLoading {
+                emergencyVaultSection
+                    .padding(.horizontal, IOSSpacing.md)
+                    .padding(.top, 10)
+                    .padding(.bottom, 18)
+                    .background(IOSTheme.background)
+                    .overlay(alignment: .top) { IOSHairlineDivider() }
+            }
+        }
         .navigationTitle(L10n.IOS.tabShield)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                IOSChannelNavPill(mode: env.accountMode) { target in
+                    env.switchAccountMode(to: target)
+                }
+            }
+        }
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
             await vm.runLifecycle(client: env.client, accountMode: env.accountMode)
         }
@@ -68,39 +91,38 @@ struct IOSShieldView: View {
         }
     }
 
+    // MARK: - Banners
+
     @ViewBuilder
     private var banners: some View {
-        if vm.isEmergencyLocked {
-            IOSStatusBanner(message: L10n.IOS.emergencyLocked, kind: .error)
-        }
-        if vm.isManualBlocked {
-            IOSStatusBanner(
-                message: L10n.zh("禁止新开仓已生效 · 已有持仓平仓不受影响", en: "Manual entry block active · existing positions can still be closed"),
-                kind: .warning
-            )
-        }
-        if let loadError = vm.loadError {
-            IOSStatusBanner(
-                message: loadError,
-                kind: .error,
-                onRetry: { Task { await vm.refresh(force: true) } }
-            )
-        }
-        ForEach(swrErrorKeys, id: \.self) { key in
-            if let msg = vm.sectionErrors[key] {
+        VStack(spacing: IOSSpacing.xs) {
+            if vm.isEmergencyLocked {
+                IOSStatusBanner(message: L10n.IOS.emergencyLocked, kind: .error)
+            }
+            if let loadError = vm.loadError {
                 IOSStatusBanner(
-                    message: "\(msg) · \(L10n.IOS.staleDataMessage)",
-                    kind: .warning,
+                    message: loadError,
+                    kind: .error,
                     onRetry: { Task { await vm.refresh(force: true) } }
                 )
             }
+            ForEach(swrErrorKeys, id: \.self) { key in
+                if let msg = vm.sectionErrors[key] {
+                    IOSStatusBanner(
+                        message: "\(msg) · \(L10n.IOS.staleDataMessage)",
+                        kind: .warning,
+                        onRetry: { Task { await vm.refresh(force: true) } }
+                    )
+                }
+            }
+            if let actionError = vm.actionError, !actionError.isEmpty {
+                IOSStatusBanner(message: actionError, kind: .error, onDismiss: { vm.actionError = nil })
+            }
+            if let status = vm.statusMessage, !status.isEmpty {
+                IOSStatusBanner(message: status, kind: .success, onDismiss: { vm.statusMessage = nil })
+            }
         }
-        if let actionError = vm.actionError, !actionError.isEmpty {
-            IOSStatusBanner(message: actionError, kind: .error, onDismiss: { vm.actionError = nil })
-        }
-        if let status = vm.statusMessage, !status.isEmpty {
-            IOSStatusBanner(message: status, kind: .success, onDismiss: { vm.statusMessage = nil })
-        }
+        .padding(.bottom, (vm.isEmergencyLocked || vm.loadError != nil || vm.actionError != nil || vm.statusMessage != nil) ? IOSSpacing.sm : 0)
     }
 
     private var swrErrorKeys: [String] {
@@ -109,18 +131,47 @@ struct IOSShieldView: View {
         }.sorted()
     }
 
-    private var safetyControlsCard: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.md) {
-            HStack {
-                IOSSectionLabel(text: L10n.IOS.riskState)
-                Spacer()
-                if vm.isRiskActionBusy {
-                    ProgressView().tint(IOSTheme.accent)
-                }
-                IOSBadge(
-                    text: (vm.riskOverview?.state ?? "normal").uppercased(),
-                    color: (vm.isEmergencyLocked || vm.isManualBlocked) ? IOSTheme.riskDanger : IOSTheme.riskSafe
-                )
+    // MARK: - Apple Security Status Summary Card (Zero Decorative Progress Ring)
+
+    private var firewallStatusCard: some View {
+        let statusTitle: String = {
+            if vm.isEmergencyLocked { return L10n.zh("全局熔断已锁定", en: "Emergency Lock Active") }
+            if vm.isManualBlocked { return L10n.zh("已暂停新开仓", en: "New Entries Paused") }
+            return L10n.zh("防线运行正常", en: "All Guards Healthy")
+        }()
+
+        let statusSubtitle: String = {
+            if vm.isEmergencyLocked {
+                return L10n.zh("全部策略已停机并锁定新开仓，需人工复核后解除。", en: "All strategies halted and entries locked until manual review.")
+            }
+            if vm.isManualBlocked {
+                return L10n.zh("已拦截所有新开仓指令，已有持仓平仓与撤单不受影响。", en: "New entries blocked; position exits and cancels remain available.")
+            }
+            if warningGuardCount > 0 {
+                return L10n.zh("全部风控门禁在线，有 \(warningGuardCount) 项指标接近警戒区间。", en: "Guards online; \(warningGuardCount) metric approaching warning threshold.")
+            }
+            return L10n.zh("全部风控阈值处于安全区间，自动执行门禁实时巡检中。", en: "All thresholds within safe limits; execution gates patrolling live.")
+        }()
+
+        let badgeColor: Color = vm.isEmergencyLocked ? IOSTheme.riskDanger : ((vm.isManualBlocked || warningGuardCount > 0) ? IOSTheme.warning : IOSTheme.textSecondary)
+
+        let calm = !vm.isEmergencyLocked && !vm.isManualBlocked && warningGuardCount == 0
+
+        return VStack(alignment: .leading, spacing: 4) {
+            if vm.isRiskActionBusy {
+                ProgressView().controlSize(.small)
+            } else if calm {
+                Text(L10n.zh("门禁在安全区间", en: "Guards are inside their limits"))
+                    .font(.system(size: 15))
+                    .foregroundStyle(IOSTheme.textSecondary)
+            } else {
+                Text(statusTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(badgeColor)
+                Text(statusSubtitle)
+                    .font(.system(size: 15))
+                    .foregroundStyle(IOSTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Button {
@@ -136,167 +187,179 @@ struct IOSShieldView: View {
                     }
                 }
             } label: {
-                HStack(spacing: IOSSpacing.xs) {
-                    Image(systemName: vm.isManualBlocked ? "lock.open.fill" : "hand.raised.fill")
+                HStack {
                     Text(vm.isManualBlocked ? L10n.IOS.unblockWithFaceID : L10n.IOS.blockNewEntries)
-                        .font(IOSTheme.bodyStrong)
+                        .font(.system(size: 17))
+                        .foregroundStyle(IOSTheme.text)
+                    Spacer()
                 }
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.iosSecondary(tint: vm.isManualBlocked ? IOSTheme.riskSafe : IOSTheme.warning))
+            .buttonStyle(.plain)
             .disabled(vm.isRiskActionBusy)
             .accessibilityIdentifier("manual-block-toggle-button")
             .accessibilityLabel(vm.isManualBlocked ? L10n.IOS.unblockWithFaceID : L10n.IOS.blockNewEntries)
-
-            IOSHairlineDivider()
-
-            VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                HStack {
-                    Text(L10n.zh("全局紧急停止 E-STOP", en: "Global Emergency Stop"))
-                        .font(IOSTheme.bodyStrong)
-                        .foregroundStyle(IOSTheme.riskDanger)
-                    Spacer()
-                    IOSBadge(text: "LIVE", color: IOSTheme.riskDanger)
-                }
-                IOSSlideToEmergencyStopView(
-                    isLocked: vm.isEmergencyLocked,
-                    isBusy: vm.isRiskActionBusy,
-                    onTrigger: { showEmergencyConfirm = true }
-                )
-                Text(L10n.zh("停止全部策略运行并由服务端持久化紧急锁定，需 Face ID 与二次确认。", en: "Stops all strategy runs and persists server-side emergency lock. Requires Face ID and confirmation."))
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.textSecondary)
-            }
+            .overlay(alignment: .top) { IOSHairlineDivider() }
         }
-        .iosCard()
+        .padding(.top, 8)
     }
+
+    // MARK: - Active Locks
 
     private var activeLocksSection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+        VStack(alignment: .leading, spacing: 0) {
             IOSSectionLabel(text: L10n.IOS.activeLocks)
-            VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                ForEach(Array(vm.activeLocks.enumerated()), id: \.offset) { _, item in
-                    HStack(spacing: IOSSpacing.xs) {
-                        IOSBadge(text: item.lock, color: IOSTheme.riskDanger)
+                .padding(.top, 22)
+                .padding(.bottom, 6)
+
+            ForEach(Array(vm.activeLocks.enumerated()), id: \.offset) { idx, item in
+                HStack(spacing: IOSSpacing.sm) {
+                    Circle().fill(IOSTheme.riskDanger).frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(IOSTheme.localizedReasonCode(item.lock))
+                            .font(IOSTheme.bodyStrong)
+                            .foregroundStyle(IOSTheme.text)
                         if let reason = item.reason, !reason.isEmpty {
-                            Text(reason)
+                            Text(IOSTheme.localizedReasonCode(reason))
                                 .font(IOSTheme.captionText)
                                 .foregroundStyle(IOSTheme.textSecondary)
-                                .lineLimit(2)
-                        }
-                        Spacer()
-                        if let tid = item.tenantId {
-                            Text("#\(tid)")
-                                .font(IOSTheme.monoLabel)
-                                .foregroundStyle(IOSTheme.textMuted)
                         }
                     }
+                    Spacer()
                 }
+                .padding(.vertical, 10)
+                if idx < vm.activeLocks.count - 1 { IOSHairlineDivider() }
             }
-            .iosCard()
         }
     }
+
+    // MARK: - Hairline Guard Water-Levels (Human-Formatted Metrics)
 
     private var guardsSection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+        VStack(alignment: .leading, spacing: 0) {
             IOSSectionLabel(text: L10n.IOS.riskGuards)
-            VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-                ForEach(vm.guards) { guardItem in
-                    VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                        HStack {
-                            Text(guardItem.label)
-                                .font(IOSTheme.bodyStrong)
-                                .foregroundStyle(IOSTheme.text)
-                            Spacer()
-                            IOSBadge(
-                                text: guardItem.status.uppercased(),
-                                color: guardStatusColor(guardItem.status)
-                            )
-                        }
-                        ProgressView(value: min(1, max(0, guardItem.remainingPct)))
-                            .tint(guardStatusColor(guardItem.status))
-                        HStack {
-                            Text("\(L10n.zh("当前", en: "Now")) \(formatGuardVal(guardItem.currentValue))")
-                                .font(IOSTheme.monoLabel)
-                                .foregroundStyle(IOSTheme.textSecondary)
-                            Spacer()
-                            Text("\(L10n.zh("上限", en: "Limit")) \(formatGuardVal(guardItem.limitValue))")
-                                .font(IOSTheme.monoLabel)
-                                .foregroundStyle(IOSTheme.textSecondary)
-                        }
-                        if !guardItem.reasonCodes.isEmpty {
-                            Text(guardItem.reasonCodes.joined(separator: " · "))
-                                .font(IOSTheme.monoLabel)
-                                .foregroundStyle(IOSTheme.textMuted)
-                        }
-                    }
-                    if guardItem.id != vm.guards.last?.id {
-                        IOSHairlineDivider()
-                    }
+                .padding(.top, 24)
+                .padding(.bottom, 6)
+
+            ForEach(Array(vm.guards.enumerated()), id: \.element.id) { idx, guardItem in
+                let color = guardStatusColor(guardItem.status)
+                let usedFraction = guardItem.limitValue > 0 ? min(1.0, max(0.0, guardItem.currentValue / guardItem.limitValue)) : (1.0 - guardItem.remainingPct)
+                IOSGuardBarRow(
+                    title: guardItem.label,
+                    statusColor: color,
+                    progress: usedFraction,
+                    currentText: IOSTheme.formatGuardMetric(key: guardItem.key, value: guardItem.currentValue),
+                    limitText: IOSTheme.formatGuardMetric(key: guardItem.key, value: guardItem.limitValue),
+                    isWarningOrDanger: color != IOSTheme.riskSafe,
+                    reasons: guardItem.reasonCodes
+                )
+                .padding(.vertical, 12)
+
+                if idx < vm.guards.count - 1 {
+                    IOSHairlineDivider()
                 }
             }
-            .iosCard()
         }
     }
 
-    private func rulesCard(_ rules: RiskRulesResponse) -> some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+    // MARK: - Risk Rules Table
+
+    private func rulesSection(_ rules: RiskRulesResponse) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             IOSSectionLabel(text: L10n.IOS.riskRules)
-            VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                ruleRow(L10n.IOS.dailyLossLimit, String(format: "%.2f%%", rules.dailyLossLimit))
-                ruleRow(L10n.IOS.weeklyLossLimit, String(format: "%.2f%%", rules.weeklyLossLimit))
-                ruleRow(L10n.IOS.maxDrawdown, String(format: "%.2f%%", rules.maxDrawdown))
-                ruleRow(L10n.IOS.consecutiveLosses, "\(rules.consecutiveLossesLimit)")
-                ruleRow(L10n.zh("相关性阈值", en: "Correlation Limit"), String(format: "%.2f", rules.correlationThreshold))
+                .padding(.top, 24)
+                .padding(.bottom, 10)
+
+            VStack(spacing: 0) {
+                ruleRow(L10n.IOS.dailyLossLimit, String(format: "%.1f%%", rules.dailyLossLimit))
+                IOSHairlineDivider()
+                ruleRow(L10n.IOS.weeklyLossLimit, String(format: "%.1f%%", rules.weeklyLossLimit))
+                IOSHairlineDivider()
+                ruleRow(L10n.IOS.maxDrawdown, String(format: "%.1f%%", rules.maxDrawdown))
+                IOSHairlineDivider()
+                ruleRow(L10n.IOS.consecutiveLosses, L10n.zh("\(rules.consecutiveLossesLimit) 次", en: "\(rules.consecutiveLossesLimit)"))
+                IOSHairlineDivider()
                 HStack {
                     Text(L10n.IOS.killSwitch)
                         .font(IOSTheme.bodyText)
-                        .foregroundStyle(IOSTheme.textSecondary)
-                    Spacer()
-                    Text(String(format: "%.2f%%", rules.killSwitch.threshold))
-                        .font(IOSTheme.mono)
                         .foregroundStyle(IOSTheme.text)
-                    IOSBadge(
-                        text: rules.killSwitch.active ? L10n.IOS.enabled : L10n.IOS.disabled,
-                        color: rules.killSwitch.active ? IOSTheme.riskDanger : IOSTheme.riskSafe
-                    )
+                    Spacer()
+                    Text("\(String(format: "%.0f%%", rules.killSwitch.threshold)) · \(rules.killSwitch.active ? L10n.IOS.enabled : L10n.IOS.disabled)")
+                        .font(.system(size: 14, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(rules.killSwitch.active ? IOSTheme.riskDanger : IOSTheme.textSecondary)
                 }
+                .padding(.vertical, 13)
             }
-            .iosCard()
         }
     }
+
+    private func ruleRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(IOSTheme.bodyText)
+                .foregroundStyle(IOSTheme.text)
+            Spacer()
+            Text(value)
+                .font(.system(size: 14, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(IOSTheme.textSecondary)
+        }
+        .padding(.vertical, 13)
+    }
+
+    // MARK: - 21-Day Quant PnL Review & Trades
 
     private var journalSection: some View {
         VStack(alignment: .leading, spacing: IOSSpacing.sm) {
             IOSSectionLabel(text: L10n.IOS.tradingJournal)
+                .padding(.top, 24)
 
             if let summary = vm.summary {
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: IOSSpacing.xs),
-                        GridItem(.flexible(), spacing: IOSSpacing.xs),
-                        GridItem(.flexible(), spacing: IOSSpacing.xs),
-                    ],
-                    spacing: IOSSpacing.xs
-                ) {
-                    MetricTile(label: L10n.IOS.totalTrades, value: "\(summary.closedTrades)")
-                    MetricTile(label: L10n.IOS.winRate, value: String(format: "%.1f%%", summary.winRatePct))
-                    MetricTile(
-                        label: L10n.IOS.realizedPnl,
-                        value: IOSTheme.formatUSD(summary.totalRealizedPnlUsd, signed: true),
-                        valueColor: env.gainColor(for: summary.totalRealizedPnlUsd)
-                    )
-                }
+                (
+                    Text("\(L10n.IOS.totalTrades) \(summary.closedTrades)")
+                        .foregroundStyle(IOSTheme.textSecondary)
+                    + Text("  ·  \(L10n.IOS.winRate) \(String(format: "%.1f%%", summary.winRatePct))")
+                        .foregroundStyle(IOSTheme.textSecondary)
+                    + Text("  ·  ")
+                        .foregroundStyle(IOSTheme.textSecondary)
+                    + Text(IOSTheme.formatUSD(summary.totalRealizedPnlUsd, signed: true))
+                        .foregroundStyle(env.gainColor(for: summary.totalRealizedPnlUsd))
+                )
+                .font(.system(size: 13))
+                .monospacedDigit()
+                .lineLimit(2)
+                .padding(.bottom, 8)
             }
 
             if let days = vm.journal?.calendarPnl, !days.isEmpty {
-                VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                    IOSDailyPnlBarChart(
-                        days: days,
-                        upColor: env.gainUpColor,
-                        downColor: env.gainDownColor
-                    )
+                VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+                    HStack {
+                        Text(showBarChart ? L10n.zh("14 日", en: "14 days") : L10n.zh("21 日", en: "21 days"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(IOSTheme.textSecondary)
+                        Spacer()
+                        Button(L10n.zh("热力", en: "Grid")) {
+                            showBarChart = false
+                        }
+                        .font(.system(size: 13, weight: showBarChart ? .regular : .semibold))
+                        .foregroundStyle(showBarChart ? IOSTheme.textMuted : IOSTheme.text)
+                        .buttonStyle(.plain)
+                        Button(L10n.zh("柱状", en: "Bars")) {
+                            showBarChart = true
+                        }
+                        .font(.system(size: 13, weight: showBarChart ? .semibold : .regular))
+                        .foregroundStyle(showBarChart ? IOSTheme.text : IOSTheme.textMuted)
+                        .buttonStyle(.plain)
+                    }
+
+                    if showBarChart {
+                        IOSDailyPnlBarChart(days: days, upColor: env.gainUpColor, downColor: env.gainDownColor)
+                    } else {
+                        IOSPnlCalendarHeatmap(days: days, upColor: env.gainUpColor, downColor: env.gainDownColor, showHeader: false)
+                    }
                 }
-                .iosCard()
             }
 
             if vm.shouldShowTradesEmptyState {
@@ -305,84 +368,81 @@ struct IOSShieldView: View {
                     message: L10n.zh("平仓成交后会自动汇总到此处进行复盘标注。", en: "Closed trades appear here for review and tagging."),
                     systemImage: "book.closed"
                 )
-                .iosCard()
             } else {
-                ForEach(vm.trades) { trade in
-                    tradeCard(trade)
+                VStack(spacing: 0) {
+                    ForEach(Array(vm.trades.enumerated()), id: \.element.id) { idx, trade in
+                        tradeRow(trade)
+                        if idx < vm.trades.count - 1 { IOSHairlineDivider() }
+                    }
                 }
             }
         }
     }
 
-    private func tradeCard(_ trade: IOSJournalTradeItem) -> some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-            HStack(spacing: IOSSpacing.xs) {
-                Text(trade.symbol)
-                    .font(IOSTheme.cardTitle)
-                    .foregroundStyle(IOSTheme.text)
-                IOSBadge(
-                    text: trade.side.uppercased(),
-                    color: trade.side.lowercased() == "short" || trade.side.lowercased() == "sell" ? env.gainDownColor : env.gainUpColor
-                )
-                Spacer()
-                PnLText(value: trade.pnlUsd, color: env.gainColor(for: trade.pnlUsd), font: IOSTheme.mono)
-            }
-
-            HStack {
-                PnLText(
-                    value: trade.pnlPct,
-                    color: env.gainColor(for: trade.pnlPct),
-                    format: .percent,
-                    font: IOSTheme.monoLabel
-                )
-                if let r = trade.rMultiple {
-                    Text(String(format: "%.2fR", r))
-                        .font(IOSTheme.monoLabel)
-                        .foregroundStyle(env.gainColor(for: r))
+    private func tradeRow(_ trade: IOSJournalTradeItem) -> some View {
+        let isShort = trade.side.lowercased() == "short" || trade.side.lowercased() == "sell"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(trade.symbol)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
+                    Text("\(isShort ? L10n.IOS.short : L10n.IOS.long) · \(IOSTheme.formatPrice(trade.entryPrice)) → \(trade.exitPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
+                        .font(.system(size: 13))
+                        .monospacedDigit()
+                        .foregroundStyle(IOSTheme.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Text("\(IOSTheme.formatPrice(trade.entryPrice)) → \(trade.exitPrice.map { IOSTheme.formatPrice($0) } ?? "—")")
-                    .font(IOSTheme.monoLabel)
-                    .foregroundStyle(IOSTheme.textSecondary)
-            }
-
-            if trade.setupTag != nil || !trade.mistakeTags.isEmpty {
-                VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
-                    if let setup = trade.setupTag, !setup.isEmpty {
-                        IOSBadge(text: setup, color: IOSTheme.accent)
-                    }
-                    if !trade.mistakeTags.isEmpty {
-                        Text(trade.mistakeTags.joined(separator: " · "))
-                            .font(IOSTheme.monoLabel)
-                            .foregroundStyle(IOSTheme.warning)
-                    }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 2) {
+                    PnLText(value: trade.pnlUsd, color: env.gainColor(for: trade.pnlUsd), font: .system(size: 16, weight: .semibold))
+                    Text(IOSTheme.formatPct(trade.pnlPct))
+                        .font(.system(size: 13))
+                        .monospacedDigit()
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
             }
 
             if !trade.notes.isEmpty {
                 Text(trade.notes)
-                    .font(IOSTheme.captionText)
+                    .font(.system(size: 13))
                     .foregroundStyle(IOSTheme.textSecondary)
-                    .lineLimit(3)
+                    .lineLimit(2)
             }
 
-            IOSHairlineDivider()
-
             HStack {
+                if let setup = trade.setupTag, !setup.isEmpty {
+                    Text(setup)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IOSTheme.textSecondary)
+                }
                 Spacer()
                 Button {
                     env.present(.journalTag(trade))
                 } label: {
                     Text(L10n.IOS.reviewTag)
-                        .font(IOSTheme.bodyStrong)
-                        .foregroundStyle(IOSTheme.accent)
-                        .padding(.horizontal, IOSSpacing.sm)
-                        .frame(minHeight: 44)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .iosCard()
+        .padding(.vertical, 12)
+    }
+
+    // MARK: - Physical CoreHaptics Emergency Stop Lever
+
+    private var emergencyVaultSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.zh("右滑熔断，Face ID 确认后停掉全部策略", en: "Slide, then confirm with Face ID to halt every strategy"))
+                .font(.system(size: 12))
+                .foregroundStyle(IOSTheme.textSecondary)
+            IOSSlideToEmergencyStopView(
+                isLocked: vm.isEmergencyLocked,
+                isBusy: vm.isRiskActionBusy,
+                onTrigger: { showEmergencyConfirm = true }
+            )
+        }
     }
 
     private func submitEmergencyStop() {
@@ -412,22 +472,4 @@ struct IOSShieldView: View {
         return IOSTheme.riskDanger
     }
 
-    private func formatGuardVal(_ value: Double) -> String {
-        if abs(value) >= 100 { return String(format: "%.0f", value) }
-        if abs(value) >= 1 { return String(format: "%.2f", value) }
-        return String(format: "%.4f", value)
-    }
-
-    private func ruleRow(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(IOSTheme.bodyText)
-                .foregroundStyle(IOSTheme.textSecondary)
-            Spacer()
-            Text(value)
-                .font(IOSTheme.mono)
-                .foregroundStyle(IOSTheme.text)
-                .monospacedDigit()
-        }
-    }
 }

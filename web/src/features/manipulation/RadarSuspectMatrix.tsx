@@ -13,6 +13,7 @@ import {
 import { EmptyState } from "@/components/shell/EmptyState";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
+import { formatPct, formatSignedPct, signedTone } from "@/lib/format";
 import type {
   ManipulationAlertItem,
   ManipulationCaseSummary,
@@ -20,13 +21,16 @@ import type {
   ScannerHitItem,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { VOLUME_RATIO_HINT, VOLUME_RATIO_LABEL, formatVolumeRatio, volumeRatioCap } from "@/lib/volumeRatio";
 import type { RadarViewMode } from "./RadarTopBar";
 import {
+  componentScorePct,
   formatDirectionCn,
   formatManipulationTypeCn,
   formatStageCn,
   FSM_STAGES,
   isCaseClosed,
+  mergeLiveRows,
   normalizePct,
 } from "./radarHelpers";
 
@@ -58,11 +62,14 @@ export interface RadarSuspectMatrixProps {
   onOpenHistoricalScan: () => void;
 }
 
-/** 5-bar inline forensic fingerprint (A–E) */
-function MiniFingerprintBars({ bars, muted = false }: { bars: number[]; muted?: boolean }) {
+/** 5-bar inline forensic fingerprint (A–E); `null` = unknown sub-score (flat stub, never a height). */
+function MiniFingerprintBars({ bars, muted = false }: { bars: Array<number | null>; muted?: boolean }) {
   return (
     <div className="flex h-4 items-end gap-[2px]" aria-hidden="true">
       {bars.map((v, i) => {
+        if (v === null) {
+          return <span key={i} className="h-[2px] w-[3px] rounded-full bg-text-3/25" />;
+        }
         const clamped = Math.max(14, Math.min(100, Math.round(v)));
         const tone = muted
           ? "bg-text-3/30"
@@ -83,14 +90,17 @@ function MiniFingerprintBars({ bars, muted = false }: { bars: number[]; muted?: 
   );
 }
 
-function barsFromScore(scoreObj?: ManipulationScore): number[] {
-  if (!scoreObj) return [18, 18, 18, 18, 18];
+function barsFromScore(scoreObj?: ManipulationScore): Array<number | null> {
+  if (!scoreObj) return [null, null, null, null, null];
+  // Persisted sub-scores are 0..100 — render as delivered, never rescale into another unit. A
+  // component nobody could measure is persisted as 0, so it stays null (an empty bar, not a calm one).
+  const dq = scoreObj.data_quality;
   return [
-    normalizePct(scoreObj.stop_hunt_score),
-    normalizePct(scoreObj.liquidity_trap_score),
-    normalizePct(scoreObj.holder_concentration_score),
-    normalizePct(scoreObj.pump_dump_score),
-    normalizePct(scoreObj.funding_squeeze_score),
+    componentScorePct(scoreObj.stop_hunt_score, dq, "stop_hunt"),
+    componentScorePct(scoreObj.liquidity_trap_score, dq, "liquidity_trap"),
+    componentScorePct(scoreObj.holder_concentration_score, dq, "holder_concentration", "layer_c"),
+    componentScorePct(scoreObj.pump_dump_score, dq, "pump_dump"),
+    componentScorePct(scoreObj.funding_squeeze_score, dq, "funding_squeeze", "layer_e"),
   ];
 }
 
@@ -136,67 +146,17 @@ export function RadarSuspectMatrix({
   const [keyword, setKeyword] = useState("");
   const excludedSet = useMemo(() => new Set(excludedSymbols), [excludedSymbols]);
 
-  const scoreMap = useMemo(() => {
-    const m = new Map<string, ManipulationScore>();
-    for (const s of scoreList) m.set(s.symbol, s);
-    return m;
-  }, [scoreList]);
-
   const q = keyword.trim().toLowerCase();
 
-  // Live Surveillance Items: merge scanner hits + scored symbols cleanly (never mixing historical closed cases)
+  // The ordering lives in `mergeLiveRows` so the detail panel's default target is drawn from the same
+  // sequence the list renders — a symbol the list never shows must not be the panel's default.
   const liveRows = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        symbol: string;
-        score: number;
-        change24h: number | null;
-        volumeRatio: number | null;
-        sectorName?: string;
-        direction: string;
-        scoreObj?: ManipulationScore;
-      }
-    >();
-
-    for (const h of marketHits) {
-      const sObj = scoreMap.get(h.symbol);
-      const manipScore = sObj ? Math.round(normalizePct(sObj.manipulation_score)) : 0;
-      map.set(h.symbol, {
-        symbol: h.symbol,
-        score: manipScore,
-        change24h: Number.isFinite(h.change_24h_pct) ? h.change_24h_pct : null,
-        volumeRatio: h.volume_ratio ?? null,
-        sectorName: h.sector_name,
-        direction: h.direction ?? (h.change_24h_pct >= 0 ? "long" : "short"),
-        scoreObj: sObj,
-      });
-    }
-
-    for (const s of scoreList) {
-      if (!map.has(s.symbol)) {
-        map.set(s.symbol, {
-          symbol: s.symbol,
-          score: Math.round(normalizePct(s.manipulation_score)),
-          change24h: null,
-          volumeRatio: null,
-          direction: "neutral",
-          scoreObj: s,
-        });
-      }
-    }
-
-    return Array.from(map.values())
-      .filter((r) => {
-        if (!q) return true;
-        return (
-          r.symbol.toLowerCase().includes(q) ||
-          (r.sectorName ?? "").toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => b.score - a.score || (b.volumeRatio ?? 0) - (a.volumeRatio ?? 0))
-      .slice(0, 24);
-  }, [marketHits, scoreList, scoreMap, q]);
+    const merged = mergeLiveRows(marketHits, scoreList);
+    if (!q) return merged;
+    return merged.filter(
+      (r) => r.symbol.toLowerCase().includes(q) || (r.sectorName ?? "").toLowerCase().includes(q)
+    );
+  }, [marketHits, scoreList, q]);
 
   const visibleCases = useMemo(() => {
     return filteredCases.filter((c) => {
@@ -301,7 +261,7 @@ export function RadarSuspectMatrix({
             <div className="inline-flex w-full items-center gap-0.5 rounded-full border border-border bg-surface p-0.5">
               {(
                 [
-                  { id: "all", label: `全部 (${totalCasesCount})` },
+                  { id: "all", label: `全部 (${casesLoading ? "—" : totalCasesCount})` },
                   { id: "active", label: "进行中" },
                   { id: "resolved", label: "已结案" },
                 ] as const
@@ -404,9 +364,13 @@ export function RadarSuspectMatrix({
                 {liveRows.map((row) => {
                   const focused = row.symbol === activeTargetSymbol;
                   const isExcluded = excludedSet.has(row.symbol);
-                  const isAlert = row.score >= 65;
-                  const isWatch = !isAlert && row.score >= 40;
+                  const isUnscored = row.score === null;
+                  const isAlert = row.score !== null && row.score >= 65;
+                  const isWatch = !isAlert && row.score !== null && row.score >= 40;
                   const bars = barsFromScore(row.scoreObj);
+                  // All-null bars carry no reading at all; the badge already says 未评分, so the stub
+                  // only steals width from the symbol.
+                  const hasFingerprint = bars.some((b) => b !== null);
 
                   return (
                     <div
@@ -420,7 +384,7 @@ export function RadarSuspectMatrix({
                         }
                       }}
                       className={cn(
-                        "group flex cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2.5 transition-colors",
+                        "group flex cursor-pointer items-center gap-2 rounded-xl px-2 py-2.5 transition-colors",
                         focused ? "bg-accent-soft/80 ring-1 ring-accent/30" : "hover:bg-surface"
                       )}
                     >
@@ -433,6 +397,8 @@ export function RadarSuspectMatrix({
                             ? "bg-bear"
                             : isWatch
                             ? "bg-warn"
+                            : isUnscored
+                            ? "bg-text-3"
                             : "bg-bull"
                         )}
                       />
@@ -441,6 +407,7 @@ export function RadarSuspectMatrix({
                         <div className="flex items-center gap-1.5">
                           <SymbolIcon symbol={row.symbol} size="sm" />
                           <span
+                            title={row.symbol}
                             className={cn(
                               "truncate font-mono text-[13px] font-semibold",
                               focused ? "text-accent-text" : "text-text"
@@ -452,29 +419,36 @@ export function RadarSuspectMatrix({
                             <span
                               className={cn(
                                 "tnum shrink-0 font-mono text-[11px] font-semibold",
-                                row.change24h >= 0 ? "text-bull" : "text-bear"
+                                signedTone(row.change24h, 1) === "bull"
+                                  ? "text-bull"
+                                  : signedTone(row.change24h, 1) === "bear"
+                                    ? "text-bear"
+                                    : "text-text-2"
                               )}
                             >
-                              {row.change24h >= 0 ? "+" : ""}
-                              {row.change24h.toFixed(1)}%
+                              {formatSignedPct(row.change24h, 1)}
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-text-3">
-                          <span className="truncate">
+                        <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-text-3">
+                          <span title={row.sectorName || undefined} className="truncate">
                             {row.sectorName || formatDirectionCn(row.direction)}
                           </span>
                           {row.volumeRatio != null && (
                             <>
                               <span>·</span>
-                              <span className="tnum shrink-0 font-mono">量比 {row.volumeRatio.toFixed(1)}x</span>
+                              <span title={VOLUME_RATIO_HINT} className="tnum shrink-0 font-mono">
+                                {VOLUME_RATIO_LABEL} {formatVolumeRatio(row.volumeRatio, 1, volumeRatioCap(row.marketId))}
+                              </span>
                             </>
                           )}
                         </div>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-2">
-                        <MiniFingerprintBars bars={bars} muted={row.score < 20} />
+                        {hasFingerprint && (
+                          <MiniFingerprintBars bars={bars} muted={row.score !== null && row.score < 20} />
+                        )}
                         <span
                           className={cn(
                             "rounded-full px-2 py-0.5 text-[11px] font-semibold",
@@ -482,10 +456,12 @@ export function RadarSuspectMatrix({
                               ? "bg-bear-soft text-bear"
                               : isWatch
                               ? "bg-warn/15 text-warn"
+                              : isUnscored
+                              ? "bg-surface text-text-3"
                               : "bg-bull-soft text-bull"
                           )}
                         >
-                          {isAlert ? `${row.score} 高危` : isWatch ? `${row.score} 观察` : "平稳"}
+                          {isAlert ? `${row.score} 高危` : isWatch ? `${row.score} 观察` : isUnscored ? "未评分" : "平稳"}
                         </span>
                         <button
                           type="button"

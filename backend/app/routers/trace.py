@@ -85,6 +85,11 @@ _BARS = {
     "1d": 86400,
 }
 _kline_cache: dict[str, tuple[float, list]] = {}
+# Crypto charts sit beside a 2s order book on /trade, so a 30s cache made the bar close visibly
+# disagree with the live mid. Equities keep the longer window: they are not shown next to a book
+# and their upstream is a heavier public endpoint.
+_KLINE_TTL_CRYPTO_S = 10.0
+_KLINE_TTL_EQUITY_S = 30.0
 
 
 def _curl_json(url: str, timeout: float = 2.0):
@@ -109,10 +114,12 @@ _BITGET_BARS = {
 
 
 def _bitget_symbol(symbol: str) -> str:
-    clean = symbol.strip().upper().replace("/", "").replace("-", "")
-    if clean.endswith("USDT") or clean.endswith("USDC") or clean.endswith("BTC"):
-        return clean
-    return f"{clean}USDT"
+    from app.services.market_data import canonical_crypto_pair
+
+    pair = canonical_crypto_pair(symbol)
+    if pair is None:
+        return symbol.strip().upper().replace("/", "").replace("-", "")
+    return f"{pair[0]}{pair[1]}"
 
 
 def _binance_last(symbol: str = "BTCUSDT") -> float | None:
@@ -230,9 +237,11 @@ def replay() -> dict:
             "trades": strat.get("total_trades"),
             "wins": strat.get("wins"),
             "losses": strat.get("losses"),
-            "winrate": strat.get("winrate"),
+            # Freqtrade reports `winrate` and `profit_total` as FRACTIONS; these keys are
+            # percentages, so they are scaled here rather than passed through.
+            "winrate": round(float(strat.get("winrate") or 0) * 100, 3),
             "profit_abs": strat.get("profit_total_abs"),
-            "profit_pct": strat.get("profit_total"),
+            "profit_pct": round(float(strat.get("profit_total") or 0) * 100, 3),
             "sharpe": strat.get("sharpe"),
             "max_drawdown_abs": strat.get("max_drawdown_abs"),
             "timerange": strat.get("timerange"),
@@ -301,7 +310,9 @@ def live() -> dict:
                 "pair": t.get("pair"),
                 "open_rate": t.get("open_rate"),
                 "current_rate": t.get("current_rate"),
-                "profit_pct": round(float(t.get("profit_pct") or 0), 3),
+                # Freqtrade's `/status` reports `profit_ratio` as a fraction; its `profit_pct` key
+                # is an alias of that same fraction, so the ratio is the only unambiguous source.
+                "profit_pct": round(float(t.get("profit_ratio") or 0) * 100, 3),
                 "stake": t.get("stake_amount"),
                 "open_time": int(t["open_timestamp"] // 1000) if t.get("open_timestamp") and t["open_timestamp"] > 10_000_000_000 else t.get("open_timestamp"),
             }
@@ -342,18 +353,42 @@ def candles(timeframe: str = "5m", symbol: str = "BTC/USDT", limit: int = 300) -
     clamped_limit = max(60, min(1000, int(limit or 300)))
     sym_upper = symbol.strip().upper()
     is_equity = _is_equity_symbol(sym_upper)
+    effective_timeframe = timeframe
+    if is_equity:
+        from app.services.equity_market_data import effective_equity_timeframe
+
+        resolved = effective_equity_timeframe(timeframe)
+        if resolved is None:
+            # Refuse rather than relabel: a 4h chart drawn from 1h or daily bars
+            # is a wrong chart, not a coarser one.
+            raise HTTPException(
+                status_code=503,
+                detail=f"equity {timeframe} klines unavailable (upstream serves 1m/5m/15m/30m/1h/1d)",
+            )
+        effective_timeframe = resolved
     pair_clean = sym_upper if is_equity else _bitget_symbol(sym_upper)
     cache_key = f"{pair_clean}:{timeframe}:{clamped_limit}"
+    ttl = _KLINE_TTL_EQUITY_S if is_equity else _KLINE_TTL_CRYPTO_S
     hit = _kline_cache.get(cache_key)
-    if hit and time.time() - hit[0] < 30:
-        return {"symbol": symbol, "timeframe": timeframe, "candles": hit[1]}
+    if hit and time.time() - hit[0] < ttl:
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "effective_timeframe": effective_timeframe,
+            "candles": hit[1],
+        }
     parsed: list[dict] = []
     if is_equity:
         parsed = _fetch_equity_klines(sym_upper, timeframe)
         if not parsed:
-            raise HTTPException(status_code=503, detail="equity klines unavailable")
+            raise HTTPException(status_code=503, detail=f"equity {timeframe} klines unavailable")
         _kline_cache[cache_key] = (time.time(), parsed)
-        return {"symbol": symbol, "timeframe": timeframe, "candles": parsed}
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "effective_timeframe": effective_timeframe,
+            "candles": parsed,
+        }
     try:
         raw = _curl_json(
             f"https://api.binance.com/api/v3/klines?symbol={pair_clean}&interval={timeframe}&limit={clamped_limit}"
@@ -417,7 +452,12 @@ def candles(timeframe: str = "5m", symbol: str = "BTC/USDT", limit: int = 300) -
     if not parsed:
         raise HTTPException(status_code=503, detail="klines unavailable")
     _kline_cache[cache_key] = (time.time(), parsed)
-    return {"symbol": symbol, "timeframe": timeframe, "candles": parsed}
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "effective_timeframe": effective_timeframe,
+        "candles": parsed,
+    }
 
 
 @router.get("/tick")

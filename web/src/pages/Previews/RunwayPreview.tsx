@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DeskChart } from "@/components/desk/DeskChart";
+import { formatSignedNumber, signedTone } from "@/lib/format";
 import { money, useDeskFacts } from "./useDeskFacts";
 
 const JOBS = [
@@ -20,8 +21,8 @@ export function RunwayPreview() {
       <header className="floor-top">
         <span>BTC/USDT</span>
         <b>{facts.price == null ? "—" : money(facts.price)}</b>
-        <span className={chg == null ? "" : chg >= 0 ? "up" : "down"}>
-          {chg == null ? "等待报价" : `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}`}
+        <span className={chg == null ? "" : signedTone(chg, 2) === "bull" ? "up" : signedTone(chg, 2) === "bear" ? "down" : ""}>
+          {chg == null ? "等待报价" : formatSignedNumber(chg, 2)}
         </span>
         <span>15 分钟</span>
         <span style={{ marginLeft: "auto", color: facts.running ? "#3dbe7a" : "#e85d6c" }}>

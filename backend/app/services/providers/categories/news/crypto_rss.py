@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -11,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.services.providers.base import (
     HealthCheckResult, ProviderCategory, ProviderStatus, RateLimitInfo,
 )
+from app.services.providers.http_client import normalize_news_timestamp
 from app.services.system_trust import client_ssl_context
 
 _DEFAULT_RSS_URL = "https://cointelegraph.com/rss"
@@ -88,7 +88,9 @@ class CryptoRSSProvider:
             if not title:
                 continue
             link = (node.findtext("link") or "").strip()
-            pub_date = (node.findtext("pubDate") or "").strip() or datetime.now(timezone.utc).isoformat()
+            # An item that published no pubDate has no publish time; stamping "now" would present
+            # a stale item as breaking news.
+            pub_date = normalize_news_timestamp(node.findtext("pubDate"))
             texts.append(title)
             items.append({
                 "source": self.provider_name,

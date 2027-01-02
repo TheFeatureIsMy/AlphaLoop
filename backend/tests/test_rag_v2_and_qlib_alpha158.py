@@ -45,6 +45,49 @@ def _make_synthetic_ohlcv(n_days: int = 120, seed: int = 0, drift: float = 0.001
     )
 
 
+def _replay_out_of_sample_panel(
+    ohlcv_map: dict[str, pd.DataFrame], forward_days: int, train_ratio: float
+) -> pd.DataFrame:
+    """Rebuild the engine's out-of-sample panel so the long-short series can be recomputed."""
+    from app.services.factor_qlib import _cs_zscore_panel
+
+    feature_cols = list(ALPHA158_FEATURE_DESC.keys())
+    labeled_frames: list[pd.DataFrame] = []
+    for sym, df in ohlcv_map.items():
+        feats = compute_alpha158_features(df)
+        close = df["close"].astype(float)
+        fwd_ret = close.pct_change(forward_days).shift(-forward_days).clip(-0.5, 0.5)
+        frame = feats.copy()
+        frame["date"] = frame.index
+        frame["symbol"] = sym
+        frame["target"] = fwd_ret.values
+        train_rows = frame.dropna(subset=["target", "alpha158_roc20", "alpha158_rsv20"])
+        if len(train_rows) >= 15:
+            labeled_frames.append(train_rows)
+
+    panel_norm = _cs_zscore_panel(pd.concat(labeled_frames, ignore_index=True), feature_cols)
+    date_counts = panel_norm.groupby("date")["symbol"].count()
+    valid_dates = sorted(
+        date_counts[date_counts >= QlibAlpha158Engine.MIN_UNIVERSE].index.tolist()
+    )
+    split_idx = max(12, min(len(valid_dates) - 6, int(len(valid_dates) * train_ratio)))
+    test_dates = set(valid_dates[split_idx:])
+    return panel_norm[panel_norm["date"].isin(test_dates)].copy()
+
+
+def _long_short_series(test_df: pd.DataFrame, forward_days: int) -> pd.Series:
+    ls_rets: list[float] = []
+    for _, grp in test_df.groupby("date"):
+        if len(grp) < QlibAlpha158Engine.MIN_UNIVERSE:
+            continue
+        k = max(1, int(len(grp) * 0.25))
+        ordered = grp.sort_values("pred", ascending=False)
+        long_r = float(ordered.head(k)["target"].mean())
+        short_r = float(ordered.tail(k)["target"].mean())
+        ls_rets.append((long_r - short_r) / max(1, forward_days))
+    return pd.Series(ls_rets, dtype=float)
+
+
 def _build_test_db():
     engine = create_engine(
         "sqlite:///:memory:",
@@ -235,6 +278,55 @@ class TestQlibAlpha158Engine:
         # Metrics contain all required OOS fields
         for key in ("ic_mean", "ic_ir", "rank_ic_mean", "long_short_return", "long_short_sharpe"):
             assert key in res["metrics"]
+
+    @pytest.mark.parametrize("forward_days", [1, 5])
+    def test_long_short_sharpe_annualises_by_independent_samples(self, monkeypatch, forward_days):
+        """The long-short series is sampled every bar while each sample spans `forward_days`, so only
+        every forward_days-th observation is independent: the Sharpe must annualise with
+        ann_days / forward_days periods, not ann_days."""
+        import math
+
+        import app.services.factor_qlib as factor_qlib
+
+        symbols = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "AVAX/USDT"]
+        ohlcv = {
+            sym: _make_synthetic_ohlcv(120, seed=10 + i, drift=(i - 2) * 0.0008)
+            for i, sym in enumerate(symbols)
+        }
+
+        def _rank_stub(X_train, y_train, X_test, X_latest, feature_cols):
+            # Unique deterministic predictions keep the series independent of any model fit.
+            return (
+                np.arange(len(X_test), dtype=float),
+                np.arange(len(X_latest), dtype=float),
+                {},
+                "test_stub",
+            )
+
+        monkeypatch.setattr(factor_qlib, "_fit_predict_model", _rank_stub)
+        res = factor_qlib.QlibAlpha158Engine._compute_and_rank_sync(
+            ohlcv_map=ohlcv,
+            market="crypto",
+            period="6M",
+            forward_days=forward_days,
+            train_ratio=0.7,
+        )
+        assert res["status"] == "ok"
+
+        test_df = _replay_out_of_sample_panel(ohlcv, forward_days, 0.7)
+        test_df["pred"] = np.arange(len(test_df), dtype=float)
+        ls_s = _long_short_series(test_df, forward_days)
+        assert len(ls_s) > 1
+        ls_std = float(ls_s.std())
+        assert ls_std > 1e-9
+
+        ratio = float(ls_s.mean()) / ls_std
+        honest = ratio * math.sqrt(365.0 / forward_days)
+        inflated = ratio * math.sqrt(365.0)
+
+        assert res["metrics"]["long_short_sharpe"] == pytest.approx(honest, abs=1e-3)
+        if forward_days > 1:
+            assert abs(res["metrics"]["long_short_sharpe"] - inflated) > 1e-3
 
     def test_qlib_status_and_factor_list_endpoints(self):
         app = FastAPI()

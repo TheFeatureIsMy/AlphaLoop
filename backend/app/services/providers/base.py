@@ -5,11 +5,27 @@ See docs/superpowers/specs/2026-06-16-provider-adapter-foundation-design.md §7.
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
+
+
+def published_number(value: Any) -> float | None:
+    """The number the upstream provider actually published, or ``None`` when it published none.
+
+    A missing key, an explicit null and a non-finite value are all "not published"; only a
+    finite number is a measurement, so an absent price must never become a measured ``0.0``.
+    """
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 class ProviderCategory(str, Enum):

@@ -1,12 +1,11 @@
 import Foundation
 
-// MARK: - Four-Pillar Bottom Tabs (Foundation-only so Router/VMs are unit-testable on macOS)
+// MARK: - Three-Pillar Cockpit Navigation (Pulse / Unified Strategies & Positions / Risk Shield)
 
 enum IOSTab: Int, Hashable, CaseIterable, Identifiable {
     case pulse = 0
     case strategies = 1
-    case opportunities = 2
-    case shield = 3
+    case shield = 2
 
     var id: Int { rawValue }
 
@@ -14,7 +13,6 @@ enum IOSTab: Int, Hashable, CaseIterable, Identifiable {
         switch self {
         case .pulse: return L10n.IOS.tabPulse
         case .strategies: return L10n.IOS.tabStrategies
-        case .opportunities: return L10n.IOS.tabOpportunities
         case .shield: return L10n.IOS.tabShield
         }
     }
@@ -23,8 +21,25 @@ enum IOSTab: Int, Hashable, CaseIterable, Identifiable {
         switch self {
         case .pulse: return "waveform.path.ecg"
         case .strategies: return "scope"
-        case .opportunities: return "sparkle.magnifyingglass"
         case .shield: return "shield.lefthalf.filled"
+        }
+    }
+}
+
+// MARK: - Adaptive Appearance Mode (OLED Dark / System / Daylight Light)
+
+enum IOSAppearanceMode: String, CaseIterable, Identifiable {
+    case dark = "dark"
+    case system = "system"
+    case light = "light"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .dark: return L10n.zh("深色 OLED", en: "OLED Dark")
+        case .system: return L10n.zh("跟随系统", en: "System")
+        case .light: return L10n.zh("浅色日光", en: "Daylight")
         }
     }
 }
@@ -63,7 +78,7 @@ enum IOSAccountMode: String, CaseIterable, Identifiable, Codable {
         case .paper:
             return L10n.zh("全市场零风险演练 · 内部统一模拟账本", en: "Risk-free rehearsal · Unified internal paper ledger")
         case .live:
-            return L10n.zh("外部券商实盘通道 · Face ID 保护 · A 股挂单票闭环", en: "External broker channel · Face ID protected · A-share ticket loop")
+            return L10n.zh("外部券商实盘通道 · Face ID 保护", en: "External broker channel · Face ID protected")
         }
     }
 
@@ -86,7 +101,7 @@ enum IOSPriceColorConvention: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Cached Pulse Snapshot (Strictly Mode-Scoped Offline Resilience)
+// MARK: - Cached Pulse Snapshot (Strictly Mode-Scoped Offline Resilience & Frame-0 Hydration)
 
 struct IOSPulseCacheSnapshot: Codable {
     let accountMode: String
@@ -249,5 +264,7 @@ enum IOSRoute: Hashable {
     case symbol(IOSSymbolInspection)
     case signalDetail(String)
     case positionDetail(IOSPositionTarget)
+    case strategyDetail(IOSDeploymentItem)
+    case opportunities(IOSOpportunitiesSegment)
     case strategyReplay
 }

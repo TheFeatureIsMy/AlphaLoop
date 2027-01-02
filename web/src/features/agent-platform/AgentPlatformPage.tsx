@@ -38,6 +38,7 @@ import {
   useUpdateExternalMcpServer,
   useUpsertResearchSkill,
 } from "@/lib/hooks";
+import { formatStatusCn } from "@/lib/format";
 import { useMarketScope } from "@/lib/market";
 import { useToast } from "@/lib/toast";
 import type {
@@ -65,6 +66,28 @@ const MARKET_BADGE: Record<string, string> = {
   us_stock: "美股",
   hk_stock: "港股",
 };
+
+/** Shared by the seeded roster and the not-yet-initialised preview so both name a track identically. */
+const TRACK_TITLES = {
+  fundamental_deep: "Track A · 深度基本面与财报预测",
+  tactical_momentum: "Track B · 短线异动与 K 线识庄",
+  debate: "Stage 2 · 多空对抗席",
+  verdict: "Stage 3 · CIO 终裁与自定义席",
+} as const;
+
+const PRESET_TRACK_ORDER = ["fundamental_deep", "tactical_momentum", "debate", "verdict"] as const;
+
+function groupPresetsByTrack(presets: AgentFrameworkCatalog["presets"]) {
+  const out: { id: string; title: string; items: AgentFrameworkCatalog["presets"] }[] = [];
+  for (const track of PRESET_TRACK_ORDER) {
+    const items = presets.filter((p) => p.track === track);
+    if (items.length > 0) out.push({ id: track, title: TRACK_TITLES[track], items });
+  }
+  const known = new Set<string>(PRESET_TRACK_ORDER);
+  const rest = presets.filter((p) => !known.has(p.track ?? ""));
+  if (rest.length > 0) out.push({ id: "other", title: "其他席位", items: rest });
+  return out;
+}
 
 const inputCls =
   "w-full rounded-lg border border-border bg-surface/60 px-3 py-2 text-[13px] text-text transition placeholder:text-text-3 focus:border-accent/60 focus:outline-none";
@@ -101,7 +124,9 @@ export default function AgentPlatformPage() {
     () => activeAgents.filter((a) => a.is_builtin).length,
     [activeAgents]
   );
-  const totalPresets = catalog?.presets?.length ?? 6;
+  // `null` while the catalog is unknown, so no surface claims a seat count it has not read.
+  const totalPresets = catalog?.presets?.length ?? null;
+  const presetGroups = useMemo(() => groupPresetsByTrack(catalog?.presets ?? []), [catalog]);
   const nativeRt = runtimes?.runtimes?.native;
 
   useEffect(() => {
@@ -145,10 +170,10 @@ export default function AgentPlatformPage() {
     const usedIds = new Set([...trackA, ...trackB, ...debate].map((x) => x.id));
     const verdictAndCustom = activeAgents.filter((a) => !usedIds.has(a.id));
     return [
-      { id: "trackA", title: "Track A · 深度基本面与财报预测", items: trackA },
-      { id: "trackB", title: "Track B · 短线异动与 K 线识庄", items: trackB },
-      { id: "debate", title: "Stage 2 · 多空对抗席", items: debate },
-      { id: "s3", title: "Stage 3 · CIO 终裁与自定义席", items: verdictAndCustom },
+      { id: "trackA", title: TRACK_TITLES.fundamental_deep, items: trackA },
+      { id: "trackB", title: TRACK_TITLES.tactical_momentum, items: trackB },
+      { id: "debate", title: TRACK_TITLES.debate, items: debate },
+      { id: "s3", title: TRACK_TITLES.verdict, items: verdictAndCustom },
     ];
   }, [activeAgents]);
 
@@ -164,7 +189,7 @@ export default function AgentPlatformPage() {
             "bull"
           );
         } else {
-          notify("编队已是最新", "全部 9 席 V5 双轨角色已在库中", "bull");
+          notify("编队已是最新", `全部 ${res.total_presets} 席 V5 双轨角色已在库中`, "bull");
         }
       },
       onError: (e) => notify("操作失败", e instanceof Error ? e.message : "请重试", "bear"),
@@ -198,24 +223,27 @@ export default function AgentPlatformPage() {
             <span>{nativeRt?.label ?? "TradingAgents v3"}</span>
           </span>
           <span className="font-mono text-[11.5px] text-text-3">
-            {activeAgents.filter((a) => a.status === "active").length}/{activeAgents.length} 席运行中 · {catalog?.tools?.length ?? 10} 项工具
+            {agents == null
+              ? "—"
+              : `${activeAgents.filter((a) => a.status === "active").length}/${activeAgents.length}`}{" "}
+            席运行中 · {catalog?.tools?.length ?? "—"} 项工具
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-[12px]">
+          <div className="grid w-full grid-cols-2 gap-0.5 rounded-lg border border-border bg-surface p-0.5 text-[12px] sm:inline-flex sm:w-auto sm:items-center">
             {[
               { id: "pipeline" as const, label: "双轨角色编排" },
-              { id: "skills" as const, label: `技能与纪律 (${catalog?.skills?.length ?? 0})` },
-              { id: "mcp" as const, label: `外部 MCP (${(mcpServers ?? []).length})` },
-              { id: "runs" as const, label: `巡检记录 (${(tasks ?? []).length})` },
+              { id: "skills" as const, label: `技能与纪律 (${catalog?.skills?.length ?? "—"})` },
+              { id: "mcp" as const, label: `外部 MCP (${mcpServers?.length ?? "—"})` },
+              { id: "runs" as const, label: `巡检记录 (${tasks?.length ?? "—"})` },
             ].map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  "rounded-md px-3 py-1 font-medium transition",
+                  "whitespace-nowrap rounded-md px-3 py-1 text-center font-medium transition",
                   tab === item.id ? "bg-card text-text shadow-sm" : "text-text-2 hover:text-text"
                 )}
               >
@@ -231,7 +259,11 @@ export default function AgentPlatformPage() {
             onClick={() => handleSyncPresets()}
           >
             <Sparkles className="size-3.5" />
-            {builtinSeededCount < totalPresets ? `同步 ${totalPresets} 席 V5 编队` : "升级/同步 V5 编队"}
+            {totalPresets == null
+              ? "同步 V5 编队"
+              : builtinSeededCount < totalPresets
+                ? `同步 ${totalPresets} 席 V5 编队`
+                : "升级/同步 V5 编队"}
           </VoltButton>
 
           <VoltButton
@@ -257,7 +289,9 @@ export default function AgentPlatformPage() {
       {/* TAB 1: Master-Detail Pipeline Studio (Linear / Agents Studio style, ZERO popup modals) */}
       {tab === "pipeline" && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-          {/* Left Pipeline Roster */}
+          {/* Left Pipeline Roster — dropped while the first-run preview in the main area already
+              lists every preset, so a stacked mobile layout never shows the same roster twice. */}
+          {(agentsLoading || activeAgents.length > 0 || selectedId === "new") && (
           <aside className="max-h-[40vh] w-full shrink-0 overflow-y-auto border-b border-border bg-bg/40 px-3 py-4 lg:max-h-none lg:w-[296px] lg:border-r lg:border-b-0">
             {agentsLoading && activeAgents.length === 0 ? (
               <div role="status" aria-busy="true" className="space-y-4 px-1.5 py-2">
@@ -288,11 +322,37 @@ export default function AgentPlatformPage() {
                 ))}
               </div>
             ) : activeAgents.length === 0 ? (
-              <div className="space-y-3 px-2 py-8 text-center">
-                <p className="text-[13px] text-text-2">尚未初始化标准多智体编队</p>
-                <VoltButton size="sm" variant="primary" onClick={() => handleSyncPresets()}>
-                  <Sparkles className="size-3.5" /> 一键初始化 {totalPresets} 席编队
-                </VoltButton>
+              <div className="space-y-4 px-1.5">
+                <div className="space-y-2 px-1">
+                  <p className="text-[13px] font-medium text-text">尚未初始化标准多智体编队</p>
+                  <p className="text-[11.5px] leading-relaxed text-text-3">
+                    下方为将要创建的席位清单，主区展示各席位职责并提供初始化入口。
+                  </p>
+                </div>
+                {presetGroups.map((group) => (
+                  <div key={group.id} className="space-y-1">
+                    <div className="px-2.5 pb-1 text-[11px] font-semibold text-text-3">{group.title}</div>
+                    {group.items.map((p) => (
+                      <div
+                        key={p.name}
+                        className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-text-3"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="size-2 shrink-0 rounded-full bg-text-3/40" />
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-medium">{p.label}</div>
+                            <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
+                              <span>{STAGE_LABEL[p.stage] ?? p.stage}</span>
+                              <span>·</span>
+                              <span>{p.tools.length} 工具</span>
+                            </div>
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]">待建</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
               </div>
             ) : (
               <div className="space-y-5">
@@ -367,6 +427,7 @@ export default function AgentPlatformPage() {
               </div>
             )}
           </aside>
+          )}
 
           {/* Right Inline Inspector Editor */}
           <section className="min-w-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
@@ -454,6 +515,13 @@ export default function AgentPlatformPage() {
                   );
                 }}
                 runningNow={runAgent.isPending}
+              />
+            ) : activeAgents.length === 0 ? (
+              <PresetRosterPreview
+                catalog={catalog}
+                loading={catalogLoading}
+                pending={syncPresets.isPending}
+                onSync={() => handleSyncPresets()}
               />
             ) : (
               <div className="flex h-64 flex-col items-center justify-center gap-2 text-center text-[13px] text-text-3">
@@ -624,7 +692,7 @@ export default function AgentPlatformPage() {
                                 : "animate-pulse bg-accent"
                             )}
                           />
-                          {t.status}
+                          {formatStatusCn(t.status)}
                         </span>
                       </td>
                       <td className="px-4 py-3 align-top">
@@ -654,7 +722,7 @@ export default function AgentPlatformPage() {
                                     },
                                   })
                                 }
-                                className="rounded bg-bear px-2 py-0.5 text-[11px] font-semibold text-white"
+                                className="rounded bg-bear px-2 py-0.5 text-[11px] font-semibold text-on-bear"
                               >
                                 确认中止
                               </button>
@@ -685,6 +753,114 @@ export default function AgentPlatformPage() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * First-run surface for a workspace with no agent seats yet. It previews the exact presets the
+ * sync action would create, read from the server catalog, so the page never shows an empty stage
+ * and never claims a seat count it has not loaded.
+ */
+function PresetRosterPreview({
+  catalog,
+  loading,
+  pending,
+  onSync,
+}: {
+  catalog: AgentFrameworkCatalog | undefined;
+  loading: boolean;
+  pending: boolean;
+  onSync: () => void;
+}) {
+  const presets = catalog?.presets ?? null;
+
+  const groups = useMemo(() => groupPresetsByTrack(presets ?? []), [presets]);
+
+  if (loading) {
+    return (
+      <div role="status" aria-busy="true" className="mx-auto max-w-[1080px] space-y-5">
+        <div className="space-y-2 border-b border-border pb-4">
+          <div className="h-6 w-64 animate-pulse rounded-lg bg-surface" />
+          <div className="h-3.5 w-96 animate-pulse rounded bg-surface/80" />
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 6 }, (_, i) => (
+            <div key={i} className="h-32 animate-pulse rounded-xl bg-surface/70" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (!presets || presets.length === 0) {
+    return (
+      <div className="mx-auto max-w-[1080px]">
+        <div className="rounded-xl border border-border bg-surface/40 px-5 py-6 text-[12.5px] leading-relaxed text-text-2">
+          {presets
+            ? "服务端未提供标准席位规格，无法预览编队；可使用右上角「同步 V5 编队」重试。"
+            : "席位目录暂不可用，无法预览标准编队；可使用右上角「同步 V5 编队」重试。"}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-[1080px] space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
+        <div className="space-y-1.5">
+          <h2 className="font-display text-[20px] font-bold tracking-[-0.015em] text-text">
+            标准 V5 双轨编队尚未初始化
+          </h2>
+          <p className="max-w-[62ch] text-[12.5px] leading-relaxed text-text-2">
+            下列 {presets.length} 个席位来自服务端内置规格，初始化后会写入席位库，并可在 AI 投研室中调用。
+          </p>
+        </div>
+        <VoltButton size="sm" variant="primary" disabled={pending} onClick={onSync}>
+          <Sparkles className="size-3.5" /> 一键初始化 {presets.length} 席编队
+        </VoltButton>
+      </div>
+
+      {groups.map((group) => (
+        <section key={group.id} className="space-y-2.5">
+          <div className="flex items-center gap-2">
+            <h3 className="text-[11px] font-semibold text-text-3">{group.title}</h3>
+            <span className="font-mono text-[10.5px] text-text-3">{group.items.length}</span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {group.items.map((p) => (
+              <div key={p.name} className="rounded-xl border border-border bg-surface/50 p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div
+                      className="line-clamp-2 text-[13px] font-semibold leading-snug text-text"
+                      title={p.label}
+                    >
+                      {p.label}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10.5px] text-text-3" title={p.name}>
+                      {p.name}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-text-3">
+                    未初始化
+                  </span>
+                </div>
+                <p className="mt-2.5 line-clamp-3 text-[11.5px] leading-relaxed text-text-2">
+                  {p.description}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10.5px] text-text-3">
+                  <span>{STAGE_LABEL[p.stage] ?? p.stage}</span>
+                  <span>·</span>
+                  <span>{p.tools.length} 工具</span>
+                  <span>·</span>
+                  <span>{p.steps} 步</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }
@@ -1526,7 +1702,7 @@ function InlineMcpEditor({
             <span className="text-[12.5px] font-semibold text-text">
               已发现的远端 MCP 工具（{initial.discovered_tools.length}）
             </span>
-            <span className="font-mono text-[11px] text-text-3">状态：{initial.status}</span>
+            <span className="font-mono text-[11px] text-text-3">状态：{formatStatusCn(initial.status)}</span>
           </div>
           {initial.discovered_tools.length === 0 ? (
             <p className="text-[12px] text-text-3">点击上方「测试连通并发现工具」拉取远端工具列表。</p>

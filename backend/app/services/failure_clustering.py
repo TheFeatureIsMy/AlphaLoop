@@ -75,9 +75,17 @@ def cluster_failures(
     for trade in trades:
         trade_id = str(trade.get("trade_id", ""))
         profit_pct = float(trade.get("profit_pct", 0.0) or 0.0)
-        has_abs = trade.get("profit_abs") is not None
-        profit_abs = float(trade["profit_abs"]) if has_abs else profit_pct
-        if profit_abs >= 0 and profit_pct >= 0:
+        # Cluster on the DOLLAR loss only. profit_pct is a percentage and must never
+        # be substituted into the dollar total_loss field (unit mixing), and a trade
+        # with profit_abs >= 0 is not a failure even if profit_pct < 0.
+        raw_abs = trade.get("profit_abs")
+        if raw_abs is None:
+            continue
+        try:
+            profit_abs = float(raw_abs)
+        except (TypeError, ValueError):
+            continue
+        if profit_abs >= 0:
             continue
 
         trade_labels = labels.get(trade_id, [])
@@ -291,8 +299,10 @@ class FailureClusteringService:
                 exec_trades = list(session.scalars(stmt).all())
                 for t in exec_trades:
                     tid = str(t.id)
-                    raw_pct = float(t.profit_pct or 0.0)
-                    pct_display = raw_pct * 100.0 if abs(raw_pct) <= 1.0 else raw_pct
+                    # ExecutionTrade.profit_pct stores freqtrade's profit_ratio (0.015 = +1.5%), so
+                    # the conversion is unconditional. A leveraged loss exceeds 1.0, and a magnitude
+                    # test would leave it in ratio units and report a -135% loss as -1.35%.
+                    pct_display = float(t.profit_pct or 0.0) * 100.0
                     loss_abs = float(t.profit_abs or 0.0)
                     dur_h = _duration_hours(t.opened_at, t.closed_at)
                     lbls = self._auto_label(t)

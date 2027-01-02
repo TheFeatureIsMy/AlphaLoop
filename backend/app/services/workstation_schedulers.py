@@ -371,6 +371,33 @@ class DailyOrderDigestScheduler:
                     dispatched += 1
                 except Exception as exc:
                     logger.warning("Daily order digest failed for tenant %s: %s", tid, exc)
+
+            # Also dispatch Daily Decision Cards (P1 #5) for any enabled personal/tenant scope.
+            from app.services.daily_decision_card_service import (
+                get_daily_card_config,
+                list_enabled_daily_card_tenant_scopes,
+                push_daily_decision_card,
+            )
+
+            for tid in list_enabled_daily_card_tenant_scopes(db):
+                dc_cfg = get_daily_card_config(db, tenant_id=tid)
+                if not dc_cfg.get("enabled"):
+                    continue
+                if dc_cfg.get("last_sent_date") == today_str:
+                    continue
+                if now_hhmm < str(dc_cfg.get("daily_time_utc8") or "08:30"):
+                    continue
+                try:
+                    await push_daily_decision_card(
+                        db,
+                        tenant_id=tid,
+                        mark_sent_date=today_str,
+                        now_utc8=now_cn,
+                    )
+                    dispatched += 1
+                except Exception as exc:
+                    logger.warning("Daily decision card push failed for tenant %s: %s", tid, exc)
+
             db.commit()
         return dispatched
 

@@ -4,6 +4,7 @@ import { VoltCard } from "@/components/shell/VoltCard";
 import type { ManipulationCaseSummary, ManipulationScore, ScannerHitItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/theme/ThemeProvider";
+import { componentScorePct, normalizePct, scorePct } from "./radarHelpers";
 
 interface RibbonSlot {
   label: string;
@@ -22,12 +23,6 @@ const FALLBACK_TICKERS = [
 
 function shortTicker(sym: string): string {
   return sym.replace(/\/(USDT|USD|USDC|PERP)$/i, "");
-}
-
-function normalizeScore(val: number): number {
-  const num = Number.isFinite(val) ? val : 0;
-  const scaled = num > 1 ? num : num * 100;
-  return Math.min(100, Math.max(0, Math.round(scaled)));
 }
 
 /**
@@ -66,26 +61,29 @@ export function RadarScannerRibbon({
     const map = new Map<string, RibbonSlot>();
 
     for (const h of hits) {
-      const rawScore = Number(
-        h.score ?? Math.min(96, Math.max(40, 52 + ((h.volume_ratio ?? 1) - 1) * 14))
-      );
+      // A hit without a measured score must not be given an invented one — it is simply not a signal.
+      const rawScore = scorePct(h.score);
+      if (rawScore === null) continue;
       const dir = h.direction ?? (Number(h.change_24h_pct ?? 0) >= 0 ? "long" : "short");
       map.set(h.symbol, {
         label: shortTicker(h.symbol),
         symbol: h.symbol,
-        score: Math.min(100, Math.max(0, Math.round(rawScore))),
+        score: Math.round(rawScore),
         hasSignal: true,
         direction: dir,
       });
     }
     for (const s of scores) {
-      const sc = normalizeScore(s.manipulation_score);
+      // manipulation_score is persisted on 0..100 — never rescale it. A scan nobody could measure
+      // persists 0 with `assessed: false`, which is not a signal, so it is skipped like a missing score.
+      const sc = componentScorePct(s.manipulation_score, s.data_quality, "assessed");
+      if (sc === null) continue;
       const prev = map.get(s.symbol);
       if (!prev || sc > prev.score) {
         map.set(s.symbol, {
           label: shortTicker(s.symbol),
           symbol: s.symbol,
-          score: sc,
+          score: Math.round(sc),
           hasSignal: true,
           direction: prev?.direction ?? (sc >= 65 ? "short" : "long"),
         });
@@ -93,11 +91,11 @@ export function RadarScannerRibbon({
     }
     for (const c of cases) {
       if (!map.has(c.symbol)) {
-        const sc = normalizeScore(c.confidence);
+        // Case confidence is a 0..1 fraction.
         map.set(c.symbol, {
           label: shortTicker(c.symbol),
           symbol: c.symbol,
-          score: sc,
+          score: Math.round(normalizePct(c.confidence)),
           hasSignal: true,
         });
       }

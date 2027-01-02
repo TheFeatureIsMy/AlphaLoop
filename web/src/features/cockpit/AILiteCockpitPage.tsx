@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
@@ -12,7 +12,6 @@ import {
   Menu,
   Play,
   Plus,
-  Radio,
   RefreshCw,
   Shield,
   ShieldAlert,
@@ -34,16 +33,41 @@ import {
   type ChartPoint,
   type EquityChartHover,
 } from "@/components/charts/EquityChartV5";
+import { DailyDecisionCardWidget } from "./DailyDecisionCardWidget";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
-import { VoltButton } from "@/components/shell/VoltButton";
+import { VoltButton, voltButtonClass } from "@/components/shell/VoltButton";
 import { VoltCard, VoltCardTitle } from "@/components/shell/VoltCard";
-import { useActiveContext } from "@/lib/activeContext";
+import { ACCOUNT_MODES, useActiveContext, type AccountModeId } from "@/lib/activeContext";
 import { useAppMode } from "@/lib/appMode";
 import { useCopilotState } from "@/lib/copilotHooks";
+import {
+  accountEquity,
+  dailyLossRemainingPct as dailyLossRemainingPctOf,
+  measuredLatencyMs,
+} from "@/lib/dashboard";
+import {
+  formatDrawdownPct,
+  formatExitReasonCn,
+  formatOrderStatusCn,
+  formatOrderTypeCn,
+  formatPct,
+  formatPrice,
+  formatRunModeCn,
+  formatSideLabelCn,
+  formatSignedCurrency,
+  formatSignedPct,
+  formatSourceTypeCn,
+  isMarketOrderType,
+  isStaleMark,
+  signedTone,
+} from "@/lib/format";
+import { entryLockState, isBudgetVerified } from "@/lib/guardState";
+import { PAPER_PNL_SPLIT_HINT, splitPaperPnl } from "@/lib/paperPnl";
 import {
   useCancelOrder,
   useClosePaperSignal,
   useClosePosition,
+  useCurrentUser,
   useDashboard,
   useEquityCurve,
   useGlobalStatus,
@@ -98,21 +122,47 @@ const QUANT_STRATEGY_ARCHETYPES = [
 ];
 
 function formatUsd(v: number | null | undefined): string {
-  if (v == null || !Number.isFinite(v)) return "--";
-  const sign = v < 0 ? "-" : "";
-  return `${sign}$${Math.abs(v).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  const signed = formatSignedCurrency(v, "$", 2);
+  return signed.startsWith("+") ? signed.slice(1) : signed;
 }
 
 function formatSignedUsd(v: number | null | undefined): string {
-  if (v == null || !Number.isFinite(v)) return "--";
-  const sign = v > 0 ? "+" : v < 0 ? "-" : "";
-  return `${sign}$${Math.abs(v).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return formatSignedCurrency(v, "$", 2);
+}
+
+/** Price leg vs. the fees-and-funding remainder of a simulated position's unrealized PnL. */
+function PaperPnlSplitLine({
+  side,
+  entryPrice,
+  currentPrice,
+  sizeUsdt,
+  pnlUsdt,
+}: {
+  side: string;
+  entryPrice: unknown;
+  currentPrice: unknown;
+  sizeUsdt: unknown;
+  pnlUsdt: unknown;
+}) {
+  const split = splitPaperPnl({ side, entryPrice, currentPrice, sizeUsdt, pnlUsdt });
+  if (!split) return null;
+  return (
+    <div className="text-[10.5px] font-normal leading-tight text-text-3" title={PAPER_PNL_SPLIT_HINT}>
+      <div className="whitespace-nowrap">价差 {formatSignedUsd(split.pricePnl)}</div>
+      <div className="whitespace-nowrap">费/资金 {formatSignedUsd(split.feesAndFunding)}</div>
+    </div>
+  );
+}
+
+/** A price of 0 or a missing field means "unknown", never a tradable quote. */
+function priceOrDash(v: number | null | undefined, symbol?: string): string {
+  return v != null && Number.isFinite(v) && v > 0 ? formatPrice(v, symbol) : "—";
+}
+
+function pnlTone(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return "text-text-3";
+  const tone = signedTone(v);
+  return tone === "bull" ? "text-bull" : tone === "bear" ? "text-bear" : "text-text-2";
 }
 
 /** Compute underwater drawdown series (%) from an equity series */
@@ -127,9 +177,14 @@ function computeUnderwaterSeries(series: ChartPoint[], initialPeak = -Infinity):
 
 function sliceByRange(series: ChartPoint[], range: RangeWindow): ChartPoint[] {
   if (range === "ALL" || series.length <= 2) return series;
-  const count = range === "7D" ? 7 : range === "30D" ? 30 : 90;
-  if (series.length <= count) return series;
-  return series.slice(series.length - count);
+  const days = range === "7D" ? 7 : range === "30D" ? 30 : 90;
+  const parsed = series.map((pt) => Date.parse(pt.date));
+  // A point-count slice would silently span months while labelled "7D"; without
+  // parseable dates the honest answer is the whole series.
+  if (parsed.some((t) => !Number.isFinite(t))) return series;
+  const cutoff = parsed[parsed.length - 1] - days * 86_400_000;
+  const sliced = series.filter((_, i) => parsed[i] >= cutoff);
+  return sliced.length > 0 ? sliced : series;
 }
 
 function DualEquityDrawdownStage({
@@ -148,8 +203,8 @@ function DualEquityDrawdownStage({
 }: {
   series: ChartPoint[];
   underwater: ChartPoint[];
-  currentDrawdownPct: number;
-  maxDrawdownPct: number;
+  currentDrawdownPct: number | null;
+  maxDrawdownPct: number | null;
   baselineEquity: number | null;
   maxDrawdownLimit: number;
   isCyber: boolean;
@@ -184,12 +239,45 @@ function DualEquityDrawdownStage({
       <div className="flex flex-col gap-2">
         <div
           className={cn(
-            "flex h-[236px] flex-col items-center justify-center gap-2 border border-border bg-surface px-4",
+            "relative flex h-[236px] flex-col justify-between overflow-hidden border border-border bg-surface px-4 py-3",
             isCyber ? "rounded-[4px]" : "rounded-[10px]"
           )}
         >
-          <RefreshCw className="size-4 animate-spin text-accent-text" />
-          <span className="font-mono text-[11.5px] text-text-3">正在拉取真实账户净值曲线…</span>
+          <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+            <div className="absolute inset-x-0 top-[14%] border-t border-border/40" />
+            <div className="absolute inset-x-0 top-[32%] border-t border-border/25" />
+            <div className="absolute inset-x-0 top-[50%] border-t border-border/40" />
+            <div className="absolute inset-x-0 top-[68%] border-t border-border/25" />
+            <div className="absolute inset-x-0 top-[86%] border-t border-border/40" />
+            <div className="absolute inset-y-0 left-[20%] border-l border-border/25" />
+            <div className="absolute inset-y-0 left-[40%] border-l border-border/25" />
+            <div className="absolute inset-y-0 left-[60%] border-l border-border/25" />
+            <div className="absolute inset-y-0 left-[80%] border-l border-border/25" />
+          </div>
+
+          <div className="pointer-events-none relative z-10 flex items-center justify-between font-mono text-[10px] text-text-3">
+            <span className="inline-flex items-center gap-1.5">
+              <i className="inline-block h-0.5 w-2.5 bg-text-3/50" />
+              组合净值
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <RefreshCw className="size-3 animate-spin text-accent-text" />
+              正在拉取真实账户净值曲线…
+            </span>
+          </div>
+
+          <div className="relative z-10 flex flex-col items-center gap-2" aria-hidden="true">
+            <div className="h-2 w-44 animate-pulse rounded-full bg-surface-2" />
+            <div className="h-2 w-60 animate-pulse rounded-full bg-surface-2/70" />
+          </div>
+
+          <div className="pointer-events-none relative z-10 flex items-center justify-between font-mono text-[10px] text-text-3">
+            <span className="tnum">—</span>
+            <div className="flex items-center gap-4">
+              <span>T-0</span>
+              <span>NOW</span>
+            </div>
+          </div>
         </div>
         <div
           className={cn(
@@ -240,7 +328,7 @@ function DualEquityDrawdownStage({
             <span className="text-bull/90 tnum">
               {hasBase ? `目标收益带 (+5.0% · ${fmtK(targetUp)})` : "目标收益带 (+5.0%)"}
             </span>
-            <span className="text-text-3 tnum">{hasBase ? fmtK(targetUp) : "--"}</span>
+            <span className="text-text-3 tnum">{hasBase ? fmtK(targetUp) : "—"}</span>
           </div>
 
           <div className="relative z-10 flex flex-col items-center justify-center gap-2.5 text-center">
@@ -284,12 +372,12 @@ function DualEquityDrawdownStage({
 
           <div className="pointer-events-none relative z-10 flex items-center justify-between font-mono text-[10px]">
             <span className="text-bear/90 tnum">
-              {hasBase ? `风控回撤红线 (-${maxDrawdownLimit}% · ${fmtK(riskFloor)})` : `风控回撤红线 (-${maxDrawdownLimit}%)`}
+              {hasBase ? `回撤参考线 (-${maxDrawdownLimit}% · ${fmtK(riskFloor)})` : `回撤参考线 (-${maxDrawdownLimit}%)`}
             </span>
             <div className="flex items-center gap-4 text-text-3">
               <span>T-0</span>
               <span>NOW</span>
-              <span className="tnum">{hasBase ? fmtK(riskFloor) : "--"}</span>
+              <span className="tnum">{hasBase ? fmtK(riskFloor) : "—"}</span>
             </div>
           </div>
         </div>
@@ -304,16 +392,16 @@ function DualEquityDrawdownStage({
           <div className="flex items-center justify-between font-mono text-[10px]">
             <span className="flex items-center gap-1.5 text-text-3">
               <TrendingDown className="size-3 text-bear/80" />
-              <span>UNDERWATER DRAWDOWN · 水下回撤同步副图</span>
+              <span>水下回撤 · 同步副图</span>
             </span>
             <span className="text-text-2 tnum">
-              当前 -{currentDrawdownPct.toFixed(2)}% · 红线 -{maxDrawdownLimit}%
+              当前 {formatDrawdownPct(currentDrawdownPct)} · 参考线 -{maxDrawdownLimit}%
             </span>
           </div>
           <div className="relative my-1 h-px w-full bg-bull/45" />
-          <div className="flex items-center justify-between font-mono text-[9.5px] text-text-3 tnum">
+          <div className="flex items-center justify-between font-mono text-[10px] text-text-3 tnum">
             <span>0.0% 峰值水位</span>
-            <span className="text-bear/75">-{maxDrawdownLimit}.0% 熔断阈值</span>
+            <span className="text-bear/75">-{maxDrawdownLimit}.0% 参考线（不拦截开仓）</span>
           </div>
         </div>
       </div>
@@ -368,18 +456,18 @@ function DualEquityDrawdownStage({
         )}
       >
         <div className="pointer-events-none absolute top-1.5 right-[86px] left-3 z-20 flex items-center justify-between gap-2 whitespace-nowrap font-mono text-[10px]">
-          <span className="flex items-center gap-1.5 text-text-3">
+          <span className="flex items-center gap-1.5 rounded bg-card/90 px-1.5 py-0.5 text-text-3">
             <TrendingDown className="size-3 text-bear" />
-            <span>UNDERWATER DRAWDOWN</span>
+            <span>水下回撤</span>
           </span>
-          <div className="flex items-center gap-3 tnum">
+          <div className="flex items-center gap-3 rounded bg-card/90 px-1.5 py-0.5 tnum">
             <span className="text-text-3">
-              当前 <strong className="text-text-2">-{currentDrawdownPct.toFixed(2)}%</strong>
+              当前 <strong className="text-text-2">{formatDrawdownPct(currentDrawdownPct)}</strong>
             </span>
             <span className="text-text-3">
-              最深 <strong className="text-bear">-{maxDrawdownPct.toFixed(2)}%</strong>
+              最深 <strong className="text-bear">{formatDrawdownPct(maxDrawdownPct)}</strong>
             </span>
-            <span className="hidden text-text-3 sm:inline">红线 -{maxDrawdownLimit}%</span>
+            <span className="hidden text-text-3 sm:inline">参考线 -{maxDrawdownLimit}%</span>
           </div>
         </div>
         <EquityChartV5 mode="dd" drawdownData={underwater} height={78} ddCompact />
@@ -399,11 +487,26 @@ export default function AILiteCockpitPage() {
   const [analyticsTab, setAnalyticsTab] = useState<AnalyticsTab>("equity");
   const [rangeWindow, setRangeWindow] = useState<RangeWindow>("30D");
   const [chartHover, setChartHover] = useState<EquityChartHover | null>(null);
-  const [pulseTick, setPulseTick] = useState(0);
+  const [snapshotRefreshing, setSnapshotRefreshing] = useState(false);
+  const [armedPosId, setArmedPosId] = useState<string | null>(null);
+  const [armedOrderId, setArmedOrderId] = useState<string | null>(null);
+
+  // A destructive confirmation must not stay armed while the trader looks away.
+  useEffect(() => {
+    if (armedPosId == null && armedOrderId == null) return;
+    const timer = window.setTimeout(() => {
+      setArmedPosId(null);
+      setArmedOrderId(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [armedPosId, armedOrderId]);
 
   const isPaper = accountMode === "paper";
   const effectiveAccountMode =
     accountMode === "live" ? "live" : accountMode === "broker_demo" ? "broker_demo" : "paper";
+  // broker_demo is broker money but not real money; a paper/live binary renders it as 实盘.
+  const accountScopeLabel =
+    effectiveAccountMode === "live" ? "实盘" : effectiveAccountMode === "broker_demo" ? "券商模拟" : "模拟";
 
   const { data: copilotState } = useCopilotState();
   const {
@@ -412,6 +515,7 @@ export default function AILiteCockpitPage() {
     isError: paperAccountIsError,
     error: paperAccountErr,
     refetch: refetchPaperAccount,
+    dataUpdatedAt: paperAccountAt,
   } = usePaperBrokerAccount();
   const {
     data: dashboard,
@@ -419,36 +523,99 @@ export default function AILiteCockpitPage() {
     isError: dashboardIsError,
     error: dashboardErr,
     refetch: refetchDashboard,
+    dataUpdatedAt: dashboardAt,
   } = useDashboard();
-  const { data: globalStatus } = useGlobalStatus();
+  const { data: globalStatus, refetch: refetchGlobalStatus } = useGlobalStatus();
   const { data: readiness } = useLiveReadiness();
-  const { data: eqCurve } = useEquityCurve(!isPaper);
+  const { data: currentUser } = useCurrentUser();
+  // /api/dashboard/equity-curve reads the shared, non-tenant-scoped Freqtrade database and is
+  // platform-admin only, so a tenant request would 403 on every poll.
+  const { data: eqCurve } = useEquityCurve(!isPaper && currentUser?.is_superuser === true);
   const {
     data: journalOverview,
     isLoading: journalLoading,
     isError: journalIsError,
     error: journalErr,
     refetch: refetchJournal,
+    dataUpdatedAt: journalAt,
   } = useJournalOverview(effectiveAccountMode, { includeCorrelation: false });
-  const { data: deploymentsResp, isLoading: depsLoading } = useStrategyDeployments();
-  const { data: paperOpenResp } = usePaperSignalPositions("open");
-  const { data: paperPendingResp } = usePaperSignalPositions("pending");
+  const {
+    data: deploymentsResp,
+    isLoading: depsLoading,
+    refetch: refetchDeployments,
+  } = useStrategyDeployments();
+  const {
+    data: paperOpenResp,
+    refetch: refetchPaperOpen,
+    dataUpdatedAt: paperOpenAt,
+  } = usePaperSignalPositions("open");
+  const { data: paperPendingResp, refetch: refetchPaperPending } = usePaperSignalPositions("pending");
   const { data: paperClosedResp } = usePaperSignalPositions("closed", false, detailTab === "deals");
-  const { data: ordersPosResp } = useOrdersPositions(!isPaper);
-  const { data: riskOverview } = useRiskOverview();
+  const {
+    data: ordersPosResp,
+    refetch: refetchOrdersPos,
+    dataUpdatedAt: ordersPosAt,
+  } = useOrdersPositions(!isPaper);
+  const {
+    data: riskOverview,
+    refetch: refetchRisk,
+    dataUpdatedAt: riskAt,
+  } = useRiskOverview();
 
   const controlDeployment = useControlDeployment();
   const closePaper = useClosePaperSignal();
   const closeLivePosition = useClosePosition();
   const cancelLiveOrder = useCancelOrder();
 
+  const snapshotAt = Math.max(
+    paperAccountAt ?? 0,
+    dashboardAt ?? 0,
+    journalAt ?? 0,
+    riskAt ?? 0,
+    paperOpenAt ?? 0,
+    ordersPosAt ?? 0
+  );
+  const snapshotTimeLabel =
+    snapshotAt > 0
+      ? `数据 ${new Date(snapshotAt).toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        })}`
+      : "数据未同步";
+
+  const refreshSnapshot = async () => {
+    setSnapshotRefreshing(true);
+    try {
+      await Promise.allSettled([
+        refetchPaperAccount(),
+        refetchDashboard(),
+        refetchJournal(),
+        refetchRisk(),
+        refetchGlobalStatus(),
+        refetchDeployments(),
+        refetchPaperOpen(),
+        refetchPaperPending(),
+        refetchOrdersPos(),
+      ]);
+    } finally {
+      setSnapshotRefreshing(false);
+    }
+  };
+
   const deployments = deploymentsResp?.deployments ?? [];
   const activeDepCount = deployments.filter((d) => d.status === "active").length;
   const pendingApprovalCount = copilotState?.pending_actions.length ?? 0;
 
+  const journalSummary = journalOverview?.summary;
+
   const realEquity: number | null = isPaper
-    ? (paperAccount?.equity ?? journalOverview?.summary.paper_equity_usd ?? null)
-    : (dashboard?.account?.equity ?? journalOverview?.summary.broker_equity_usd ?? null);
+    ? (paperAccount?.equity ?? journalSummary?.paper_equity_usd ?? null)
+    : (accountEquity(dashboard) ??
+      (journalSummary != null && journalSummary.broker_equity_known !== false
+        ? journalSummary.broker_equity_usd
+        : null));
 
   const accountLoading =
     realEquity == null && (isPaper ? paperAccountLoading || journalLoading : dashboardLoading || journalLoading);
@@ -467,46 +634,71 @@ export default function AILiteCockpitPage() {
   };
 
   const realPnl = isPaper
-    ? paperAccount?.total_pnl ?? journalOverview?.summary.total_realized_pnl_usd ?? null
-    : journalOverview?.summary.daily_pnl_usd ??
-      (dashboard?.account?.equity != null
-        ? (dashboard.account.equity * (dashboard.account.today_pnl_pct ?? 0)) / 100
-        : null);
+    ? paperAccount?.total_pnl ?? journalSummary?.total_realized_pnl_usd ?? null
+    : journalSummary != null && journalSummary.daily_pnl_known !== false
+      ? journalSummary.daily_pnl_usd
+      : null;
 
-  const realizedPnl =
-    paperAccount?.realized_pnl ?? journalOverview?.summary.total_realized_pnl_usd ?? 0;
+  const realizedPnl: number | null = isPaper
+    ? paperAccount?.realized_pnl ?? journalSummary?.total_realized_pnl_usd ?? null
+    : journalSummary != null && journalSummary.total_realized_pnl_known !== false
+      ? journalSummary.total_realized_pnl_usd
+      : null;
 
-  const unrealizedPnl = isPaper
-    ? paperAccount?.unrealized_pnl ?? 0
-    : (ordersPosResp?.positions ?? []).reduce((acc, p) => acc + (p.unrealized_pnl ?? 0), 0);
+  // An empty book only proves "flat" while the broker read succeeded: a failed read must
+  // never render as a calm, position-free account.
+  const liveFeedKnown = isPaper || ordersPosResp?.state === "healthy";
 
+  const unrealizedPnl: number | null = !liveFeedKnown
+    ? null
+    : isPaper
+      ? paperAccount?.unrealized_pnl ?? null
+      : ordersPosResp != null
+        ? (() => {
+            const rows = ordersPosResp.positions ?? [];
+            // One position without a broker P&L makes the total unknown, never a smaller number.
+            if (rows.some((p) => p.unrealized_pnl_known === false || !Number.isFinite(p.unrealized_pnl))) return null;
+            return rows.reduce((acc, p) => acc + p.unrealized_pnl, 0);
+          })()
+        : null;
+
+  const paperClosedTrades = paperAccount?.closed_count ?? null;
+  const journalClosedTrades = journalOverview?.summary.closed_trades ?? null;
+  // A win rate over zero settled trades is undefined, not 0%.
   const realWinRate = isPaper
-    ? paperAccount?.win_rate_pct ?? journalOverview?.summary.win_rate_pct ?? null
-    : journalOverview?.summary.win_rate_pct ?? null;
+    ? (paperClosedTrades != null && paperClosedTrades > 0 ? paperAccount?.win_rate_pct ?? null : null) ??
+      (journalClosedTrades != null && journalClosedTrades > 0
+        ? journalOverview?.summary.win_rate_pct ?? null
+        : null)
+    : journalClosedTrades != null && journalClosedTrades > 0
+      ? journalOverview?.summary.win_rate_pct ?? null
+      : null;
 
   const totalTrades = journalOverview?.summary.closed_trades ?? 0;
   const maxDrawdownLimit = copilotState?.risk_summary.max_drawdown ?? 15;
-  const dailyLossLimit = copilotState?.risk_summary.daily_loss_limit ?? 5;
-  const dailyLossRemainingPct = Math.max(
-    0,
-    Math.min(
-      100,
-      dashboard?.risk?.daily_loss_remaining_pct ??
-        dailyLossLimit - Math.max(0, -(dashboard?.account?.today_pnl_pct ?? 0))
-    )
-  );
+  // The limit the firewall actually enforces, read from its own guard. The copilot summary is
+  // a different source and can disagree with what blocks an order.
+  const enforcedDailyLossLimitPct: number | null = (() => {
+    const limit = riskOverview?.guards?.find((g) => g.key === "daily_loss")?.limit_value;
+    return limit != null && Number.isFinite(limit) && limit > 0 ? limit * 100 : null;
+  })();
+  const budgetVerified = isBudgetVerified(riskOverview?.guards);
+  const dailyLossRemainingPct = dailyLossRemainingPctOf(dashboard);
 
-  const emergencyLocked = Boolean(riskOverview?.emergency_locked);
-  const newEntriesBlocked = Boolean(
-    copilotState?.risk_summary.new_entries_blocked ||
-      (riskOverview?.active_locks?.length ?? 0) > 0 ||
-      emergencyLocked
-  );
+  const lockState = entryLockState({
+    emergencyLocked: riskOverview?.emergency_locked,
+    activeLockCount: riskOverview?.active_locks?.length,
+    externalBlocked: copilotState?.risk_summary.new_entries_blocked,
+    accountState: riskOverview?.account_state,
+    reasonCodes: riskOverview?.reason_codes,
+  });
+  const newEntriesBlocked = lockState === "blocked";
+  const lockUnknown = lockState === "unknown";
 
   const readinessCounts = countPassedReadinessChecks(readiness?.checks);
   const exchangeOk =
     (globalStatus?.exchange_state ?? dashboard?.system?.exchange_state ?? "").toLowerCase() === "ok";
-  const fastTrackMs = dashboard?.system?.fast_track_latency_ms;
+  const fastTrackMs = measuredLatencyMs(dashboard?.system?.fast_track_latency_ms);
 
   const realChartSeries = useMemo<ChartPoint[]>(() => {
     const jPoints = (journalOverview?.equity_curve ?? [])
@@ -521,10 +713,17 @@ export default function AILiteCockpitPage() {
       .filter((p) => Boolean(p.date) && Number.isFinite(p.value) && p.value > 0);
   }, [journalOverview, eqCurve, isPaper]);
 
-  const realCurrentDrawdown = Math.max(
-    0,
-    Math.abs(Number(journalOverview?.summary.drawdown_pct ?? 0))
-  );
+  const journalDrawdownRaw = journalSummary?.drawdown_pct;
+  const journalDrawdownKnown = journalSummary != null && journalSummary.drawdown_known !== false;
+  const realCurrentDrawdown: number | null =
+    journalDrawdownKnown && journalDrawdownRaw != null && Number.isFinite(Number(journalDrawdownRaw))
+      ? Math.max(0, Math.abs(Number(journalDrawdownRaw)))
+      : null;
+  const journalMaxDdRaw = journalSummary?.max_drawdown_pct;
+  const realJournalMaxDd: number | null =
+    journalDrawdownKnown && journalMaxDdRaw != null && Number.isFinite(Number(journalMaxDdRaw))
+      ? Math.max(0, Math.abs(Number(journalMaxDdRaw)))
+      : null;
 
   const activeSeries = useMemo(() => {
     return sliceByRange(realChartSeries, rangeWindow);
@@ -542,32 +741,36 @@ export default function AILiteCockpitPage() {
   }, [activeSeries, realChartSeries]);
 
   const totalEquity = realEquity ?? 0;
+  const availableCash: number | null = isPaper ? (paperAccount?.cash ?? null) : null;
   const totalPnl = realPnl ?? 0;
   const returnPct =
     realEquity != null && realEquity > 0 && realPnl != null
       ? (realPnl / Math.max(realEquity - realPnl, 1)) * 100
       : null;
 
-  const realCurveMaxDd = useMemo(() => {
-    if (realChartSeries.length < 2) return 0;
+  const realCurveMaxDd = useMemo<number | null>(() => {
+    if (realChartSeries.length < 2) return null;
     const u = computeUnderwaterSeries(realChartSeries);
     return Math.abs(Math.min(...u.map((x) => x.value), 0));
   }, [realChartSeries]);
 
-  const maxDrawdown = Math.max(
-    realCurrentDrawdown,
-    Math.max(0, Number(journalOverview?.summary.max_drawdown_pct ?? 0)),
-    realCurveMaxDd
-  );
+  const drawdownKnown =
+    realCurrentDrawdown != null || realJournalMaxDd != null || realCurveMaxDd != null;
+  const maxDrawdown: number | null = drawdownKnown
+    ? Math.max(realCurrentDrawdown ?? 0, realJournalMaxDd ?? 0, realCurveMaxDd ?? 0)
+    : null;
   const currentDrawdown = realCurrentDrawdown;
   const winRate = realWinRate;
 
-  const safetyHeadroomPct = Math.round(
-    Math.max(
-      0,
-      Math.min(100, ((maxDrawdownLimit - currentDrawdown) / Math.max(maxDrawdownLimit, 1)) * 100)
-    )
-  );
+  const safetyHeadroomPct: number | null =
+    currentDrawdown == null
+      ? null
+      : Math.round(
+          Math.max(
+            0,
+            Math.min(100, ((maxDrawdownLimit - currentDrawdown) / Math.max(maxDrawdownLimit, 1)) * 100)
+          )
+        );
 
   const openPositions = useMemo(() => {
     if (isPaper) {
@@ -576,7 +779,7 @@ export default function AILiteCockpitPage() {
         signalId: p.signal_id,
         symbol: p.symbol,
         side: p.side.toUpperCase(),
-        source: p.source_type || "paper",
+        source: formatSourceTypeCn(p.source_type || "paper"),
         entryPrice: p.entry_price,
         currentPrice: p.current_price,
         notionalUsd: p.size_usdt,
@@ -585,26 +788,33 @@ export default function AILiteCockpitPage() {
         pnlPct: p.pnl_pct,
         sl: p.stop_loss,
         tp: p.take_profit,
+        stale: isStaleMark(p.price_age_s),
         kind: "paper" as const,
       }));
     }
-    return (ordersPosResp?.positions ?? []).map((p) => ({
-      id: p.id,
-      signalId: p.id,
-      symbol: p.symbol,
-      side: p.side.toUpperCase(),
-      source: "live_broker",
-      entryPrice: p.avg_entry_price,
-      currentPrice: p.current_price,
-      notionalUsd: Math.abs(p.quantity * p.current_price),
-      sizeLabel: `${p.quantity}`,
-      pnl: p.unrealized_pnl,
-      pnlPct: p.unrealized_pnl_pct,
-      sl: p.stop_loss,
-      tp: p.take_profit,
-      kind: "live" as const,
-    }));
-  }, [isPaper, paperOpenResp, ordersPosResp]);
+    return (ordersPosResp?.positions ?? []).map((p) => {
+      const priceKnown = p.current_price_known !== false && Number.isFinite(p.current_price) && p.current_price > 0;
+      return {
+        id: p.id,
+        signalId: p.id,
+        symbol: p.symbol,
+        side: p.side.toUpperCase(),
+        // The account decides the wording: broker_demo money is broker money but not real money.
+        source: formatRunModeCn(effectiveAccountMode),
+        entryPrice: p.avg_entry_price,
+        currentPrice: priceKnown ? p.current_price : null,
+        // A cost basis is not a market value: without a mark there is no notional to report.
+        notionalUsd: priceKnown ? Math.abs(p.quantity * p.current_price) : null,
+        sizeLabel: `${p.quantity}`,
+        pnl: p.unrealized_pnl_known === false ? null : p.unrealized_pnl,
+        pnlPct: p.unrealized_pnl_pct_known === false ? null : p.unrealized_pnl_pct,
+        sl: p.stop_loss,
+        tp: p.take_profit,
+        stale: false,
+        kind: "live" as const,
+      };
+    });
+  }, [isPaper, paperOpenResp, ordersPosResp, effectiveAccountMode]);
 
   const openOrders = useMemo(() => {
     if (isPaper) {
@@ -613,7 +823,7 @@ export default function AILiteCockpitPage() {
         signalId: o.signal_id,
         symbol: o.symbol,
         side: o.side.toUpperCase(),
-        type: "LIMIT / TRIGGER",
+        type: "限价 / 条件",
         price: o.entry_price,
         qtyLabel: formatUsd(o.size_usdt),
         status: o.status,
@@ -629,7 +839,7 @@ export default function AILiteCockpitPage() {
         symbol: o.symbol,
         side: o.side.toUpperCase(),
         type: o.type.toUpperCase(),
-        price: o.price ?? 0,
+        price: o.price,
         qtyLabel: `${o.quantity}`,
         status: o.status,
         createdAt: o.created_at,
@@ -642,7 +852,7 @@ export default function AILiteCockpitPage() {
       id: t.trade_ref,
       symbol: t.symbol,
       side: t.side.toUpperCase(),
-      source: t.source_type || t.account_mode,
+      source: formatSourceTypeCn(t.source_type || t.account_mode),
       entryPrice: t.entry_price,
       exitPrice: t.exit_price,
       pnl: t.pnl_usd,
@@ -655,7 +865,7 @@ export default function AILiteCockpitPage() {
       id: p.id,
       symbol: p.symbol,
       side: p.side.toUpperCase(),
-      source: p.source_type || "paper",
+      source: formatSourceTypeCn(p.source_type || "paper"),
       entryPrice: p.entry_price,
       exitPrice: p.exit_price,
       pnl: p.pnl_usdt,
@@ -672,143 +882,167 @@ export default function AILiteCockpitPage() {
       if (f.pnl > 0) grossWin += f.pnl;
       else if (f.pnl < 0) grossLoss += Math.abs(f.pnl);
     }
-    if (grossLoss <= 0) return grossWin > 0 ? grossWin : null;
-    return grossWin / grossLoss;
+    // Gross profit over zero gross loss is undefined. Returning grossWin here printed a
+    // USD amount as a profit factor and marked it healthy whenever it exceeded 1.5.
+    return grossLoss > 0 ? grossWin / grossLoss : null;
   }, [recentDeals]);
 
   /** Bitsgap-style Capital Allocation & Hyperliquid Net Exposure */
   const allocationStats = useMemo(() => {
-    const deployedUsd = openPositions.reduce((sum, p) => sum + (Number.isFinite(p.notionalUsd) ? p.notionalUsd : 0), 0);
-    const longUsd = openPositions
-      .filter((p) => p.side === "LONG" || p.side === "BUY")
-      .reduce((sum, p) => sum + (Number.isFinite(p.notionalUsd) ? p.notionalUsd : 0), 0);
-    const shortUsd = Math.max(0, deployedUsd - longUsd);
-    const base = Math.max(totalEquity, 1);
-    const utilPct = Math.min(100, (deployedUsd / base) * 100);
-    const netExposurePct = ((longUsd - shortUsd) / base) * 100;
-    const freePct = Math.max(0, 100 - utilPct);
-    return { deployedUsd, longUsd, shortUsd, utilPct, netExposurePct, freePct };
-  }, [openPositions, totalEquity]);
+    const notional = (p: { notionalUsd: number | null }) =>
+      p.notionalUsd != null && Number.isFinite(p.notionalUsd) ? p.notionalUsd : 0;
+    // One position without a mark price makes every exposure total unknown, never smaller,
+    // and an unread book makes all of them unknown rather than zero.
+    const allKnown = liveFeedKnown && openPositions.every((p) => p.notionalUsd != null && Number.isFinite(p.notionalUsd));
+    const deployedUsd = allKnown ? openPositions.reduce((sum, p) => sum + notional(p), 0) : null;
+    const longUsd = allKnown
+      ? openPositions.filter((p) => p.side === "LONG" || p.side === "BUY").reduce((sum, p) => sum + notional(p), 0)
+      : null;
+    const shortUsd = allKnown
+      ? openPositions.filter((p) => p.side === "SHORT" || p.side === "SELL").reduce((sum, p) => sum + notional(p), 0)
+      : null;
+    // Ratios against an unknown equity would be fabricated numbers, so they stay null.
+    const equityKnown = realEquity != null && realEquity > 0;
+    const base = equityKnown ? realEquity : 1;
+    const utilPct = equityKnown && deployedUsd != null ? Math.min(100, (deployedUsd / base) * 100) : null;
+    const netExposurePct =
+      equityKnown && longUsd != null && shortUsd != null ? ((longUsd - shortUsd) / base) * 100 : null;
+    const freePct = utilPct == null ? null : Math.max(0, 100 - utilPct);
+    return { deployedUsd, longUsd, shortUsd, utilPct, netExposurePct, freePct, equityKnown };
+  }, [openPositions, realEquity, totalEquity, liveFeedKnown]);
 
-  /** FMZ-style Live Engine Decision & Telemetry Pulse Feed */
-  const engineEvents = useMemo(() => {
-    const now = new Date();
-    const fmtTime = (offsetMin: number) =>
-      new Date(now.getTime() - offsetMin * 60_000).toLocaleTimeString("zh-CN", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      });
-
+  /**
+   * Engine state snapshot. Every line is derived from a fetched payload — no
+   * synthesized timestamps and no "live" claim, because the backend exposes no
+   * decision-event stream to render.
+   */
+  const engineSnapshot = useMemo(() => {
     const items: Array<{
       id: string;
-      time: string;
       tag: "RISK" | "ENGINE" | "STRATEGY" | "EXEC";
       tone: "bull" | "warn" | "bear" | "info";
       text: string;
     }> = [];
 
-    // 1. Risk firewall telemetry
+    const activeLocks = riskOverview?.active_locks?.length ?? 0;
     items.push({
-      id: `risk-${pulseTick}`,
-      time: fmtTime(0),
+      id: "risk",
       tag: "RISK",
-      tone: newEntriesBlocked ? "bear" : "bull",
+      tone: newEntriesBlocked ? "bear" : lockUnknown ? "warn" : "bull",
       text: newEntriesBlocked
-        ? `全局风控拦截生效中 · 活跃锁 ${Math.max(1, riskOverview?.active_locks?.length ?? 0)} 项`
-        : `防火墙校验通过 · 距日亏红线余量 ${dailyLossLimit}% · 回撤余量 ${safetyHeadroomPct}%`,
+        ? riskOverview != null
+          ? `风控拦截生效中 · 活跃锁 ${activeLocks} 项`
+          : "风控拦截生效中 · 锁定明细未加载"
+        : lockUnknown
+          ? "风控状态待确认 · 防火墙锁定状态尚未返回"
+          : `防线无活跃锁 · 日亏预算剩余 ${
+              dailyLossRemainingPct == null ? "—" : `${dailyLossRemainingPct.toFixed(1)}%`
+            } · 回撤预算剩余 ${safetyHeadroomPct == null ? "—" : `${safetyHeadroomPct}%`}`,
     });
 
-    // 2. Runtime connectivity & latency
+    const latency = fastTrackMs;
+    const latencyLabel = latency == null ? "延迟未测" : `延迟 ${Math.round(latency)}ms`;
     items.push({
-      id: `engine-${pulseTick}`,
-      time: fmtTime(1),
+      id: "engine",
       tag: "ENGINE",
-      tone: exchangeOk || isPaper ? "info" : "warn",
+      tone: isPaper || exchangeOk ? "info" : "warn",
       text: isPaper
-        ? `Paper 撮合引擎心跳在线${fastTrackMs ? ` · 通道 ${Math.round(fastTrackMs)}ms` : " · 实时就绪"}`
+        ? `模拟撮合通道 · ${latencyLabel}`
         : exchangeOk
-          ? `实盘通道已连通${fastTrackMs ? ` · 延迟 ${Math.round(fastTrackMs)}ms` : ""}`
-          : "实盘通道待机 · 请检查连接配置或切回模拟盘",
+          ? `${accountScopeLabel}通道已连通 · ${latencyLabel}`
+          : `${accountScopeLabel}通道未连通 · 状态 ${
+              (globalStatus?.exchange_state ?? dashboard?.system?.exchange_state ?? "unknown").toString()
+            }`,
     });
 
-    // 3. Active strategies or standby
-    if (activeDepCount > 0) {
-      const top = deployments.find((d) => d.status === "active");
-      items.push({
-        id: `strat-active-${top?.id ?? 0}`,
-        time: fmtTime(2),
-        tag: "STRATEGY",
-        tone: "bull",
-        text: `${activeDepCount} 套策略自动巡检中 · 主引擎 ${top?.name ?? ""} (${top?.timeframe ?? "1h"}) 监听信号`,
-      });
-    } else {
-      items.push({
-        id: "strat-idle",
-        time: fmtTime(2),
-        tag: "STRATEGY",
-        tone: "info",
-        text: "策略调度器待命 · 0 套运行中，可一键启动范式模拟托管",
-      });
-    }
+    const top = deployments.find((d) => d.status === "active");
+    items.push({
+      id: "strategy",
+      tag: "STRATEGY",
+      tone: activeDepCount > 0 ? "bull" : "info",
+      text:
+        activeDepCount > 0
+          ? `运行中部署 ${activeDepCount} 套${
+              top ? ` · ${top.name}${top.timeframe ? ` (${top.timeframe})` : ""}` : ""
+            }`
+          : "当前无运行中部署",
+    });
 
-    // 4. Most recent position / fill if any
-    if (openPositions.length > 0) {
-      const p = openPositions[0];
+    const pos = openPositions[0];
+    const deal = recentDeals[0];
+    if (pos) {
       items.push({
-        id: `pos-${p.id}`,
-        time: fmtTime(4),
+        id: `pos-${pos.id}`,
         tag: "EXEC",
-        tone: p.pnl >= 0 ? "bull" : "warn",
-        text: `监控持仓 ${p.symbol} ${p.side} · 浮盈 ${formatSignedUsd(p.pnl)} · 止损护栏已挂接`,
+        tone: pos.pnl == null ? "info" : pos.pnl >= 0 ? "bull" : "bear",
+        text: `持仓 ${pos.symbol} ${formatSideLabelCn(pos.side)} · 浮动盈亏 ${formatSignedUsd(pos.pnl)}`,
       });
-    } else if (recentDeals.length > 0) {
-      const d = recentDeals[0];
+    } else if (deal) {
       items.push({
-        id: `deal-${d.id}`,
-        time: fmtTime(5),
+        id: `deal-${deal.id}`,
         tag: "EXEC",
-        tone: d.pnl >= 0 ? "bull" : "bear",
-        text: `最近结算 ${d.symbol} ${d.side} · ${formatSignedUsd(d.pnl)} (${d.reason})`,
+        tone: deal.pnl == null ? "info" : deal.pnl >= 0 ? "bull" : "bear",
+        text: `最近结算 ${deal.symbol} ${formatSideLabelCn(deal.side)} · ${formatSignedUsd(deal.pnl)}（${formatExitReasonCn(deal.reason)}）`,
+      });
+    } else if (!liveFeedKnown) {
+      items.push({
+        id: "exec-unknown",
+        tag: "EXEC",
+        tone: "warn",
+        text: "持仓与挂单未获取 · 交易通道未连通或读取失败",
       });
     } else {
       items.push({
-        id: "exec-clean",
-        time: fmtTime(5),
+        id: "exec-flat",
         tag: "EXEC",
         tone: "info",
-        text: `账本对齐完毕 · 持仓 0 · 挂单 ${openOrders.length} · 资金 100% 空闲待命`,
+        text: `无持仓 · 挂单 ${openOrders.length} · 资金占用 ${
+          allocationStats.utilPct == null ? "—" : formatPct(allocationStats.utilPct, 2)
+        }`,
       });
     }
 
     return items;
   }, [
-    pulseTick,
     newEntriesBlocked,
+    lockUnknown,
     riskOverview,
-    dailyLossLimit,
+    dailyLossRemainingPct,
     safetyHeadroomPct,
-    exchangeOk,
-    isPaper,
     fastTrackMs,
+    isPaper,
+    accountScopeLabel,
+    exchangeOk,
+    globalStatus,
+    dashboard,
     activeDepCount,
     deployments,
     openPositions,
     recentDeals,
     openOrders.length,
+    allocationStats.utilPct,
+    liveFeedKnown,
   ]);
 
   const accentHex = isCyber ? "#00ff9d" : "#d8ff3d";
   const badgeRadius = isCyber ? "rounded-[2px]" : "rounded-[6px]";
-  const ddRatio = Math.min(100, Math.max(0, (currentDrawdown / Math.max(maxDrawdownLimit, 1)) * 100));
-  const dailyLossRemainingUsd = Math.max(0, totalEquity * (dailyLossLimit / 100));
+  const ddRatio: number | null =
+    currentDrawdown == null
+      ? null
+      : Math.min(100, Math.max(0, (currentDrawdown / Math.max(maxDrawdownLimit, 1)) * 100));
+  // A budget may only be shown by a surface that can see it enforced: when the firewall cannot
+  // measure a guard it enforces none of them, so a dollar figure would advertise a limit that
+  // nothing checks.
+  const dailyLossBudgetUsd: number | null =
+    budgetVerified && realEquity != null && enforcedDailyLossLimitPct != null
+      ? Math.max(0, realEquity * (enforcedDailyLossLimitPct / 100))
+      : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Slim Header ONLY in Pro mode (Lite mode uses global LiteTopNav) */}
       {isPro && (
-        <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 lg:px-6">
+        <header className="quant-topbar sticky top-0 z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 py-1.5 lg:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -824,28 +1058,35 @@ export default function AILiteCockpitPage() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-[8px] border border-border bg-card p-0.5 font-mono text-[11px]">
-              <button
-                type="button"
-                onClick={() => setAccountMode("paper")}
-                className={cn(
-                  "rounded-[6px] px-2.5 py-1 font-bold transition",
-                  isPaper ? "bg-accent text-on-accent" : "text-text-2 hover:text-text"
-                )}
-              >
-                模拟盘
-              </button>
-              <button
-                type="button"
-                onClick={() => setAccountMode("live")}
-                className={cn(
-                  "rounded-[6px] px-2.5 py-1 font-bold transition",
-                  !isPaper ? "bg-bull-soft text-bull" : "text-text-2 hover:text-text"
-                )}
-              >
-                实盘
-              </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <div
+              role="group"
+              aria-label="全局账户模式"
+              className="inline-flex shrink-0 rounded-[8px] border border-border bg-card p-0.5 font-mono text-[11px]"
+            >
+              {(["paper", "broker_demo", "live"] as AccountModeId[]).map((m) => {
+                const active = accountMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setAccountMode(m)}
+                    title={ACCOUNT_MODES[m].description}
+                    className={cn(
+                      "whitespace-nowrap rounded-[6px] px-2.5 py-1 font-bold transition",
+                      active
+                        ? m === "live"
+                          ? "bg-danger text-white"
+                          : m === "broker_demo"
+                            ? "bg-warn/20 text-warn"
+                            : "bg-accent text-on-accent"
+                        : "text-text-2 hover:text-text"
+                    )}
+                  >
+                    {ACCOUNT_MODES[m].shortLabel}
+                  </button>
+                );
+              })}
             </div>
 
             <VoltButton size="sm" variant="secondary" icon={<Layers />} onClick={() => setAppMode("lite")}>
@@ -880,17 +1121,30 @@ export default function AILiteCockpitPage() {
                 : "linear-gradient(90deg, transparent 5%, rgba(216,255,61,0.38) 50%, transparent 95%)",
             }}
           />
-          <div className="grid grid-cols-2 divide-y divide-border/70 sm:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-y-0">
+          <div className="grid grid-cols-2 divide-y divide-border/70 sm:grid-cols-3 xl:grid-cols-6 xl:divide-x xl:divide-y-0">
             {/* Cell 1: Portfolio Equity */}
             <div className="flex flex-col justify-between px-4 py-3">
               <div className="flex items-center justify-between gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-3">
-                <span>{isPaper ? "模拟账户权益" : "实盘账户权益"}</span>
+                <span>{accountScopeLabel}账户权益</span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
                 {accountLoading ? (
                   <div className="h-[22px] w-24 animate-pulse rounded bg-surface-2" />
                 ) : realEquity == null ? (
-                  <span className="font-mono text-[16px] font-bold text-bear">获取失败</span>
+                  <span
+                    className={cn(
+                      "font-mono text-[16px] font-bold",
+                      accountErrorMessage ? "text-bear" : "text-text-3"
+                    )}
+                    title={
+                      accountErrorMessage ??
+                      (isPaper
+                        ? "模拟账本尚未返回权益"
+                        : `${accountScopeLabel}账户权益未知：未接入券商账户，或券商余额读取失败`)
+                    }
+                  >
+                    {accountErrorMessage ? "获取失败" : "—"}
+                  </span>
                 ) : (
                   <span className="font-display text-[19px] leading-none font-extrabold tracking-tight text-text tnum">
                     <CountUp to={realEquity} prefix="$" decimals={2} separator="," duration={0.55} />
@@ -901,16 +1155,11 @@ export default function AILiteCockpitPage() {
                 {accountLoading ? (
                   <span className="text-text-3">同步中…</span>
                 ) : returnPct == null ? (
-                  <span className="text-text-3">--</span>
+                  <span className="text-text-3">—</span>
                 ) : (
-                  <span
-                    className={cn(
-                      "font-bold",
-                      returnPct >= 0 ? "text-bull" : "text-bear"
-                    )}
-                  >
-                    {returnPct >= 0 ? "+" : ""}
-                    {returnPct.toFixed(2)}%
+                  <span className={cn("font-bold", pnlTone(returnPct))}>
+                    {isPaper ? "累计收益率 " : "今日收益率 "}
+                    {formatSignedPct(returnPct)}
                   </span>
                 )}
               </div>
@@ -924,21 +1173,26 @@ export default function AILiteCockpitPage() {
               {accountLoading ? (
                 <div className="mt-1.5 h-[22px] w-20 animate-pulse rounded bg-surface-2" />
               ) : realPnl == null ? (
-                <div className="mt-1.5 font-mono text-[16px] font-bold text-text-3">--</div>
+                <div
+                  className="mt-1.5 font-mono text-[16px] font-bold text-text-3"
+                  title="账本尚未返回已结算盈亏"
+                >
+                  —
+                </div>
               ) : (
                 <div
                   className={cn(
                     "mt-1.5 font-display text-[19px] leading-none font-extrabold tracking-tight tnum",
-                    totalPnl >= 0 ? "text-bull" : "text-bear"
+                    pnlTone(totalPnl)
                   )}
                 >
                   {formatSignedUsd(totalPnl)}
                 </div>
               )}
-              <div className="mt-1 flex items-center gap-2 font-mono text-[10px] text-text-3 tnum">
-                <span>浮盈 {realEquity != null ? formatSignedUsd(unrealizedPnl) : "--"}</span>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-text-3 tnum">
+                <span className="whitespace-nowrap">浮盈 {formatSignedUsd(unrealizedPnl)}</span>
                 <span>·</span>
-                <span>实结 {realEquity != null ? formatSignedUsd(realizedPnl) : "--"}</span>
+                <span className="whitespace-nowrap">实结 {formatSignedUsd(realizedPnl)}</span>
               </div>
             </div>
 
@@ -948,9 +1202,18 @@ export default function AILiteCockpitPage() {
                 胜率 · 盈亏比
               </span>
               <div className="mt-1.5 flex items-baseline gap-2 font-display text-[19px] leading-none font-extrabold tracking-tight text-text tnum">
-                <span>{winRate != null ? `${winRate.toFixed(1)}%` : "--"}</span>
-                <span className="font-mono text-[11px] font-semibold text-text-3">
-                  PF {profitFactor != null ? profitFactor.toFixed(2) : "--"}
+                <span title={winRate == null ? "还没有已结算回合，胜率无定义" : undefined}>
+                  {winRate != null ? `${winRate.toFixed(1)}%` : "—"}
+                </span>
+                <span
+                  className="font-mono text-[11px] font-semibold text-text-3"
+                  title={
+                    profitFactor == null
+                      ? "没有亏损回合，盈亏比无定义"
+                      : `按最近 ${recentDeals.length} 笔已结算回合计算`
+                  }
+                >
+                  PF {profitFactor != null ? profitFactor.toFixed(2) : "—"}
                 </span>
               </div>
               <div className="mt-1 font-mono text-[10px] text-text-3 tnum">
@@ -960,13 +1223,21 @@ export default function AILiteCockpitPage() {
 
             {/* Cell 4: Max Drawdown */}
             <div className="flex flex-col justify-between px-4 py-3">
-              <div className="flex items-center justify-between font-mono text-[10px] font-semibold uppercase tracking-wider text-text-3">
-                <span>当前回撤</span>
-                <span className="text-text-2 tnum">红线 {maxDrawdownLimit}%</span>
+              <div className="flex items-center justify-between gap-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-3">
+                <span className="whitespace-nowrap">当前回撤</span>
+                <span className="whitespace-nowrap text-text-2 tnum">参考线 {maxDrawdownLimit}%</span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5 font-display text-[19px] leading-none font-extrabold tracking-tight text-text tnum">
-                <span className={currentDrawdown > maxDrawdownLimit * 0.6 ? "text-bear" : "text-text"}>
-                  -{currentDrawdown.toFixed(2)}%
+                <span
+                  className={cn(
+                    currentDrawdown != null && currentDrawdown > maxDrawdownLimit * 0.6
+                      ? "text-bear"
+                      : currentDrawdown == null
+                        ? "text-text-3"
+                        : "text-text"
+                  )}
+                >
+                  {formatDrawdownPct(currentDrawdown)}
                 </span>
               </div>
               <div className="mt-1.5 flex items-center gap-2">
@@ -974,14 +1245,20 @@ export default function AILiteCockpitPage() {
                   <div
                     className="h-full transition-all duration-300"
                     style={{
-                      width: `${Math.max(2, ddRatio)}%`,
+                      width: `${ddRatio == null ? 0 : Math.max(2, ddRatio)}%`,
                       background:
-                        ddRatio > 70 ? "#ff4d6d" : ddRatio > 40 ? "#ffb84d" : "#3df584",
+                        ddRatio == null
+                          ? "transparent"
+                          : ddRatio > 70
+                            ? "#ff4d6d"
+                            : ddRatio > 40
+                              ? "#ffb84d"
+                              : "#3df584",
                     }}
                   />
                 </div>
-                <span className="font-mono text-[9.5px] text-text-3 tnum">
-                  余量 {safetyHeadroomPct}%
+                <span className="font-mono text-[10px] text-text-3 tnum">
+                  余量 {safetyHeadroomPct == null ? "—" : `${safetyHeadroomPct}%`}
                 </span>
               </div>
             </div>
@@ -998,29 +1275,55 @@ export default function AILiteCockpitPage() {
                 </span>
               </div>
               <div className="mt-1 font-mono text-[10px] text-text-3 tnum">
-                持仓 {openPositions.length} · 挂单 {openOrders.length} · 利用率 {allocationStats.utilPct.toFixed(0)}%
+                持仓 {liveFeedKnown ? openPositions.length : "—"} · 挂单{" "}
+                {liveFeedKnown ? openOrders.length : "—"} · 利用率{" "}
+                {allocationStats.utilPct == null ? "—" : formatPct(allocationStats.utilPct, 2)}
               </div>
             </div>
 
             {/* Cell 6: Runtime & Risk Guard */}
             <div className="flex flex-col justify-between px-4 py-3">
-              <div className="flex items-center justify-between font-mono text-[10px] font-semibold uppercase tracking-wider text-text-3">
-                <span>防火墙状态</span>
+              <div className="flex items-center justify-between gap-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-3">
+                <span className="whitespace-nowrap">防火墙状态</span>
                 <Link
                   to="/risk"
-                  className="text-accent-text no-underline hover:underline"
+                  className="inline-flex min-h-[24px] min-w-[24px] items-center whitespace-nowrap text-accent-text no-underline hover:underline"
                 >
                   调节
                 </Link>
               </div>
               <div className="mt-1.5 flex items-center gap-1.5 font-display text-[15px] leading-none font-extrabold">
-                <span className={newEntriesBlocked ? "volt-led-bear" : "volt-led-bull"} />
-                <span className={newEntriesBlocked ? "text-bear" : "text-bull"}>
-                  {newEntriesBlocked ? "已禁止开新仓" : "护栏正常"}
+                <span
+                  className={
+                    newEntriesBlocked
+                      ? "volt-led-bear"
+                      : lockUnknown || !budgetVerified
+                        ? "volt-led-warn"
+                        : "volt-led-bull"
+                  }
+                />
+                <span
+                  className={
+                    newEntriesBlocked ? "text-bear" : lockUnknown || !budgetVerified ? "text-warn" : "text-bull"
+                  }
+                  title={
+                    !newEntriesBlocked && !lockUnknown && !budgetVerified
+                      ? "护栏未验证：防火墙未能测得日亏/周亏/连亏任一预算，无法确认防线完好"
+                      : undefined
+                  }
+                >
+                  {newEntriesBlocked
+                    ? "已禁止开新仓"
+                    : lockUnknown
+                      ? "护栏待确认"
+                      : budgetVerified
+                        ? "护栏正常"
+                        : "护栏未验证"}
                 </span>
               </div>
               <div className="mt-1 font-mono text-[10px] text-text-3 tnum">
-                日亏余量 {realEquity != null ? formatUsd(dailyLossRemainingUsd) : "--"} · {fastTrackMs && fastTrackMs > 0 ? `${Math.round(fastTrackMs)}ms` : "实时"}
+                日亏预算 {dailyLossBudgetUsd != null ? formatUsd(dailyLossBudgetUsd) : "—"} ·{" "}
+                {fastTrackMs != null ? `${Math.round(fastTrackMs)}ms` : "延迟未测"}
               </div>
             </div>
           </div>
@@ -1061,7 +1364,7 @@ export default function AILiteCockpitPage() {
                           type="button"
                           onClick={() => setRangeWindow(rw)}
                           className={cn(
-                            "cursor-pointer px-2 py-0.5 font-semibold transition",
+                            "inline-flex min-h-[24px] cursor-pointer items-center px-2 py-0.5 font-semibold transition",
                             isCyber ? "rounded-[2px]" : "rounded-[5px]",
                             rangeWindow === rw
                               ? "bg-surface-2 text-text"
@@ -1117,30 +1420,34 @@ export default function AILiteCockpitPage() {
                         {
                           label: "PROFIT FACTOR",
                           title: "盈亏比",
-                          val: profitFactor != null ? profitFactor.toFixed(2) : "--",
+                          val: profitFactor != null ? profitFactor.toFixed(2) : "—",
                           ok: profitFactor != null && profitFactor >= 1.5,
-                          sub: "目标 > 1.50",
+                          sub: `近 ${recentDeals.length} 笔 · 目标 > 1.50`,
+                          hint: profitFactor == null ? "没有亏损回合，盈亏比无定义" : undefined,
                         },
                         {
                           label: "WIN RATE",
                           title: "胜率",
-                          val: winRate != null ? `${winRate.toFixed(1)}%` : "--",
+                          val: winRate != null ? `${winRate.toFixed(1)}%` : "—",
                           ok: winRate != null && winRate >= 50,
                           sub: `${totalTrades} 笔统计`,
+                          hint: winRate == null ? "还没有已结算回合，胜率无定义" : undefined,
                         },
                         {
                           label: "MAX DRAWDOWN",
                           title: "最大回撤",
-                          val: `-${maxDrawdown.toFixed(2)}%`,
-                          ok: maxDrawdown < maxDrawdownLimit * 0.7,
-                          sub: `红线 -${maxDrawdownLimit}%`,
+                          val: formatDrawdownPct(maxDrawdown),
+                          ok: maxDrawdown != null && maxDrawdown < maxDrawdownLimit * 0.7,
+                          sub: `参考线 -${maxDrawdownLimit}%`,
+                          hint: maxDrawdown == null ? "净值样本不足，回撤未知" : undefined,
                         },
                         {
                           label: "READINESS",
                           title: "实盘准入",
-                          val: `${readinessCounts.passed}/${readinessCounts.total || 0}`,
+                          val: readinessCounts.known ? `${readinessCounts.passed}/${readinessCounts.total}` : "未确认",
                           ok: Boolean(readiness?.can_start_live_small),
-                          sub: readiness?.can_start_live_small ? "满足小仓实盘" : "建议先模拟验证",
+                          sub: readiness == null ? "核验中" : readiness.can_start_live_small ? "满足小仓实盘" : "建议先模拟验证",
+                          hint: readiness == null ? "准入检查尚未返回" : undefined,
                         },
                       ].map((m) => (
                         <div
@@ -1150,7 +1457,7 @@ export default function AILiteCockpitPage() {
                             isCyber ? "rounded-[4px]" : "rounded-[10px]"
                           )}
                         >
-                          <div className="flex items-center justify-between font-mono text-[9.5px] text-text-3">
+                          <div className="flex items-center justify-between font-mono text-[10px] text-text-3">
                             <span>{m.label}</span>
                             <StatusMark
                               status={m.ok ? "done" : "pending"}
@@ -1159,7 +1466,7 @@ export default function AILiteCockpitPage() {
                               color="#71717a"
                             />
                           </div>
-                          <div className="mt-1.5 font-display text-[21px] font-extrabold text-text tnum">
+                          <div className="mt-1.5 font-display text-[21px] font-extrabold text-text tnum" title={m.hint}>
                             {m.val}
                           </div>
                           <div className="mt-1 font-mono text-[10px] text-text-3">
@@ -1178,9 +1485,17 @@ export default function AILiteCockpitPage() {
                     >
                       {[
                         {
-                          ok: !newEntriesBlocked,
+                          ok: lockState === "clear",
                           title: "全局账户防火墙校验",
-                          detail: newEntriesBlocked ? "当前存在活跃锁定，自动拦截新开仓" : `安全余量 ${safetyHeadroomPct}% · 日亏上限 -${dailyLossLimit}%`,
+                          detail: newEntriesBlocked
+                            ? "当前存在活跃锁定，自动拦截新开仓"
+                            : lockUnknown
+                              ? "防火墙锁定状态尚未返回，无法确认是否放行"
+                              : `安全余量 ${safetyHeadroomPct == null ? "—" : `${safetyHeadroomPct}%`} · 日亏上限 ${
+                                  enforcedDailyLossLimitPct == null
+                                    ? "—"
+                                    : formatDrawdownPct(enforcedDailyLossLimitPct, 2)
+                                }`,
                         },
                         {
                           ok: exchangeOk || isPaper,
@@ -1188,8 +1503,8 @@ export default function AILiteCockpitPage() {
                           detail: isPaper
                             ? "Paper 模拟撮合引擎已就绪"
                             : exchangeOk
-                              ? `实盘接口已连通 (${fastTrackMs ? `${Math.round(fastTrackMs)}ms` : "正常"})`
-                              : "实盘接口未连通，请在设置页检查凭证",
+                              ? `${accountScopeLabel}接口已连通 (${fastTrackMs != null ? `${Math.round(fastTrackMs)}ms` : "延迟未测"})`
+                              : `${accountScopeLabel}接口未连通，请在设置页检查凭证`,
                         },
                         {
                           ok: activeDepCount > 0,
@@ -1234,16 +1549,16 @@ export default function AILiteCockpitPage() {
                   value={detailTab}
                   onChange={(val) => setDetailTab(val as DetailTab)}
                   items={[
-                    { value: "positions", label: `当前持仓 (${openPositions.length})` },
-                    { value: "orders", label: `当前挂单 (${openOrders.length})` },
+                    { value: "positions", label: `当前持仓 (${liveFeedKnown ? openPositions.length : "—"})` },
+                    { value: "orders", label: `当前挂单 (${liveFeedKnown ? openOrders.length : "—"})` },
                     { value: "deals", label: `策略回合 (${recentDeals.length})` },
-                    { value: "logs", label: `执行日志 (${engineEvents.length})` },
+                    { value: "logs", label: `引擎快照 (${engineSnapshot.length})` },
                   ]}
                 />
 
                 <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-text-3">
                   <Activity className="size-3.5 text-accent-text" />
-                  <span>{isPaper ? "PAPER EXECUTION DOCK" : "LIVE OMS DOCK"}</span>
+                  <span>{accountScopeLabel}执行舱</span>
                 </div>
               </div>
 
@@ -1257,9 +1572,9 @@ export default function AILiteCockpitPage() {
                   className="overflow-x-auto"
                 >
                   {detailTab === "positions" && (
-                    <table className="w-full border-collapse text-left font-mono text-[12px]">
+                    <table className="w-full min-w-[900px] border-collapse text-left font-mono text-[12px]">
                       <thead>
-                        <tr className="border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
+                        <tr className="whitespace-nowrap border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
                           <th className="py-2 pl-3 pr-3 font-medium">标的</th>
                           <th className="py-2 pr-3 font-medium">方向 / 策略来源</th>
                           <th className="py-2 pr-3 text-right font-medium">均价 → 现价</th>
@@ -1273,7 +1588,9 @@ export default function AILiteCockpitPage() {
                         {openPositions.length === 0 ? (
                           <tr>
                             <td colSpan={7} className="py-8 text-center text-[11.5px] text-text-3">
-                              当前无持仓 · 策略运行并触发信号后，持仓、止损保护与浮盈将实时同步于此
+                              {liveFeedKnown
+                                ? "当前无持仓 · 策略运行并触发信号后，持仓、止损保护与浮盈将实时同步于此"
+                                : "持仓未获取 · 交易通道未连通或读取失败，无法确认当前持仓"}
                             </td>
                           </tr>
                         ) : (
@@ -1285,7 +1602,7 @@ export default function AILiteCockpitPage() {
                                   <span>{pos.symbol}</span>
                                 </div>
                               </td>
-                              <td className="py-2.5 pr-3">
+                              <td className="whitespace-nowrap py-2.5 pr-3">
                                 <span
                                   className={cn(
                                     "mr-1.5 px-1.5 py-0.5 text-[10px] font-bold",
@@ -1295,49 +1612,114 @@ export default function AILiteCockpitPage() {
                                       : "bg-bear-soft text-bear"
                                   )}
                                 >
-                                  {pos.side}
+                                  {formatSideLabelCn(pos.side)}
                                 </span>
                                 <span className="text-[11px] text-text-3">{pos.source}</span>
                               </td>
                               <td className="py-2.5 pr-3 text-right tnum text-text-2">
-                                {pos.entryPrice.toFixed(2)} →{" "}
-                                <strong className="text-text">{pos.currentPrice.toFixed(2)}</strong>
+                                {priceOrDash(pos.entryPrice, pos.symbol)} →{" "}
+                                <strong className={pos.stale ? "text-text-3" : "text-text"}>
+                                  {priceOrDash(pos.currentPrice, pos.symbol)}
+                                </strong>
+                                {pos.stale && (
+                                  <span
+                                    className={cn(
+                                      "ml-1.5 bg-warn/15 px-1 py-0.5 align-middle text-[10px] font-semibold text-warn",
+                                      badgeRadius
+                                    )}
+                                    title="现价未刷新，显示最近一次估值"
+                                  >
+                                    滞后
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 pr-3 text-right tnum text-text-2">{pos.sizeLabel}</td>
                               <td className="py-2.5 pr-3 text-right tnum text-[11px] text-text-3">
-                                {pos.sl ? pos.sl.toFixed(2) : "--"} / {pos.tp ? pos.tp.toFixed(2) : "--"}
+                                {priceOrDash(pos.sl, pos.symbol)} / {priceOrDash(pos.tp, pos.symbol)}
                               </td>
                               <td
                                 className={cn(
                                   "py-2.5 pr-3 text-right font-bold tnum",
-                                  pos.pnl >= 0 ? "text-bull" : "text-bear"
+                                  pos.stale ? "text-text-3" : pnlTone(pos.pnl)
                                 )}
+                                title={
+                                  pos.stale
+                                    ? "该盈亏基于未刷新的现价"
+                                    : pos.pnl == null
+                                      ? "该持仓未返回未实现盈亏"
+                                      : undefined
+                                }
                               >
                                 {formatSignedUsd(pos.pnl)}{" "}
-                                <span className="text-[10.5px]">
-                                  ({pos.pnlPct >= 0 ? "+" : ""}
-                                  {pos.pnlPct.toFixed(2)}%)
-                                </span>
+                                {pos.pnlPct != null && (
+                                  <span className="text-[10.5px]">({formatSignedPct(pos.pnlPct, 2)})</span>
+                                )}
+                                {pos.kind === "paper" && (
+                                  <PaperPnlSplitLine
+                                    side={pos.side}
+                                    entryPrice={pos.entryPrice}
+                                    currentPrice={pos.currentPrice}
+                                    sizeUsdt={pos.notionalUsd}
+                                    pnlUsdt={pos.pnl}
+                                  />
+                                )}
                               </td>
                               <td className="py-2.5 pr-3 text-right">
-                                <VoltButton
-                                  size="sm"
-                                  variant="danger"
-                                  onClick={() => {
-                                    if (pos.kind === "paper") {
-                                      closePaper.mutate(
-                                        { signalId: pos.signalId, reason: "cockpit_manual_close" },
-                                        { onSuccess: () => notify("已平仓", `${pos.symbol} 模拟持仓已结算`, "bull") }
-                                      );
-                                    } else {
-                                      closeLivePosition.mutate(pos.id, {
-                                        onSuccess: () => notify("已提交平仓", `${pos.symbol} 平仓指令已下发`, "bull"),
-                                      });
-                                    }
-                                  }}
-                                >
-                                  平仓
-                                </VoltButton>
+                                {armedPosId === pos.id ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <VoltButton
+                                      size="sm"
+                                      variant="danger"
+                                      disabled={closePaper.isPending || closeLivePosition.isPending}
+                                      onClick={() => {
+                                        setArmedPosId(null);
+                                        if (pos.kind === "paper") {
+                                          closePaper.mutate(
+                                            { signalId: pos.signalId, reason: "cockpit_manual_close" },
+                                            {
+                                              onSuccess: () =>
+                                                notify("已平仓", `${pos.symbol} 模拟持仓已结算`, "bull"),
+                                              onError: (e) =>
+                                                notify(
+                                                  "平仓失败",
+                                                  e instanceof Error ? e.message : "请重试",
+                                                  "bear"
+                                                ),
+                                            }
+                                          );
+                                        } else {
+                                          closeLivePosition.mutate(pos.id, {
+                                            onSuccess: () =>
+                                              notify("已提交平仓", `${pos.symbol} 平仓指令已下发`, "bull"),
+                                            onError: (e) =>
+                                              notify(
+                                                "平仓失败",
+                                                e instanceof Error ? e.message : "请重试",
+                                                "bear"
+                                              ),
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      确认平仓
+                                    </VoltButton>
+                                    <button
+                                      type="button"
+                                      onClick={() => setArmedPosId(null)}
+                                      className="text-[11.5px] text-text-3 hover:text-text"
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <VoltButton
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => setArmedPosId(pos.id)}
+                                  >
+                                    平仓
+                                  </VoltButton>
+                                )}
                               </td>
                             </tr>
                           ))
@@ -1347,9 +1729,9 @@ export default function AILiteCockpitPage() {
                   )}
 
                   {detailTab === "orders" && (
-                    <table className="w-full border-collapse text-left font-mono text-[12px]">
+                    <table className="w-full min-w-[900px] border-collapse text-left font-mono text-[12px]">
                       <thead>
-                        <tr className="border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
+                        <tr className="whitespace-nowrap border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
                           <th className="py-2 pl-3 pr-3 font-medium">标的</th>
                           <th className="py-2 pr-3 font-medium">方向 / 类型</th>
                           <th className="py-2 pr-3 text-right font-medium">委托价</th>
@@ -1362,7 +1744,9 @@ export default function AILiteCockpitPage() {
                         {openOrders.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="py-8 text-center text-[11.5px] text-text-3">
-                              当前无未成交挂单
+                              {liveFeedKnown
+                                ? "当前无未成交挂单"
+                                : "挂单未获取 · 交易通道未连通或读取失败，无法确认当前挂单"}
                             </td>
                           </tr>
                         ) : (
@@ -1384,34 +1768,75 @@ export default function AILiteCockpitPage() {
                                       : "bg-bear-soft text-bear"
                                   )}
                                 >
-                                  {o.side}
+                                  {formatSideLabelCn(o.side)}
                                 </span>
-                                <span className="text-[11px] text-text-3">{o.type}</span>
+                                <span className="text-[11px] text-text-3">{formatOrderTypeCn(o.type)}</span>
                               </td>
                               <td className="py-2.5 pr-3 text-right tnum text-text">
-                                {o.price > 0 ? o.price.toFixed(2) : "市价"}
+                                {o.price != null && o.price > 0
+                                  ? formatPrice(o.price, o.symbol)
+                                  : isMarketOrderType(o.type)
+                                    ? "市价"
+                                    : "—"}
                               </td>
                               <td className="py-2.5 pr-3 text-right tnum text-text-2">{o.qtyLabel}</td>
-                              <td className="py-2.5 pr-3 text-[11px] uppercase text-warn">{o.status}</td>
+                              <td className="py-2.5 pr-3 text-[11px] text-warn">{formatOrderStatusCn(o.status)}</td>
                               <td className="py-2.5 pr-3 text-right">
-                                <VoltButton
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => {
-                                    if (o.kind === "paper") {
-                                      closePaper.mutate(
-                                        { signalId: o.signalId, reason: "cockpit_cancel_order" },
-                                        { onSuccess: () => notify("已撤单", `${o.symbol} 模拟挂单已撤销`, "amber") }
-                                      );
-                                    } else {
-                                      cancelLiveOrder.mutate(o.id, {
-                                        onSuccess: () => notify("已提交撤单", `${o.symbol} 挂单撤销请求已发送`, "amber"),
-                                      });
-                                    }
-                                  }}
-                                >
-                                  撤单
-                                </VoltButton>
+                                {armedOrderId === o.id ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <VoltButton
+                                      size="sm"
+                                      variant="danger"
+                                      disabled={closePaper.isPending || cancelLiveOrder.isPending}
+                                      onClick={() => {
+                                        setArmedOrderId(null);
+                                        if (o.kind === "paper") {
+                                          closePaper.mutate(
+                                            { signalId: o.signalId, reason: "cockpit_cancel_order" },
+                                            {
+                                              onSuccess: () =>
+                                                notify("已撤单", `${o.symbol} 模拟挂单已撤销`, "amber"),
+                                              onError: (e) =>
+                                                notify(
+                                                  "撤单失败",
+                                                  e instanceof Error ? e.message : "请重试",
+                                                  "bear"
+                                                ),
+                                            }
+                                          );
+                                        } else {
+                                          cancelLiveOrder.mutate(o.id, {
+                                            onSuccess: () =>
+                                              notify("已提交撤单", `${o.symbol} 挂单撤销请求已发送`, "amber"),
+                                            onError: (e) =>
+                                              notify(
+                                                "撤单失败",
+                                                e instanceof Error ? e.message : "请重试",
+                                                "bear"
+                                              ),
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      确认撤单
+                                    </VoltButton>
+                                    <button
+                                      type="button"
+                                      onClick={() => setArmedOrderId(null)}
+                                      className="text-[11.5px] text-text-3 hover:text-text"
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <VoltButton
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => setArmedOrderId(o.id)}
+                                  >
+                                    撤单
+                                  </VoltButton>
+                                )}
                               </td>
                             </tr>
                           ))
@@ -1421,9 +1846,9 @@ export default function AILiteCockpitPage() {
                   )}
 
                   {detailTab === "deals" && (
-                    <table className="w-full border-collapse text-left font-mono text-[12px]">
+                    <table className="w-full min-w-[900px] border-collapse text-left font-mono text-[12px]">
                       <thead>
-                        <tr className="border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
+                        <tr className="whitespace-nowrap border-b border-border bg-surface text-[10px] uppercase tracking-wider text-text-3">
                           <th className="py-2 pl-3 pr-3 font-medium">标的</th>
                           <th className="py-2 pr-3 font-medium">方向 / 策略</th>
                           <th className="py-2 pr-3 text-right font-medium">开仓 → 平仓价</th>
@@ -1448,7 +1873,7 @@ export default function AILiteCockpitPage() {
                                   <span>{f.symbol}</span>
                                 </div>
                               </td>
-                              <td className="py-2.5 pr-3">
+                              <td className="whitespace-nowrap py-2.5 pr-3">
                                 <span
                                   className={cn(
                                     "mr-1.5 px-1.5 py-0.5 text-[10px] font-bold",
@@ -1458,27 +1883,24 @@ export default function AILiteCockpitPage() {
                                       : "bg-bear-soft text-bear"
                                   )}
                                 >
-                                  {f.side}
+                                  {formatSideLabelCn(f.side)}
                                 </span>
                                 <span className="text-[11px] text-text-3">{f.source}</span>
                               </td>
                               <td className="py-2.5 pr-3 text-right tnum text-text-2">
-                                {f.entryPrice.toFixed(2)} →{" "}
-                                {f.exitPrice != null ? f.exitPrice.toFixed(2) : "--"}
+                                {priceOrDash(f.entryPrice, f.symbol)} →{" "}
+                                {priceOrDash(f.exitPrice, f.symbol)}
                               </td>
                               <td
                                 className={cn(
                                   "py-2.5 pr-3 text-right font-bold tnum",
-                                  f.pnl >= 0 ? "text-bull" : "text-bear"
+                                  pnlTone(f.pnl)
                                 )}
                               >
                                 {formatSignedUsd(f.pnl)}{" "}
-                                <span className="text-[10.5px]">
-                                  ({f.pnlPct >= 0 ? "+" : ""}
-                                  {f.pnlPct.toFixed(2)}%)
-                                </span>
+                                <span className="text-[10.5px]">({formatSignedPct(f.pnlPct)})</span>
                               </td>
-                              <td className="py-2.5 pr-3 text-[11px] text-text-2">{f.reason}</td>
+                              <td className="py-2.5 pr-3 text-[11px] text-text-2">{formatExitReasonCn(f.reason)}</td>
                               <td className="py-2.5 pr-3 text-right text-[11px] text-text-3">
                                 {f.time
                                   ? new Date(f.time).toLocaleString("zh-CN", {
@@ -1487,7 +1909,7 @@ export default function AILiteCockpitPage() {
                                       hour: "2-digit",
                                       minute: "2-digit",
                                     })
-                                  : "--"}
+                                  : "—"}
                               </td>
                             </tr>
                           ))
@@ -1503,12 +1925,11 @@ export default function AILiteCockpitPage() {
                         isCyber ? "rounded-[4px]" : "rounded-[8px]"
                       )}
                     >
-                      {engineEvents.map((ev) => (
+                      {engineSnapshot.map((ev) => (
                         <div key={ev.id} className="flex items-center gap-3 px-3.5 py-2.5">
-                          <span className="shrink-0 text-[10.5px] text-text-3 tnum">{ev.time}</span>
                           <span
                             className={cn(
-                              "shrink-0 px-1.5 py-0.2 text-[9.5px] font-bold",
+                              "shrink-0 px-1.5 py-0.2 text-[10px] font-bold",
                               badgeRadius,
                               ev.tone === "bull"
                                 ? "bg-bull-soft text-bull"
@@ -1538,73 +1959,98 @@ export default function AILiteCockpitPage() {
               <div className="flex items-center justify-between gap-2">
                 <VoltCardTitle icon={<Shield />}>组合资金与风险敞口</VoltCardTitle>
                 <span className="font-mono text-[10.5px] font-semibold text-text-2 tnum">
-                  利用率 {allocationStats.utilPct.toFixed(1)}%
+                  敞口占比{" "}
+                  {allocationStats.utilPct == null ? "—" : formatPct(allocationStats.utilPct, 2)}
                 </span>
               </div>
 
               {/* Segmented Allocation Bar */}
               <div className="mt-3 flex h-2 w-full overflow-hidden rounded-full bg-surface-2">
-                {allocationStats.longUsd > 0 && (
+                {allocationStats.equityKnown && allocationStats.longUsd != null && allocationStats.longUsd > 0 && (
                   <div
                     className="h-full bg-bull transition-all duration-300"
                     style={{ width: `${Math.min(100, (allocationStats.longUsd / Math.max(totalEquity, 1)) * 100)}%` }}
                     title={`多头敞口 ${formatUsd(allocationStats.longUsd)}`}
                   />
                 )}
-                {allocationStats.shortUsd > 0 && (
+                {allocationStats.equityKnown && allocationStats.shortUsd != null && allocationStats.shortUsd > 0 && (
                   <div
                     className="h-full bg-bear transition-all duration-300"
                     style={{ width: `${Math.min(100, (allocationStats.shortUsd / Math.max(totalEquity, 1)) * 100)}%` }}
                     title={`空头敞口 ${formatUsd(allocationStats.shortUsd)}`}
                   />
                 )}
-                <div
-                  className="h-full bg-border-hover/70 transition-all duration-300"
-                  style={{ width: `${allocationStats.freePct}%` }}
-                  title={`空闲可用 ${allocationStats.freePct.toFixed(1)}%`}
-                />
+                {allocationStats.freePct != null && (
+                  <div
+                    className="h-full bg-border-hover/70 transition-all duration-300"
+                    style={{ width: `${allocationStats.freePct}%` }}
+                    title={`未占用 ${formatPct(allocationStats.freePct, 2)}`}
+                  />
+                )}
               </div>
 
-              <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[10.5px]">
+              <div className="risk-tiles mt-3">
+                <div className="risk-tiles-grid grid grid-cols-1 gap-2 font-mono text-[10.5px]">
+                  <div className={cn("border border-border bg-surface px-2.5 py-2", isCyber ? "rounded-[3px]" : "rounded-[8px]")}>
+                    <div className="whitespace-nowrap text-[10px] text-text-3">
+                      {availableCash != null ? "可用现金" : "未占用资金"}
+                    </div>
+                    <div className="mt-0.5 whitespace-nowrap font-bold text-text tnum" title={allocationStats.freePct == null && availableCash == null ? "权益未知，占用比例无定义" : undefined}>
+                      {availableCash != null
+                        ? formatUsd(availableCash)
+                        : allocationStats.freePct == null
+                          ? "—"
+                          : formatPct(allocationStats.freePct, 2)}
+                    </div>
+                  </div>
                 <div className={cn("border border-border bg-surface px-2.5 py-2", isCyber ? "rounded-[3px]" : "rounded-[8px]")}>
-                  <div className="text-[9.5px] text-text-3">可用现金</div>
-                  <div className="mt-0.5 font-bold text-text tnum">{allocationStats.freePct.toFixed(0)}%</div>
-                </div>
-                <div className={cn("border border-border bg-surface px-2.5 py-2", isCyber ? "rounded-[3px]" : "rounded-[8px]")}>
-                  <div className="text-[9.5px] text-text-3">净多空敞口</div>
+                  <div className="whitespace-nowrap text-[10px] text-text-3">净多空敞口</div>
                   <div
                     className={cn(
-                      "mt-0.5 font-bold tnum",
-                      allocationStats.netExposurePct > 0
-                        ? "text-bull"
-                        : allocationStats.netExposurePct < 0
+                      "mt-0.5 whitespace-nowrap font-bold tnum",
+                      allocationStats.netExposurePct == null
+                        ? "text-text-3"
+                        : allocationStats.netExposurePct > 0
+                          ? "text-bull"
+                          : allocationStats.netExposurePct < 0
+                            ? "text-bear"
+                            : "text-text"
+                    )}
+                    title={allocationStats.netExposurePct == null ? "权益未知，净敞口无定义" : undefined}
+                  >
+                    {allocationStats.netExposurePct == null
+                      ? "—"
+                      : formatSignedPct(allocationStats.netExposurePct, 2)}
+                  </div>
+                </div>
+                <div className={cn("border border-border bg-surface px-2.5 py-2", isCyber ? "rounded-[3px]" : "rounded-[8px]")}>
+                  <div className="whitespace-nowrap text-[10px] text-text-3">日亏安全垫</div>
+                  <div
+                    className={cn(
+                      "mt-0.5 whitespace-nowrap font-bold tnum",
+                      dailyLossRemainingPct == null
+                        ? "text-text-3"
+                        : dailyLossRemainingPct <= 25
                           ? "text-bear"
-                          : "text-text"
+                          : "text-bull"
                     )}
+                    title={dailyLossRemainingPct == null ? "风控日损预算未配置或不可用" : undefined}
                   >
-                    {allocationStats.netExposurePct > 0 ? "+" : ""}
-                    {allocationStats.netExposurePct.toFixed(1)}%
+                    {dailyLossRemainingPct == null ? "—" : `${dailyLossRemainingPct.toFixed(1)}%`}
                   </div>
                 </div>
-                <div className={cn("border border-border bg-surface px-2.5 py-2", isCyber ? "rounded-[3px]" : "rounded-[8px]")}>
-                  <div className="text-[9.5px] text-text-3">日亏安全垫</div>
-                  <div
-                    className={cn(
-                      "mt-0.5 font-bold tnum",
-                      dailyLossRemainingPct <= dailyLossLimit * 0.25 ? "text-bear" : "text-bull"
-                    )}
-                  >
-                    {dailyLossRemainingPct.toFixed(1)}%
-                  </div>
                 </div>
               </div>
             </VoltCard>
 
             {/* 4. ACTIVE STRATEGIES OR COMPACT QUANT ARCHETYPES */}
             <VoltCard className="p-4">
-              <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <VoltCardTitle icon={deployments.length > 0 ? <Cpu /> : <Flame />}>
+                  <VoltCardTitle
+                    className="whitespace-nowrap"
+                    icon={deployments.length > 0 ? <Cpu /> : <Flame />}
+                  >
                     {deployments.length > 0 ? "在跑策略引擎" : "策略范式快启"}
                   </VoltCardTitle>
                   <span
@@ -1618,22 +2064,43 @@ export default function AILiteCockpitPage() {
                 </div>
                 <div className="flex items-center gap-1.5">
                   <ClickSpark sparkColor={accentHex} sparkCount={8} sparkRadius={16}>
-                    <Link to="/factory?action=new" className="no-underline">
-                      <VoltButton size="sm" variant="accent" icon={<Plus />}>
-                        新建
-                      </VoltButton>
+                    <Link
+                      to="/factory?action=new"
+                      className={voltButtonClass({ size: "sm", variant: "accent", className: "no-underline" })}
+                    >
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      新建
                     </Link>
                   </ClickSpark>
-                  <Link to="/factory" className="no-underline">
-                    <VoltButton size="sm" variant="secondary" icon={<SlidersHorizontal />}>
-                      工坊
-                    </VoltButton>
+                  <Link
+                    to="/factory"
+                    className={voltButtonClass({ size: "sm", variant: "secondary", className: "no-underline" })}
+                  >
+                    <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                    工坊
                   </Link>
                 </div>
               </div>
 
               {depsLoading ? (
-                <div className="py-8 text-center font-mono text-[12px] text-text-3">正在同步托管策略…</div>
+                <div className="space-y-2.5" role="status" aria-live="polite">
+                  <span className="sr-only">正在同步托管策略…</span>
+                  {[0, 1, 2].map((row) => (
+                    <div
+                      key={row}
+                      className={cn(
+                        "flex items-center justify-between gap-2 border border-border bg-surface px-3 py-3",
+                        isCyber ? "rounded-[5px]" : "rounded-[9px]"
+                      )}
+                    >
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="h-2.5 w-32 animate-pulse rounded-full bg-surface-2" />
+                        <div className="h-2 w-48 animate-pulse rounded-full bg-surface-2/70" />
+                      </div>
+                      <div className="h-5 w-12 shrink-0 animate-pulse rounded-full bg-surface-2" />
+                    </div>
+                  ))}
+                </div>
               ) : deployments.length === 0 ? (
                 <div className="space-y-2">
                   {QUANT_STRATEGY_ARCHETYPES.map((arch) => {
@@ -1662,7 +2129,7 @@ export default function AILiteCockpitPage() {
                               </span>
                               <span
                                 className={cn(
-                                  "shrink-0 border px-1.5 py-0.2 font-mono text-[9px] font-bold",
+                                  "shrink-0 border px-1.5 py-0.2 font-mono text-[10px] font-bold",
                                   badgeRadius,
                                   tagClass
                                 )}
@@ -1719,14 +2186,16 @@ export default function AILiteCockpitPage() {
                               </span>
                               <span
                                 className={cn(
-                                  "px-1 py-0.2 font-mono text-[9px] font-bold uppercase",
+                                  "px-1 py-0.2 font-mono text-[10px] font-bold",
                                   badgeRadius,
                                   d.execution_mode === "live"
                                     ? "bg-bear-soft text-bear"
-                                    : "bg-accent-soft text-accent-text"
+                                    : d.execution_mode === "broker_demo"
+                                      ? "bg-warn/20 text-warn"
+                                      : "bg-accent-soft text-accent-text"
                                 )}
                               >
-                                {d.execution_mode}
+                                {formatRunModeCn(d.execution_mode)}
                               </span>
                             </div>
                             <div className="mt-1 font-mono text-[10px] text-text-3 tnum">
@@ -1736,19 +2205,23 @@ export default function AILiteCockpitPage() {
 
                           <div className="shrink-0 text-right font-mono">
                             {(() => {
-                              const depPnl = d.total_pnl ?? d.realized_pnl;
+                              // Only the paper ledger is aggregated server-side, so a broker/live
+                              // deployment's total_pnl covers realized P&L alone.
+                              const totalKnown = d.total_pnl_known !== false;
+                              const depPnl = totalKnown ? (d.total_pnl ?? d.realized_pnl) : d.realized_pnl;
                               return (
                                 <div
-                                  className={cn(
-                                    "text-[12.5px] font-extrabold tnum",
-                                    depPnl >= 0 ? "text-bull" : "text-bear"
-                                  )}
+                                  className={cn("text-[12.5px] font-extrabold tnum", pnlTone(depPnl))}
+                                  title={totalKnown ? undefined : "仅已实现盈亏：该部署的浮动盈亏未纳入统计"}
                                 >
                                   {formatSignedUsd(depPnl)}
+                                  {!totalKnown && (
+                                    <span className="ml-1 text-[10px] font-normal text-text-3">已实现</span>
+                                  )}
                                 </div>
                               );
                             })()}
-                            <div className="text-[9.5px] text-text-3">{d.total_orders} 笔</div>
+                            <div className="text-[10px] text-text-3">{d.total_orders} 笔</div>
                           </div>
                         </div>
 
@@ -1813,24 +2286,27 @@ export default function AILiteCockpitPage() {
               )}
             </VoltCard>
 
-            {/* 5. FMZ-STYLE LIVE ENGINE PULSE & DECISION FEED */}
-            <VoltCard className="p-4">
+            {/* 4.5 DAILY DECISION CARD (Cross-market Watchlist + Polymarket + Gate Pulse) */}
+            <DailyDecisionCardWidget />
+
+            {/* 5. ENGINE STATE SNAPSHOT */}
+            <VoltCard className="p-4" data-fab-avoid>
               <div className="mb-2.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <VoltCardTitle icon={<Terminal />}>引擎实时决策流</VoltCardTitle>
-                  <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-bold text-bull">
-                    <Radio className="size-3 animate-pulse" />
-                    <span>LIVE</span>
+                  <VoltCardTitle icon={<Terminal />}>引擎状态快照</VoltCardTitle>
+                  <span className="font-mono text-[10px] text-text-3 tnum">
+                    {snapshotTimeLabel}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setPulseTick((n) => n + 1)}
-                  title="手动刷新引擎脉冲"
-                  className="inline-flex cursor-pointer items-center gap-1 font-mono text-[10px] text-text-3 transition hover:text-text"
+                  onClick={() => void refreshSnapshot()}
+                  disabled={snapshotRefreshing}
+                  title="重新拉取快照数据源"
+                  className="inline-flex min-h-[24px] cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[10px] text-text-3 transition hover:text-text disabled:cursor-default disabled:opacity-60"
                 >
-                  <RefreshCw className="size-3" />
-                  <span>刷新</span>
+                  <RefreshCw className={cn("size-3", snapshotRefreshing && "animate-spin")} />
+                  <span>{snapshotRefreshing ? "同步中" : "刷新"}</span>
                 </button>
               </div>
 
@@ -1840,12 +2316,11 @@ export default function AILiteCockpitPage() {
                   isCyber ? "rounded-[4px]" : "rounded-[8px]"
                 )}
               >
-                {engineEvents.map((ev) => (
+                {engineSnapshot.map((ev) => (
                   <div key={ev.id} className="flex items-start gap-2 px-3 py-2 leading-snug">
-                    <span className="mt-0.5 shrink-0 text-[9.5px] text-text-3 tnum">{ev.time}</span>
                     <span
                       className={cn(
-                        "mt-0.5 shrink-0 px-1 py-0.2 text-[8.5px] font-bold",
+                        "mt-0.5 shrink-0 px-1 py-0.2 text-[10px] font-bold",
                         badgeRadius,
                         ev.tone === "bull"
                           ? "bg-bull-soft text-bull"

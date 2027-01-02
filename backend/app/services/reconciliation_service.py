@@ -220,13 +220,17 @@ class ReconciliationService:
         self._s.flush()
         return event
 
-    def run_reconciliation(self, run_id: str | None = None) -> dict:
+    def run_reconciliation(self, run_id: str | None = None, tenant_id: int | None = None) -> dict:
         """Retry a reconciliation run.
 
         If *run_id* is provided, re-run that specific reconciliation event
         (single-run retry).  If *run_id* is None, the method scans for the
         most recent *failed* reconciliation event and retries it (batch
         retry).  Returns a dict with at least ``{"status": …}``.
+
+        When *tenant_id* is given, events owned by another tenant are treated as
+        missing, because the API is not the only caller and RLS does not cover
+        every deployment.
         """
         if run_id is not None:
             try:
@@ -235,7 +239,7 @@ class ReconciliationService:
                 raise ValueError(f"Invalid run_id: {run_id!r}")
 
             event = self._s.get(ReconciliationEvent, recon_id)
-            if event is None:
+            if event is None or (tenant_id is not None and event.tenant_id != tenant_id):
                 raise ValueError(f"ReconciliationEvent {run_id} not found")
 
             # Reset the event so it can be re-executed
@@ -254,6 +258,8 @@ class ReconciliationService:
                 .order_by(ReconciliationEvent.started_at.desc())
                 .limit(1)
             )
+            if tenant_id is not None:
+                stmt = stmt.where(ReconciliationEvent.tenant_id == tenant_id)
             event = self._s.scalars(stmt).first()
             if event is None:
                 return {"status": "retrying", "affected": 0}

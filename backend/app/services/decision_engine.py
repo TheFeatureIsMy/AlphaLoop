@@ -149,10 +149,25 @@ class DecisionEngine:
                 stop_price=stop_price,
                 position_size=pos_pct,
             )
-            all_reasons = reason_codes + ["account_risk_allowed"]
+            # The firewall's own reason code, not a hardcoded "allowed": an account whose
+            # loss budget was never measured is allowed but unverified, and the snapshot
+            # must say so.
+            all_reasons = reason_codes + [risk_state.reason_code]
 
         latency_ms = int((time.monotonic() - t0) * 1000)
         ttl = TIMEFRAME_SECONDS.get(timeframe, 300)
+
+        def _loss_remaining(limit: float, pnl: float | None, equity: float | None) -> float | None:
+            """Remaining budget as a fraction of equity; None when unknown.
+
+            The limits are fractions of equity, so a currency PnL must be
+            converted before it is subtracted.  Unknown inputs stay unknown
+            instead of being reported as a full (or empty) budget.
+            """
+            if pnl is None or equity is None or equity <= 0:
+                return None
+            consumed = max(0.0, -float(pnl)) / float(equity)
+            return max(0.0, float(limit) - consumed)
 
         snapshot = RuntimeDecisionSnapshot(
             snapshot_id=f"snap_{uuid.uuid4().hex[:16]}",
@@ -168,8 +183,14 @@ class DecisionEngine:
             risk_context=RiskContext(
                 account_risk_state="allowed" if risk_state.allowed else "blocked",
                 risk_per_trade=0.01,
-                daily_loss_remaining=max(0, 0.03 - abs(risk_state.daily_pnl)),
-                weekly_loss_remaining=max(0, 0.08 - abs(risk_state.weekly_pnl)),
+                daily_loss_remaining=_loss_remaining(
+                    self._firewall.policy.max_daily_loss,
+                    risk_state.daily_pnl, risk_state.equity,
+                ),
+                weekly_loss_remaining=_loss_remaining(
+                    self._firewall.policy.max_weekly_loss,
+                    risk_state.weekly_pnl, risk_state.equity,
+                ),
             ),
             execution_plan=exec_plan,
             reason_codes=all_reasons,

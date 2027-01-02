@@ -150,7 +150,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
                 setMode(mode === "login" ? "register" : "login");
                 setError("");
               }}
-              className="shrink-0 font-medium text-accent-text hover:underline"
+              className="inline-flex min-h-[32px] shrink-0 items-center px-1 font-medium text-accent-text hover:underline"
             >
               {mode === "register" ? "返回登录" : "初始化账号"}
             </button>

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.security.deps import get_current_tenant_id
 from app.schemas.growth import (
     ConfirmCandidateResponse,
     DailyReviewRequest,
@@ -21,6 +22,7 @@ from app.schemas.growth import (
     StrategyCandidateResponse,
 )
 from app.services.growth import GrowthService
+from app.services.paper_signal_service import PaperSignalService
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,13 @@ router = APIRouter(prefix="/api/growth", tags=["growth-engine"])
 
 def _svc(db: Session = Depends(get_db)) -> GrowthService:
     return GrowthService(db)
+
+
+def _tenant_int(raw: str | None) -> int | None:
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 # ── Run Review ────────────────────────────────────────────────────────
@@ -169,40 +178,32 @@ def get_candidate(candidate_id: uuid.UUID, svc: GrowthService = Depends(_svc)):
 # ── Signal Validity ──────────────────────────────────────────────────
 
 @router.get("/signal-validity")
-def get_signal_validity(db: Session = Depends(get_db)):
-    """Signal source accuracy tracking."""
+def get_signal_validity(
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
+    """Hit rate per signal source over the tenant's closed paper positions.
+
+    A source only appears once it has a closed position: a hit rate over zero judged
+    signals is undefined, not 0%.
+    """
     try:
-        from app.domain.signals import Signal
-        from sqlalchemy import func, case
-
-        # Query signals grouped by source, calculate accuracy
-        results = db.query(
-            Signal.source,
-            func.count(Signal.id).label("total"),
-            func.sum(case((Signal.outcome == "correct", 1), else_=0)).label("correct_count"),
-        ).filter(
-            Signal.outcome.isnot(None)
-        ).group_by(Signal.source).all()
-
-        sources = []
-        for row in results:
-            total = row.total or 0
-            correct = row.correct_count or 0
-            accuracy = correct / total if total > 0 else 0
-            sources.append({
-                "name": row.source or "Unknown",
-                "accuracy": round(accuracy, 3),
-                "total": total,
-            })
-
-        if not sources:
-            return {"sources": [], "state": "healthy"}
-
-        sources.sort(key=lambda x: x["accuracy"], reverse=True)
-        return {"sources": sources, "state": "healthy"}
+        stats = PaperSignalService(db).source_stats(tenant_id=_tenant_int(tenant_raw))
     except Exception as e:
-        logger.exception("[signal-validity] DB query failed: %s", e)
+        logger.exception("[signal-validity] source stats failed: %s", e)
         return {"sources": [], "state": "data_source_unavailable", "reason_codes": ["data_source_unavailable", type(e).__name__]}
+
+    sources = [
+        {
+            "name": s["source_type"] or "Unknown",
+            "accuracy": round(s["wins"] / s["closed"], 4),
+            "total": s["closed"],
+        }
+        for s in stats["sources"]
+        if s["closed"] > 0
+    ]
+    sources.sort(key=lambda x: x["accuracy"], reverse=True)
+    return {"sources": sources, "state": "healthy"}
 
 
 @router.get("/shap-features")
@@ -210,10 +211,12 @@ def get_shap_features(db: Session = Depends(get_db)):
     """SHAP feature importance for trade decisions."""
     try:
         from app.services.shap_service import shap_service
-        if shap_service.available and shap_service._model is not None:
-            importances = shap_service.get_global_importances()
-            return {"state": "healthy", "features": importances}
-        return {"state": "healthy", "features": []}
+        if not shap_service.available:
+            return {"state": "data_source_unavailable", "features": [], "reason_codes": ["data_source_unavailable", "shap_not_installed"]}
+        if shap_service._model is None:
+            return {"state": "data_source_unavailable", "features": [], "reason_codes": ["data_source_unavailable", "shap_model_not_trained"]}
+        # No global-importance aggregate exists yet; a per-decision explanation is not a substitute.
+        return {"state": "data_source_unavailable", "features": [], "reason_codes": ["data_source_unavailable", "shap_global_importance_unavailable"]}
     except Exception as e:
         logger.exception("[shap-features] SHAP service unavailable: %s", e)
         return {"state": "data_source_unavailable", "features": [], "reason_codes": ["data_source_unavailable", type(e).__name__]}

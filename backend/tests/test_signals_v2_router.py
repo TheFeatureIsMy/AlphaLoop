@@ -171,3 +171,68 @@ class TestAggregate:
             "group_by": "invalid_field",
         })
         assert resp.status_code == 422
+
+
+class TestSignalLevels:
+    """D5: price levels / identity are exposed and never fabricated."""
+
+    def _body(self, **extra):
+        body = {
+            "source_type": "ai_research",
+            "symbol": "BTC/USDT",
+            "direction": "long",
+            "confidence": 0.85,
+            "risk_level": "medium",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(),
+            "reasoning": "levels",
+        }
+        body.update(extra)
+        return body
+
+    def test_create_signal_accepts_timeframe_source_and_levels(self, client):
+        resp = client.post("/api/v2/signals", json=self._body(
+            timeframe="4h",
+            source_id="desk-1",
+            source_name="AI Research Desk",
+            structured_output={"entry_price": 100.0, "stop_loss": 95.0, "take_profit": 120.0},
+        ))
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["timeframe"] == "4h"
+        assert data["source_name"] == "AI Research Desk"
+        assert data["market"]
+        assert data["entry_price"] == 100.0
+        assert data["stop_loss"] == 95.0
+        assert data["take_profit"] == 120.0
+
+    def test_create_signal_never_fabricates_levels(self, client):
+        resp = client.post("/api/v2/signals", json=self._body(
+            structured_output={"entry_price": "50000", "stop_loss": "tight", "take_profit": 0},
+        ))
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["entry_price"] is None
+        assert data["stop_loss"] is None
+        assert data["take_profit"] is None
+        assert data["timeframe"] is None
+        assert data["source_name"] is None
+
+    def test_list_and_detail_expose_levels(self, client):
+        created = client.post("/api/v2/signals", json=self._body(
+            structured_output={"entry_price": 100.0, "stop_loss": 95.0, "take_profit": 120.0},
+        ))
+        assert created.status_code == 201
+        signal_id = created.json()["id"]
+
+        listed = client.get("/api/v2/signals", params={"symbol": "BTC/USDT"}).json()
+        assert listed
+        assert all("entry_price" in row for row in listed)
+        assert any(row["entry_price"] == 100.0 for row in listed)
+
+        detail = client.get(f"/api/v2/signals/{signal_id}")
+        assert detail.status_code == 200
+        body = detail.json()
+        assert body["entry_price"] == 100.0
+        assert body["stop_loss"] == 95.0
+        assert body["take_profit"] == 120.0
+        assert "thesis" not in body

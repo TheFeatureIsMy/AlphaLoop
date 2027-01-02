@@ -16,9 +16,10 @@ import {
 } from "lucide-react";
 import RubberSegment from "@/components/RubberSegment";
 import { logout } from "@/lib/api";
-import { useActiveContext } from "@/lib/activeContext";
+import { ACCOUNT_MODES, useActiveContext, type AccountModeId } from "@/lib/activeContext";
 import { useAppMode } from "@/lib/appMode";
 import { useCopilotState } from "@/lib/copilotHooks";
+import { entryLockState, isBudgetVerified } from "@/lib/guardState";
 import { useRiskOverview } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/theme/ThemeProvider";
@@ -31,6 +32,8 @@ const LITE_TABS = [
 ] as const;
 
 const SPRING = { type: "spring" as const, stiffness: 460, damping: 34 };
+
+const ACCOUNT_MODE_ORDER: AccountModeId[] = ["paper", "broker_demo", "live"];
 
 export function LiteTopNav({
   onOpenPalette,
@@ -47,12 +50,16 @@ export function LiteTopNav({
   const [showEmergency, setShowEmergency] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  const isPaper = accountMode === "paper";
-  const newEntriesBlocked = Boolean(
-    copilotState?.risk_summary.new_entries_blocked ||
-      (riskOverview?.active_locks?.length ?? 0) > 0 ||
-      riskOverview?.emergency_locked
-  );
+  const lockState = entryLockState({
+    emergencyLocked: riskOverview?.emergency_locked,
+    activeLockCount: riskOverview?.active_locks?.length,
+    externalBlocked: copilotState?.risk_summary.new_entries_blocked,
+    accountState: riskOverview?.account_state,
+    reasonCodes: riskOverview?.reason_codes,
+  });
+  // Entries are permitted while no guard can be evaluated, so "护栏正常" would advertise
+  // loss limits that nothing enforces.
+  const limitsUnenforced = lockState === "clear" && !isBudgetVerified(riskOverview?.guards);
 
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -71,12 +78,14 @@ export function LiteTopNav({
 
   return (
     <>
-      <header className="quant-topbar sticky top-0 z-40 flex h-[54px] shrink-0 items-center justify-between gap-3 px-4 lg:px-6">
+      {/* Wraps instead of overlapping: below 1130px the tab row takes its own full-width line, so no
+          control is ever painted over or clipped by the account-mode switch. */}
+      <header className="quant-topbar @container sticky top-0 z-40 flex min-h-[54px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 lg:px-6">
         {/* Left: Authentic VOLT / Cyber Brand + Animated Segmented Nav */}
-        <div className="flex min-w-0 items-center gap-3 lg:gap-5">
+        <div className="contents @min-[1130px]:flex @min-[1130px]:min-w-0 @min-[1130px]:items-center @min-[1130px]:gap-3 @min-[1130px]:lg:gap-5">
           <Link
             to="/"
-            className="flex shrink-0 items-center gap-2 no-underline"
+            className="order-1 flex min-h-[24px] shrink-0 items-center gap-2 no-underline @min-[1130px]:order-none"
             title="AlphaLoop · VOLT Terminal"
           >
             {isCyber ? (
@@ -103,7 +112,7 @@ export function LiteTopNav({
           <nav
             aria-label="Lite 主导航"
             className={cn(
-              "inline-flex items-center gap-0.5 border border-border bg-card p-1",
+              "order-3 flex w-full items-center gap-0.5 border border-border bg-card p-1 @min-[1130px]:order-none @min-[1130px]:w-auto",
               ctrlRadius
             )}
           >
@@ -116,7 +125,7 @@ export function LiteTopNav({
                   end={tab.end}
                   className={({ isActive }) =>
                     cn(
-                      "relative inline-flex items-center gap-1.5 px-3 py-1 text-[12.5px] whitespace-nowrap no-underline transition-colors",
+                      "relative inline-flex min-h-8 flex-1 items-center justify-center gap-1.5 px-3 py-1 text-[12.5px] whitespace-nowrap no-underline transition-colors @min-[1130px]:min-h-0 @min-[1130px]:flex-none",
                       innerRadius,
                       isActive
                         ? "font-display font-bold text-on-nav-sel"
@@ -152,43 +161,70 @@ export function LiteTopNav({
         </div>
 
         {/* Right: RubberSegment Paper/Live & Lite/Pro, Risk LED Pill, Theme Swatch, Utilities */}
-        <div className="flex shrink-0 items-center gap-2">
-          {/* Draggable RubberSegment Paper / Live Switch */}
+        <div className="order-2 flex shrink-0 items-center gap-2 @min-[1130px]:order-none">
+          {/* Draggable RubberSegment Account Mode Switch — a two-item control rendered 券商模拟 as 实盘 */}
           <div className="hidden sm:inline-flex">
             <RubberSegment
-              aria-label="模拟盘与实盘切换"
+              aria-label="账户模式切换"
               size="sm"
               radius={isCyber ? 3 : 8}
               trackColor="var(--card)"
-              thumbColor={isPaper ? "var(--accent)" : "var(--bull)"}
+              thumbColor={
+                accountMode === "paper"
+                  ? "var(--accent)"
+                  : accountMode === "broker_demo"
+                    ? "var(--warn)"
+                    : "var(--status-danger)"
+              }
               textColor="var(--text-2)"
-              activeTextColor="var(--on-accent)"
-              value={isPaper ? "paper" : "live"}
-              onChange={(v) => setAccountMode(v === "live" ? "live" : "paper")}
-              items={[
-                { value: "paper", label: "模拟盘" },
-                { value: "live", label: "实盘" },
-              ]}
+              activeTextColor={accountMode === "live" ? "var(--on-bear)" : "var(--on-accent)"}
+              value={accountMode}
+              onChange={(v) => setAccountMode(v as AccountModeId)}
+              items={ACCOUNT_MODE_ORDER.map((m) => ({
+                value: m,
+                label: ACCOUNT_MODES[m].shortLabel,
+              }))}
             />
           </div>
 
           {/* Risk Guard LED Pill */}
           <Link
             to="/risk"
+            title={
+              limitsUnenforced
+                ? "亏损限额未生效：该账户没有已实现盈亏数据源，防火墙无法校验日亏/周亏/连亏上限；新开仓不受这三项限额约束。"
+                : undefined
+            }
             className={cn(
               "hidden items-center gap-1.5 border px-2.5 py-1 font-mono text-[11px] font-semibold no-underline transition xl:inline-flex",
               ctrlRadius,
-              newEntriesBlocked
+              lockState === "blocked"
                 ? "border-bear/45 bg-bear-soft text-bear"
-                : "border-border bg-card text-text-2 hover:border-border-hover hover:text-text"
+                : limitsUnenforced
+                  ? "border-warn/40 bg-warn/10 text-warn"
+                  : lockState === "clear"
+                    ? "border-border bg-card text-text-2 hover:border-border-hover hover:text-text"
+                    : "border-warn/40 bg-warn/10 text-warn"
             )}
           >
-            {newEntriesBlocked ? (
+            {lockState === "blocked" ? (
               <ShieldAlert className="size-3.5 text-bear" />
-            ) : (
+            ) : limitsUnenforced ? (
+              <ShieldAlert className="size-3.5 text-warn" />
+            ) : lockState === "clear" ? (
               <ShieldCheck className="size-3.5 text-bull" />
+            ) : (
+              <Shield className="size-3.5 text-warn" />
             )}
-            <span>{newEntriesBlocked ? "已禁止开新仓" : "护栏正常"}</span>
+            <span>
+              {lockState === "blocked"
+                ? "已禁止开新仓"
+                : limitsUnenforced
+                  ? "限额未生效"
+                  : lockState === "clear"
+                    ? "护栏正常"
+                    : "护栏待确认"}
+            </span>
           </Link>
 
           {/* Draggable RubberSegment OKX-Style Lite <-> Pro Switch */}
@@ -207,6 +243,9 @@ export function LiteTopNav({
               { value: "pro", label: "Pro" },
             ]}
           />
+
+          {/* AI 管家 launcher is portalled here, so the shell lays it out and it can never cover page data */}
+          <div data-copilot-dock className="hidden size-8 md:block" />
 
           {/* Theme Palette Swatch (VOLT <-> Cyber) */}
           <button

@@ -17,12 +17,17 @@ _finbert = FinBERTAdapter()
 
 def analyze_sentiment(text: str) -> dict[str, Any]:
     result = _finbert.analyze_text(text)
+    signed = float(result["score"])
     return {
         "text": text[:200],
         "sentiment": result["label"],
-        "score": round(abs(result["score"]), 3) if result["label"] != "neutral" else round(0.5 + abs(result["score"]) * 0.5, 3),
-        "positive_prob": round(max(result["score"], 0), 3) if result["label"] == "positive" else round(max(1 - abs(result["score"]), 0), 3),
-        "negative_prob": round(max(-result["score"], 0), 3) if result["label"] == "negative" else round(max(1 - abs(result["score"]), 0), 3),
+        # Magnitude of the model's conviction on the documented 0..1 scale; the direction lives in
+        # `sentiment`, never in the sign of this number.
+        "score": round(abs(signed), 3) if result["label"] != "neutral" else round(0.5 + abs(signed) * 0.5, 3),
+        # Directional evidence from the signed score the adapter returns. The complement of one
+        # side is not the probability of the other, so it is not invented here.
+        "positive_prob": round(max(signed, 0.0), 3),
+        "negative_prob": round(max(-signed, 0.0), 3),
     }
 
 
@@ -45,6 +50,18 @@ def _fetch_fng_history(days: int) -> list[dict[str, Any]]:
 
 def _label_for(score: float) -> str:
     return "positive" if score > 0.6 else ("negative" if score < 0.4 else "neutral")
+
+
+def _fng_value(row: dict[str, Any]) -> float | None:
+    """Read one Fear & Greed reading; `0` is a real reading, not a missing one."""
+    raw = row.get("value")
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if 0.0 <= value <= 100.0 else None
 
 
 def get_market_sentiment(symbol: str = "BTC/USDT", days: int = 7) -> dict[str, Any]:
@@ -84,8 +101,10 @@ def get_market_sentiment(symbol: str = "BTC/USDT", days: int = 7) -> dict[str, A
             ret = (curr_c - prev_c) / max(prev_c, 1e-9)
             score = max(0.1, min(0.9, 0.5 + ret * 4.0))
         if fng_rows and i < len(fng_rows):
-            fng_norm = max(0.0, min(1.0, float(fng_rows[i].get("value") or 50) / 100.0))
-            score = (score * 0.5 + fng_norm * 0.5) if bars else fng_norm
+            fng_raw = _fng_value(fng_rows[i])
+            if fng_raw is not None:
+                fng_norm = fng_raw / 100.0
+                score = (score * 0.5 + fng_norm * 0.5) if bars else fng_norm
 
         score = round(score, 3)
         trend_data.append({
@@ -118,14 +137,16 @@ def get_sentiment_summary() -> dict[str, Any]:
     symbols = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT"]
     sentiments: list[dict[str, Any]] = []
     fng_rows = _fetch_fng_history(1)
-    fng_val: int | None = int(fng_rows[-1].get("value") or 50) if fng_rows else None
+    fng_raw = _fng_value(fng_rows[-1]) if fng_rows else None
+    fng_val: int | None = int(round(fng_raw)) if fng_raw is not None else None
 
     for sym in symbols:
         data = get_market_sentiment(sym, 3)
         t = data["trend"]
         if not t or data["average_score"] is None:
             continue
-        chg = round(t[-1]["score"] - t[0]["score"], 3) if len(t) >= 2 else 0.0
+        # The trend is a daily series, so the last step is the 24h change; the whole window is not.
+        chg = round(t[-1]["score"] - t[-2]["score"], 3) if len(t) >= 2 else None
         sentiments.append({
             "symbol": sym,
             "score": data["average_score"],
@@ -133,26 +154,25 @@ def get_sentiment_summary() -> dict[str, Any]:
             "change_24h": chg,
         })
 
-    if fng_val is None and sentiments:
-        avg_s = sum(s["score"] for s in sentiments) / len(sentiments)
-        fng_val = max(0, min(100, round(avg_s * 100)))
-
     if fng_val is None and not sentiments:
         return {
             "state": "data_source_unavailable",
             "market_overview": [],
             "fear_greed_index": None,
             "fear_greed_label": None,
+            "fear_greed_known": False,
             "simulated": False,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
 
-    fng_label = "贪婪" if (fng_val or 50) > 60 else ("恐惧" if (fng_val or 50) < 40 else "中性")
+    # Without a published reading the index stays unknown; a mean of momentum scores is not one.
+    fng_label = None if fng_val is None else ("贪婪" if fng_val > 60 else ("恐惧" if fng_val < 40 else "中性"))
     return {
         "state": "healthy",
         "market_overview": sentiments,
         "fear_greed_index": fng_val,
         "fear_greed_label": fng_label,
+        "fear_greed_known": fng_val is not None,
         "simulated": False,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }

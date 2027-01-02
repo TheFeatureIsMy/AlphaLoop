@@ -22,6 +22,9 @@ class SocialSnapshot:
     fear_greed_index: int = 50             # 0-100
     google_trend_zscore: float = 0.0
     data_quality: float = 0.40
+    # Metrics no upstream published for this snapshot. The numeric defaults above stay in place so
+    # the shape does not change, but a consumer must not read a placeholder as a measurement.
+    unmeasured: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -36,6 +39,7 @@ class SocialSnapshot:
             "fear_greed_index": self.fear_greed_index,
             "google_trend_zscore": self.google_trend_zscore,
             "data_quality": self.data_quality,
+            "unmeasured": list(self.unmeasured),
         }
 
 

@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import distinct, func
 from sqlalchemy.orm import Session
 
 from app.database import WorkerSessionLocal, get_db
@@ -184,99 +185,106 @@ def get_platform_overview(
     for s in sessions:
         sessions_by_user[s.user_id].append(s)
 
-    # Telemetry events in requested lookback window
-    events = (
-        db.query(PlatformTelemetryEvent)
-        .filter(PlatformTelemetryEvent.created_at >= since)
+    provider_counts = _aggregate_tenant_provider_counts()
+
+    # Window aggregates are computed in SQL: a capped sample would silently understate a busy window.
+    kind = PlatformTelemetryEvent.event_kind
+    in_window = PlatformTelemetryEvent.created_at >= since
+    error_kinds = ("api_error", "frontend_error")
+
+    def _count(*conditions) -> int:
+        return int(db.query(func.count(PlatformTelemetryEvent.id)).filter(in_window, *conditions).scalar() or 0)
+
+    def _by_user(*conditions) -> dict[int, int]:
+        rows = (
+            db.query(PlatformTelemetryEvent.user_id, func.count(PlatformTelemetryEvent.id))
+            .filter(in_window, *conditions)
+            .group_by(PlatformTelemetryEvent.user_id)
+            .all()
+        )
+        return {int(uid): int(cnt) for uid, cnt in rows if uid is not None}
+
+    total_requests = _count(kind == "api_request")
+    total_errors = _count(kind.in_(error_kinds))
+    frontend_errors = _count(kind == "frontend_error")
+    server_5xx = _count(kind == "api_error", PlatformTelemetryEvent.status_code >= 500)
+    req_by_user = _by_user(kind == "api_request")
+    err_by_user = _by_user(kind.in_(error_kinds))
+
+    fkey_col = func.coalesce(PlatformTelemetryEvent.feature_key, "other")
+    features_by_user: dict[int, Counter[str]] = defaultdict(Counter)
+    for uid, fk, cnt in (
+        db.query(PlatformTelemetryEvent.user_id, fkey_col, func.count(PlatformTelemetryEvent.id))
+        .filter(in_window, kind == "api_request", fkey_col.notin_(("other", "frontend")))
+        .group_by(PlatformTelemetryEvent.user_id, fkey_col)
+        .all()
+    ):
+        if uid is not None:
+            features_by_user[int(uid)][fk] = int(cnt)
+
+    # Presence and last IP come from the most recent activity sample.
+    last_event_by_user: dict[int, datetime] = {}
+    last_ip_by_user: dict[int, str] = {}
+    for uid, ip, created in (
+        db.query(PlatformTelemetryEvent.user_id, PlatformTelemetryEvent.ip_address, PlatformTelemetryEvent.created_at)
+        .filter(in_window, PlatformTelemetryEvent.user_id.isnot(None), kind != "user_feedback")
         .order_by(PlatformTelemetryEvent.created_at.desc())
         .limit(3000)
         .all()
-    )
-
-    provider_counts = _aggregate_tenant_provider_counts()
-
-    req_by_user: Counter[int] = Counter()
-    err_by_user: Counter[int] = Counter()
-    last_event_by_user: dict[int, datetime] = {}
-    last_ip_by_user: dict[int, str] = {}
-    features_by_user: dict[int, Counter[str]] = defaultdict(Counter)
-
-    feature_events: Counter[str] = Counter()
-    feature_users: dict[str, set[int]] = defaultdict(set)
-    feature_errors: Counter[str] = Counter()
-    feature_latencies: dict[str, list[int]] = defaultdict(list)
-
-    total_errors = 0
-    server_5xx = 0
-    frontend_errors = 0
-    filtered_errors: list[dict[str, Any]] = []
-
-    for ev in events:
-        if ev.event_kind == "user_feedback":
+    ):
+        ev_time = _to_utc(created)
+        if ev_time is None:
             continue
-        ev_time = _to_utc(ev.created_at) or now
+        if uid not in last_event_by_user or ev_time > last_event_by_user[uid]:
+            last_event_by_user[uid] = ev_time
+        if ip and uid not in last_ip_by_user:
+            last_ip_by_user[uid] = ip
+
+    error_filters = [kind.in_(error_kinds)]
+    if user_id is not None:
+        error_filters.append(PlatformTelemetryEvent.user_id == user_id)
+    if error_kind == "server_5xx":
+        error_filters += [kind == "api_error", PlatformTelemetryEvent.status_code >= 500]
+    elif error_kind == "client_4xx":
+        error_filters += [
+            kind == "api_error",
+            PlatformTelemetryEvent.status_code >= 400,
+            PlatformTelemetryEvent.status_code < 500,
+        ]
+    elif error_kind == "frontend":
+        error_filters.append(kind == "frontend_error")
+
+    filtered_errors: list[dict[str, Any]] = []
+    for ev in (
+        db.query(PlatformTelemetryEvent)
+        .filter(in_window, *error_filters)
+        .order_by(PlatformTelemetryEvent.created_at.desc())
+        .limit(100)
+        .all()
+    ):
         uid = ev.user_id
         fkey = ev.feature_key or "other"
-        if uid is not None:
-            req_by_user[uid] += 1
-            if uid not in last_event_by_user or ev_time > last_event_by_user[uid]:
-                last_event_by_user[uid] = ev_time
-            if ev.ip_address and uid not in last_ip_by_user:
-                last_ip_by_user[uid] = ev.ip_address
-            if fkey not in ("other", "frontend"):
-                features_by_user[uid][fkey] += 1
-
-        if ev.event_kind == "api_request":
-            feature_events[fkey] += 1
-            if uid is not None:
-                feature_users[fkey].add(uid)
-            if ev.latency_ms is not None:
-                feature_latencies[fkey].append(int(ev.latency_ms))
-        else:
-            total_errors += 1
-            if uid is not None:
-                err_by_user[uid] += 1
-            feature_errors[fkey] += 1
-            is_fe = ev.event_kind == "frontend_error"
-            is_5xx = not is_fe and (ev.status_code or 0) >= 500
-            is_4xx = not is_fe and 400 <= (ev.status_code or 0) < 500
-            if is_fe:
-                frontend_errors += 1
-            elif is_5xx:
-                server_5xx += 1
-
-            # Apply optional filters for recent_errors feed
-            if user_id is not None and uid != user_id:
-                continue
-            if error_kind == "server_5xx" and not is_5xx:
-                continue
-            if error_kind == "client_4xx" and not is_4xx:
-                continue
-            if error_kind == "frontend" and not is_fe:
-                continue
-
-            if len(filtered_errors) < 100:
-                u_obj = user_map.get(uid) if uid is not None else None
-                filtered_errors.append(
-                    {
-                        "id": ev.id,
-                        "created_at": ev_time.isoformat(),
-                        "event_kind": ev.event_kind,
-                        "user_id": uid,
-                        "username": ev.username or (u_obj.username if u_obj else "anonymous"),
-                        "tenant_id": ev.tenant_id,
-                        "feature_key": fkey,
-                        "feature_label": FEATURE_LABELS.get(fkey, fkey),
-                        "method": ev.method or "",
-                        "path": ev.path or "",
-                        "status_code": ev.status_code,
-                        "latency_ms": ev.latency_ms,
-                        "error_code": ev.error_code or "",
-                        "error_message": ev.error_message or "",
-                        "client_route": ev.client_route or "",
-                        "ip_address": ev.ip_address or "",
-                    }
-                )
+        u_obj = user_map.get(uid) if uid is not None else None
+        filtered_errors.append(
+            {
+                "id": ev.id,
+                "created_at": (_to_utc(ev.created_at) or now).isoformat(),
+                "event_kind": ev.event_kind,
+                "user_id": uid,
+                "username": ev.username or (u_obj.username if u_obj else "anonymous"),
+                "tenant_id": ev.tenant_id,
+                "feature_key": fkey,
+                "feature_label": FEATURE_LABELS.get(fkey, fkey),
+                "method": ev.method or "",
+                "path": ev.path or "",
+                "status_code": ev.status_code,
+                "latency_ms": ev.latency_ms,
+                "error_code": ev.error_code or "",
+                "error_message": ev.error_message or "",
+                "client_route": ev.client_route or "",
+                "ip_address": ev.ip_address or "",
+            }
+        )
 
     users_out: list[dict[str, Any]] = []
     online_count = 0
@@ -323,8 +331,8 @@ def get_platform_overview(
                 "last_ip": (latest_sess.ip_address if latest_sess and latest_sess.ip_address else None) or last_ip_by_user.get(u.id) or "",
                 "last_device": (latest_sess.device_name or latest_sess.user_agent or "")[:120] if latest_sess else "",
                 "provider_counts": p_counts,
-                "requests_window": int(req_by_user[u.id]),
-                "errors_window": int(err_by_user[u.id]),
+                "requests_window": req_by_user.get(u.id, 0),
+                "errors_window": err_by_user.get(u.id, 0),
                 "top_features": top_feats,
             }
         )
@@ -332,19 +340,52 @@ def get_platform_overview(
     # Sort users: online first, then most recently active
     users_out.sort(key=lambda r: (1 if r["online"] else 0, r["last_seen_at"] or ""), reverse=True)
 
+    usage_rows = (
+        db.query(
+            fkey_col,
+            func.count(PlatformTelemetryEvent.id),
+            func.count(distinct(PlatformTelemetryEvent.user_id)),
+            func.avg(PlatformTelemetryEvent.latency_ms),
+        )
+        .filter(in_window, kind == "api_request")
+        .group_by(fkey_col)
+        .all()
+    )
+    error_counts = {
+        fk: int(cnt)
+        for fk, cnt in (
+            db.query(fkey_col, func.count(PlatformTelemetryEvent.id))
+            .filter(in_window, kind.in_(error_kinds))
+            .group_by(fkey_col)
+            .all()
+        )
+    }
+
     feature_usage = []
-    all_fkeys = set(feature_events.keys()) | set(feature_errors.keys())
-    for fk in all_fkeys:
-        lats = feature_latencies.get(fk, [])
-        avg_lat = int(sum(lats) / len(lats)) if lats else None
+    seen_fkeys: set[str] = set()
+    for fk, ev_count, uniq_users, avg_lat in usage_rows:
+        seen_fkeys.add(fk)
         feature_usage.append(
             {
                 "feature_key": fk,
                 "label": FEATURE_LABELS.get(fk, fk),
-                "events": int(feature_events[fk]),
-                "unique_users": len(feature_users[fk]),
-                "errors": int(feature_errors[fk]),
-                "avg_latency_ms": avg_lat,
+                "events": int(ev_count),
+                "unique_users": int(uniq_users),
+                "errors": error_counts.get(fk, 0),
+                "avg_latency_ms": int(avg_lat) if avg_lat is not None else None,
+            }
+        )
+    for fk, cnt in error_counts.items():
+        if fk in seen_fkeys:
+            continue
+        feature_usage.append(
+            {
+                "feature_key": fk,
+                "label": FEATURE_LABELS.get(fk, fk),
+                "events": 0,
+                "unique_users": 0,
+                "errors": cnt,
+                "avg_latency_ms": None,
             }
         )
     feature_usage.sort(key=lambda x: (x["events"] + x["errors"]), reverse=True)
@@ -385,7 +426,7 @@ def get_platform_overview(
             "online_users": online_count,
             "active_users_window": active_window_count,
             "total_tenants": len(tenants),
-            "requests_window": len(events),
+            "requests_window": total_requests,
             "errors_window": total_errors,
             "server_5xx_window": server_5xx,
             "frontend_errors_window": frontend_errors,

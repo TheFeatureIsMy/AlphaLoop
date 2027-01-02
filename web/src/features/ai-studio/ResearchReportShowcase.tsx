@@ -24,6 +24,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { formatSignedPct } from "@/lib/format";
 import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
@@ -621,7 +622,7 @@ export function ResearchReportShowcase({
               type="button"
               disabled={cancelling}
               onClick={() => onCancelRun(focusedRun.id)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-bear/50 bg-bear-soft/75 px-3 py-1.5 text-[12px] font-semibold text-bear transition hover:bg-bear hover:text-white disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-bear/50 bg-bear-soft/75 px-3 py-1.5 text-[12px] font-semibold text-bear transition hover:bg-bear hover:text-on-bear disabled:opacity-50"
             >
               <Square className="size-3 fill-current" />
               <span>{cancelling ? "正在终止…" : "终止推演"}</span>
@@ -1515,10 +1516,17 @@ export function ResearchReportShowcase({
                     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-4">
                       {metricsPanel.dex
                         ? [
-                            { k: "主池现价 (24h)", v: `$${Number(metricsPanel.dex.price_usd || 0).toPrecision(5)} (${Number(metricsPanel.dex.change_24h_pct || 0) >= 0 ? "+" : ""}${Number(metricsPanel.dex.change_24h_pct || 0).toFixed(1)}%)` },
+                            { k: "主池现价 (24h)", v: (() => {
+                              const rawPx = metricsPanel.dex.price_usd;
+                              const rawChg = metricsPanel.dex.change_24h_pct;
+                              const px = rawPx == null ? NaN : Number(rawPx);
+                              const chg = rawChg == null ? NaN : Number(rawChg);
+                              if (!Number.isFinite(px)) return "—";
+                              return `$${px.toPrecision(5)}${Number.isFinite(chg) ? ` (${formatSignedPct(chg, 1)})` : ""}`;
+                            })() },
                             { k: "池流动性 / FDV", v: `${fmtCompactUsd(metricsPanel.dex.liquidity_usd)} / ${fmtCompactUsd(metricsPanel.dex.fdv_usd)}` },
                             { k: "DEX 24h 成交量", v: fmtCompactUsd(metricsPanel.dex.volume_24h_usd) },
-                            { k: "24h 买 / 卖笔数", v: `${metricsPanel.dex.buys_24h ?? 0} 买 : ${metricsPanel.dex.sells_24h ?? 0} 卖` },
+                            { k: "24h 买 / 卖笔数", v: metricsPanel.dex.buys_24h == null && metricsPanel.dex.sells_24h == null ? "—" : `${metricsPanel.dex.buys_24h ?? "—"} 买 : ${metricsPanel.dex.sells_24h ?? "—"} 卖` },
                             metricsPanel.factors?.hurst != null ? { k: "Hurst 体制", v: `${Number(metricsPanel.factors.hurst).toFixed(3)} (${Number(metricsPanel.factors.hurst) > 0.55 ? "趋势市" : "震荡市"})` } : null,
                             metricsPanel.price_tech?.rsi14 != null ? { k: "RSI(14) / 量比", v: `${metricsPanel.price_tech.rsi14} · ${metricsPanel.price_tech.vol_ratio ?? "-"}x` } : null,
                             metricsPanel.price_tech?.ann_vol_pct != null ? { k: "年化波动 / 日VaR", v: `${metricsPanel.price_tech.ann_vol_pct}% / ${metricsPanel.price_tech.var_95_pct ?? "-"}%` } : null,

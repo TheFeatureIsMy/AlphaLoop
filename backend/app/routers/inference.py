@@ -1,14 +1,65 @@
-"""Inference Queue API — submit, query, and cancel inference jobs."""
+"""Inference Queue API — submit, query, cancel, and run Kronos forecast jobs."""
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.inference import InferenceJobCreate, InferenceJobView, RuntimeStateView
+from app.services.forecast_adapters import KronosAdapter
 from app.services.inference_queue import InferenceQueueService
 
 router = APIRouter(prefix="/api/inference", tags=["inference"])
+
+
+class KronosForecastRequest(BaseModel):
+    symbol: str = Field(default="BTC/USDT", min_length=1, max_length=32)
+    timeframe: str = Field(default="1h", max_length=16)
+    horizon: int = Field(default=12, ge=1, le=96)
+    num_samples: int = Field(default=32, ge=5, le=200)
+    candles: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.post("/kronos-forecast")
+async def run_kronos_forecast(body: KronosForecastRequest, db: Session = Depends(get_db)):
+    """Execute a Kronos K-line probability-band forecast tracked in InferenceJob."""
+    svc = InferenceQueueService(db)
+    job = svc.submit_job(
+        job_type="timeseries_forecast",
+        model_name="kronos",
+        input_payload={
+            "symbol": body.symbol,
+            "timeframe": body.timeframe,
+            "horizon": body.horizon,
+            "candles_count": len(body.candles),
+        },
+        timeout_sec=60,
+    )
+    svc.start_job(job.id)
+    db.flush()
+
+    res = await KronosAdapter().forecast_ohlcv(
+        body.candles,
+        symbol=body.symbol,
+        timeframe=body.timeframe,
+        horizon=body.horizon,
+        num_samples=body.num_samples,
+    )
+    if res.get("status") == "ok":
+        svc.complete_job(job.id, output_payload=res)
+        svc.update_runtime_state(model_name="kronos", provider="kronos_sidecar", state="ready")
+    else:
+        svc.fail_job(job.id, error_message=str(res.get("detail") or res.get("status")))
+    db.commit()
+    return {
+        "job_id": str(job.id),
+        "job_status": job.status,
+        "symbol": body.symbol,
+        "timeframe": body.timeframe,
+        "forecast": res,
+    }
 
 
 @router.post("/jobs", status_code=201, response_model=InferenceJobView)

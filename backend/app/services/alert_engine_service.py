@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.database import WorkerSessionLocal
 from app.models.v3_execution import PortfolioEquitySnapshot, PriceAlertRule
 from app.services.market_data_bus import market_data_bus
+from app.services.portfolio_journal_service import broker_component_unmeasured
 from app.services.providers.base import ProviderCategory
 from app.services.providers.config_service import ProviderConfigService
 from app.services.providers.registry import registry
@@ -48,7 +49,10 @@ class AlertEngineService:
         if ctype == "drawdown_above":
             q = db.query(PortfolioEquitySnapshot)
             q = q.filter(PortfolioEquitySnapshot.tenant_id.is_(None)) if rule.tenant_id is None else q.filter(PortfolioEquitySnapshot.tenant_id == rule.tenant_id)
-            snap = q.order_by(PortfolioEquitySnapshot.snapshot_date.desc()).first()
+            recent = q.order_by(PortfolioEquitySnapshot.snapshot_date.desc()).limit(30).all()
+            # A snapshot whose broker read failed stores a placeholder balance, so its
+            # drawdown is an artefact of the outage rather than a portfolio fact.
+            snap = next((s for s in recent if not broker_component_unmeasured(s.breakdown_json)), None)
             if snap is not None:
                 observed = abs(float(snap.drawdown_pct or 0.0))
                 triggered = observed >= abs(float(rule.threshold))
@@ -60,7 +64,12 @@ class AlertEngineService:
                 observed = float(quote["price"])
                 triggered = observed >= rule.threshold if ctype == "price_above" else observed <= rule.threshold
             elif ctype in ("change_pct_above", "change_pct_below"):
-                observed = float(quote.get("change_pct_24h") or 0.0)
+                # An unknown 24h change must not be evaluated as 0.0: a threshold rule
+                # ("跌幅超过 1%") would fire on a fabricated observation and notify it.
+                change = quote.get("change_pct_24h")
+                if change is None:
+                    return {"rule_id": rule.id, "triggered": False, "reason": "change_pct_unavailable"}
+                observed = float(change)
                 triggered = observed >= rule.threshold if ctype == "change_pct_above" else observed <= rule.threshold
             elif ctype in ("rsi_below", "rsi_above"):
                 rsi = quote.get("rsi_14")

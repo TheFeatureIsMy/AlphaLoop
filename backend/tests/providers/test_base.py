@@ -10,6 +10,7 @@ from app.services.providers.base import (
     ProviderCategory,
     ProviderStatus,
     ProviderStubBase,
+    published_number,
 )
 
 
@@ -49,3 +50,13 @@ def test_stub_base_is_multi_instance_defaults_false():
         config_schema = BaseModel
 
     assert MyStub.is_multi_instance is False
+
+
+def test_published_number_only_accepts_a_published_measurement():
+    assert published_number(0.0) == 0.0
+    assert published_number("12.5") == 12.5
+    assert published_number(None) is None
+    assert published_number("") is None
+    assert published_number("n/a") is None
+    assert published_number(float("nan")) is None
+    assert published_number(float("inf")) is None

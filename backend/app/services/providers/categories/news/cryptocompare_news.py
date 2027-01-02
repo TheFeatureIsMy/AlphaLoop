@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from app.services.providers.base import (
     HealthCheckResult, ProviderCategory, ProviderStatus, RateLimitInfo,
 )
-from app.services.providers.http_client import base_asset, fetch_json
+from app.services.providers.http_client import base_asset, fetch_json, normalize_news_timestamp
 
 
 class CryptoCompareNewsConfig(BaseModel):
@@ -83,7 +83,7 @@ class CryptoCompareNewsProvider:
                 "author": str(it.get("source") or "CryptoCompare"),
                 "title": str(it.get("title") or ""),
                 "url": str(it.get("url") or ""),
-                "published_at": str(it.get("published_on") or ""),
+                "published_at": normalize_news_timestamp(it.get("published_on")),
             }
             for it in items[:15]
             if isinstance(it, dict) and it.get("title")

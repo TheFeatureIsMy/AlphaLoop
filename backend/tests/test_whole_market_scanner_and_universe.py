@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 
 from app.domain.strategy import StrategyV2
+from app.models.scanner import MarketUniverseSnapshot
 from app.models.strategy import BacktestRun
 from app.models.tenant import Membership, Tenant
 from app.models.user import User
@@ -14,6 +16,7 @@ from app.services.dsl_validator import DSLValidator
 from app.services.market_scanner_service import MarketScannerService, score_universe
 from app.services.market_snapshot_service import (
     L0FilterConfig,
+    MarketSnapshotService,
     apply_l0_filters,
     build_offline_benchmark_universe,
     normalize_ccxt_tickers,
@@ -87,6 +90,173 @@ def test_normalize_and_l0_filters():
     eligible = apply_l0_filters(items, cfg)
     assert [i["symbol"] for i in eligible] == ["BTC/USDT"]
     assert eligible[0]["funding_rate"] == -0.0004
+
+
+def test_normalize_flags_unpublished_change_and_volume():
+    """A ticker that published neither `percentage` nor `open` has no 24h change: the 0.0
+    placeholder must be flagged, never presented as a measured flat day."""
+    raw = {
+        "BTC/USDT": {"last": 95_000.0, "quoteVolume": 2_000_000_000.0, "percentage": 2.4},
+        # Nothing published at all for change or turnover.
+        "ETH/USDT": {"last": 3_300.0},
+        # No percentage, but an open price gives a real change.
+        "SOL/USDT": {"last": 220.0, "open": 200.0, "baseVolume": 1_000_000.0},
+    }
+    items = {i["symbol"]: i for i in normalize_ccxt_tickers(raw)}
+
+    assert items["BTC/USDT"]["change_24h_known"] is True
+    assert items["BTC/USDT"]["quote_volume_24h_known"] is True
+
+    assert items["ETH/USDT"]["change_24h_pct"] == 0.0
+    assert items["ETH/USDT"]["change_24h_known"] is False
+    assert items["ETH/USDT"]["quote_volume_24h"] == 0.0
+    assert items["ETH/USDT"]["quote_volume_24h_known"] is False
+
+    assert items["SOL/USDT"]["change_24h_pct"] == 10.0
+    assert items["SOL/USDT"]["change_24h_known"] is True
+    assert items["SOL/USDT"]["quote_volume_24h"] == 220_000_000.0
+    assert items["SOL/USDT"]["quote_volume_24h_known"] is True
+
+
+def test_normalize_keeps_a_published_flat_day_known():
+    raw = {"BTC/USDT": {"last": 95_000.0, "percentage": 0.0, "quoteVolume": 1_000.0}}
+    item = normalize_ccxt_tickers(raw)[0]
+    assert item["change_24h_pct"] == 0.0
+    assert item["change_24h_known"] is True
+
+
+def test_normalize_flags_a_missing_order_book_as_an_unmeasured_spread():
+    """A ticker with no two-sided book falls back to bid == ask == last: the 0.0 bps spread is a
+    placeholder for the maths, never a measured perfectly-tight book."""
+    raw = {
+        "BTC/USDT": {"last": 95_000.0, "bid": 94_995.0, "ask": 95_005.0, "quoteVolume": 1_000.0},
+        "ETH/USDT": {"last": 3_300.0, "quoteVolume": 1_000.0},
+        "SOL/USDT": {"last": 220.0, "bid": 0.0, "ask": 220.0, "quoteVolume": 1_000.0},
+        "XRP/USDT": {"last": 1.0, "bid": 1.0, "ask": 1.0, "quoteVolume": 1_000.0},
+    }
+    items = {i["symbol"]: i for i in normalize_ccxt_tickers(raw)}
+
+    assert items["BTC/USDT"]["spread_bps"] == 1.05
+    assert items["BTC/USDT"]["spread_bps_known"] is True
+
+    assert items["ETH/USDT"]["bid"] == items["ETH/USDT"]["ask"] == 3_300.0
+    assert items["ETH/USDT"]["spread_bps"] == 0.0
+    assert items["ETH/USDT"]["spread_bps_known"] is False
+
+    assert items["SOL/USDT"]["spread_bps"] == 0.0
+    assert items["SOL/USDT"]["spread_bps_known"] is False
+
+    assert items["XRP/USDT"]["spread_bps"] == 0.0
+    assert items["XRP/USDT"]["spread_bps_known"] is True
+
+
+def test_l0_still_passes_an_item_whose_spread_is_unmeasured():
+    items = normalize_ccxt_tickers({"ETH/USDT": {"last": 3_300.0, "quoteVolume": 50_000_000.0}})
+    assert items[0]["spread_bps_known"] is False
+    eligible = apply_l0_filters(
+        items, L0FilterConfig(min_24h_volume=10_000_000.0, max_spread_bps=30.0)
+    )
+    assert [i["symbol"] for i in eligible] == ["ETH/USDT"]
+
+
+def test_binance_perp_without_a_spot_book_is_flagged_unmeasured(monkeypatch):
+    import app.services.apex_monster_engine as apex
+
+    monkeypatch.setattr(apex, "fetch_binance_crypto_perp_symbols_sync", lambda: {"BTCUSDT"})
+
+    def _fake_json(url, timeout=8.0):
+        if url.endswith("/fapi/v1/premiumIndex"):
+            return []
+        if url.endswith("/fapi/v1/ticker/24hr"):
+            return [
+                {
+                    "symbol": "BTCUSDT",
+                    "lastPrice": "95000.0",
+                    "highPrice": "96000.0",
+                    "lowPrice": "93000.0",
+                    "priceChangePercent": "2.4",
+                    "quoteVolume": "1000.0",
+                }
+            ]
+        return None  # both spot mirrors unavailable
+
+    svc = MarketSnapshotService()
+    monkeypatch.setattr(svc, "_rest_get_json", _fake_json)
+    items = {i["symbol"]: i for i in svc._fetch_binance_rest_tickers()}
+
+    assert items["BTC/USDT"]["bid"] == items["BTC/USDT"]["ask"] == 95_000.0
+    assert items["BTC/USDT"]["spread_bps"] == 0.0
+    assert items["BTC/USDT"]["spread_bps_known"] is False
+
+
+def test_okx_swap_without_a_quote_is_flagged_unmeasured(monkeypatch):
+    payload = {
+        "code": "0",
+        "data": [
+            {"instId": "SOL-USDT-SWAP", "last": "150.0", "open24h": "140.0", "volCcy24h": "2000000"},
+            {
+                "instId": "BTC-USDT-SWAP",
+                "last": "95000.0",
+                "open24h": "94000.0",
+                "bidPx": "94995.0",
+                "askPx": "95005.0",
+                "volCcy24h": "100",
+            },
+        ],
+    }
+    svc = MarketSnapshotService()
+    monkeypatch.setattr(svc, "_rest_get_json", lambda url, timeout=8.0: payload)
+    items = {i["symbol"]: i for i in svc._fetch_okx_swap_rest_tickers()}
+
+    assert items["SOL/USDT"]["bid"] == items["SOL/USDT"]["ask"] == 150.0
+    assert items["SOL/USDT"]["spread_bps"] == 0.0
+    assert items["SOL/USDT"]["spread_bps_known"] is False
+    assert items["BTC/USDT"]["spread_bps"] == 1.05
+    assert items["BTC/USDT"]["spread_bps_known"] is True
+
+
+def test_scanner_candidate_reflects_the_real_spread_flag():
+    cand = MarketScannerService._serialize_candidate({"symbol": "BTC/USDT", "spread_bps": 0.0})
+    assert cand["spread_bps"] == 0.0
+    assert cand["spread_bps_known"] is False
+
+    flagged = MarketScannerService._serialize_candidate(
+        {"symbol": "BTC/USDT", "spread_bps": 0.0, "spread_bps_known": True}
+    )
+    assert flagged["spread_bps_known"] is True
+
+
+def test_scanner_scan_and_hits_carry_the_spread_flag(session):
+    _, tenant, _ = _auth_headers(session)
+    items = normalize_ccxt_tickers(
+        {
+            "BTC/USDT": {
+                "last": 95_000.0,
+                "bid": 94_995.0,
+                "ask": 95_005.0,
+                "quoteVolume": 2_000_000_000.0,
+                "percentage": 2.4,
+            },
+            "ETH/USDT": {"last": 3_300.0, "quoteVolume": 1_500_000_000.0, "percentage": 1.0},
+        }
+    )
+    out = MarketScannerService().run_scan(
+        session,
+        tenant_id=tenant.id,
+        preset_id="volume_surge",
+        top_k=2,
+        cooldown_minutes=0,
+        override_items=items,
+    )
+
+    cands = {c["symbol"]: c for c in out["candidates"]}
+    assert cands["BTC/USDT"]["spread_bps_known"] is True
+    assert cands["ETH/USDT"]["spread_bps"] == 0.0
+    assert cands["ETH/USDT"]["spread_bps_known"] is False
+
+    hits = {h["symbol"]: h for h in out["hits"]}
+    assert hits["BTC/USDT"]["spread_bps_known"] is True
+    assert hits["ETH/USDT"]["spread_bps_known"] is False
 
 
 def test_l1_scoring_and_l2_cooldown_and_signal_promotion(session):
@@ -394,3 +564,144 @@ def test_sector_prompt_resolution():
     )
     assert sym2 == "NVDA"
     assert mkt2 == "us_stock"
+
+
+# ── Annualization and rebalance cadence must follow the real bar calendar ────
+
+
+def test_periods_per_year_matches_the_bar_calendar():
+    """Weekly/monthly bars and equity sessions used to fall back to the crypto
+    bars-per-day table, inflating annualized statistics by 13x-27x."""
+    from app.services.universe_backtest_service import _periods_per_year
+
+    assert _periods_per_year("1h") == 24 * 365
+    assert _periods_per_year("4h") == 6 * 365
+    assert _periods_per_year("1d") == 365
+    assert _periods_per_year("1w") == 52
+    assert _periods_per_year("1M") == 12
+    # A-share 1h bars: a 4-hour session, 252 trading days.
+    assert _periods_per_year("1h", "a_share") == 4 * 252
+    assert _periods_per_year("1d", "a_share") == 252
+    assert _periods_per_year("30m", "us_stock") == 13 * 252
+
+
+def test_rebalance_bars_follows_the_declared_interval():
+    from app.services.universe_backtest_service import _rebalance_bars
+
+    # Unchanged for the combinations that were already correct.
+    assert _rebalance_bars("1d", "1w") == 5
+    assert _rebalance_bars("1d", "1M") == 21
+    assert _rebalance_bars("1w", "1w") == 1
+    assert _rebalance_bars("1w", "1M") == 4
+    assert _rebalance_bars("1h", "4h") == 4
+    assert _rebalance_bars("1h", "1d") == 24
+    assert _rebalance_bars("5m", "15m") == 3
+
+    # Weekly/monthly intervals used to collapse to "every bar".
+    assert _rebalance_bars("1h", "1w") == 168
+    assert _rebalance_bars("4h", "1w") == 42
+    assert _rebalance_bars("15m", "1M") == 2880
+    # An interval shorter than the bar cannot rebalance faster than the bar itself.
+    assert _rebalance_bars("1w", "1d") == 1
+
+
+def _measured_item(symbol: str, **overrides):
+    item = {
+        "market_id": "crypto",
+        "exchange": "binance",
+        "symbol": symbol,
+        "base_asset": symbol.split("/", 1)[0],
+        "quote_asset": "USDT",
+        "price": 100.0,
+        "bid": 99.9,
+        "ask": 100.1,
+        "spread_bps": 20.0,
+        "spread_bps_known": True,
+        "change_24h_pct": 2.5,
+        "change_24h_known": True,
+        "range_24h_pct": 4.0,
+        "quote_volume_24h": 50_000_000.0,
+        "quote_volume_24h_known": True,
+        "funding_rate": None,
+        "volume_ratio": 1.8,
+        "ts": 1,
+    }
+    item.update(overrides)
+    return item
+
+
+def test_persisted_snapshot_never_stores_an_unmeasured_row(session):
+    """The table has no column for "unknown", so a row the upstream could not measure must not be
+    stored: its placeholder 0.0 would be replayed later as a flat day or a tight book."""
+    svc = MarketSnapshotService()
+    written = svc.persist_snapshot(
+        session,
+        [
+            _measured_item("BTC/USDT"),
+            _measured_item("ETH/USDT", change_24h_pct=0.0, change_24h_known=False),
+            _measured_item("SOL/USDT", spread_bps=0.0, spread_bps_known=False),
+            _measured_item("XRP/USDT", quote_volume_24h=0.0, quote_volume_24h_known=False),
+            _measured_item("DOGE/USDT", price=0.0),
+        ],
+    )
+    session.commit()
+
+    assert written == 1
+    assert [r.symbol for r in session.query(MarketUniverseSnapshot).all()] == ["BTC/USDT"]
+
+
+def test_db_snapshot_replay_invents_neither_a_book_nor_a_range(session):
+    svc = MarketSnapshotService()
+    svc.persist_snapshot(session, [_measured_item("BTC/USDT")])
+    session.commit()
+
+    rows = svc.load_latest_db_snapshot(session, market_id="crypto", exchange="binance")
+    assert len(rows) == 1
+    row = rows[0]
+
+    assert row["price"] == 100.0
+    assert row["change_24h_pct"] == 2.5
+    assert row["quote_volume_24h"] == 50_000_000.0
+    assert row["spread_bps"] == 20.0
+    assert row["spread_bps_known"] is True
+    assert row["quote_volume_24h_known"] is True
+
+    # No book and no high/low were ever stored for this row.
+    assert row["bid"] is None
+    assert row["ask"] is None
+    assert row["bid_ask_known"] is False
+    assert row["range_24h_pct"] is None
+    assert row["range_24h_pct_known"] is False
+
+    # A minimum-range gate cannot be satisfied by a range nobody measured.
+    cfg = L0FilterConfig(quote_asset="USDT", min_24h_volume=1.0, min_24h_range_pct=1.0)
+    assert apply_l0_filters(rows, cfg) == []
+    # Without a range gate the row is still eligible.
+    cfg = L0FilterConfig(quote_asset="USDT", min_24h_volume=1.0)
+    assert [i["symbol"] for i in apply_l0_filters(rows, cfg)] == ["BTC/USDT"]
+
+
+def test_legacy_zero_volume_row_is_replayed_as_unknown(session):
+    """Rows captured before unmeasured rows were filtered out may hold placeholder zeros."""
+    session.add(
+        MarketUniverseSnapshot(
+            market_id="crypto",
+            exchange="binance",
+            symbol="ETH/USDT",
+            quote_asset="USDT",
+            price=3_300.0,
+            change_24h_pct=0.0,
+            quote_volume_24h=0.0,
+            spread_bps=0.0,
+            funding_rate=None,
+            volume_ratio=1.0,
+            captured_at=datetime.now(timezone.utc),
+        )
+    )
+    session.commit()
+
+    row = MarketSnapshotService().load_latest_db_snapshot(
+        session, market_id="crypto", exchange="binance"
+    )[0]
+    assert row["quote_volume_24h_known"] is False
+    assert row["spread_bps_known"] is False

@@ -63,6 +63,7 @@ def _records_by_sources(db: Session, sources: set[str], source_type: str, limit:
                 "symbol": r.symbol,
                 "source": r.source,
                 "score": r.score,
+                "sentiment": "positive" if r.score > 0.6 else ("negative" if r.score < 0.4 else "neutral"),
                 "text": (r.raw_text or "")[:200],
                 "timestamp": r.timestamp.isoformat() if r.timestamp else None,
             }
@@ -77,15 +78,17 @@ def analyze(body: SentimentRequest, db: Session = Depends(get_db)):
     if body.persist and isinstance(result, dict):
         try:
             sym = (body.symbol or "MARKET").strip().upper() or "MARKET"
+            label = str(result.get("label") or result.get("sentiment") or "neutral").lower()
             raw_score = result.get("score")
-            if raw_score is None:
-                label = str(result.get("label") or result.get("sentiment") or "neutral").lower()
-                conf = float(result.get("confidence") or 0.5)
-                raw_score = conf if "pos" in label or "bull" in label else (-conf if "neg" in label or "bear" in label else 0.0)
+            magnitude = abs(float(raw_score)) if raw_score is not None else float(result.get("confidence") or 0.5)
+            magnitude = min(1.0, magnitude)
+            signed = magnitude if label == "positive" else (-magnitude if label == "negative" else 0.0)
+            # The column is a 0..1 sentiment score with 0.5 as neutral. Storing the bare magnitude
+            # recorded a confident bearish text as a bullish 0.9.
             rec = SentimentData(
                 symbol=sym,
                 source=(body.source or "manual_analysis")[:40],
-                score=float(raw_score),
+                score=round(0.5 + signed / 2.0, 3),
                 raw_text=(body.text or "")[:1000],
                 timestamp=datetime.now(timezone.utc),
             )
@@ -119,14 +122,15 @@ def market_global(db: Session = Depends(get_db)):
         }
         for sym, scores in by_symbol.items()
     ]
-    all_scores = [r.score for r in records]
-    avg_all = sum(all_scores) / len(all_scores)
     return {
         "state": "healthy",
         "reason_codes": [],
         "available_actions": [],
         "market_overview": overview,
-        "fear_greed_index": round(avg_all * 100),
+        # A mean of persisted sentiment scores is not the Fear & Greed Index. The key stays for
+        # clients that read it, carrying an explicit unknown instead of an invented reading.
+        "fear_greed_index": None,
+        "fear_greed_known": False,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -172,14 +176,16 @@ def summary(db: Session = Depends(get_db)):
             "symbol": sym,
             "score": round(avg, 3),
             "sentiment": "positive" if avg > 0.6 else ("negative" if avg < 0.4 else "neutral"),
-            "change_24h": 0,
+            "change_24h": None,
         })
-    all_scores = [r.score for r in records]
-    avg_all = sum(all_scores) / len(all_scores) if all_scores else 0.5
     return {
+        "state": "healthy",
         "market_overview": sentiments,
-        "fear_greed_index": round(avg_all * 100),
-        "fear_greed_label": "贪婪" if avg_all > 0.6 else ("恐惧" if avg_all < 0.4 else "中性"),
+        # Records carry no Fear & Greed reading; the index is reported as unknown rather than
+        # derived from the mean sentiment score.
+        "fear_greed_index": None,
+        "fear_greed_label": None,
+        "fear_greed_known": False,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "data_source": freqtrade_db.source_status(simulated=False),
     }

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
@@ -8,6 +8,7 @@ import { GlobalStatusBar } from "@/components/shell/GlobalStatusBar";
 import { LiteTopNav } from "@/components/shell/LiteTopNav";
 import { ReleaseUpdateBanner } from "@/components/shell/ReleaseUpdateBanner";
 import { PageHeader } from "@/components/shell/PageHeader";
+import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltTickerTape } from "@/components/shell/VoltTickerTape";
 import { FloatingMascotCopilot } from "@/features/cockpit/FloatingMascotCopilot";
 import AILiteCockpitPage from "@/features/cockpit/AILiteCockpitPage";
@@ -19,7 +20,7 @@ import { MarketScopeProvider } from "@/lib/market";
 import { ALL_ROUTES, navGroupsForMode } from "@/lib/nav";
 import { ThesisProvider } from "@/lib/thesisStore";
 import { ToastProvider } from "@/lib/toast";
-import { ZenProvider } from "@/lib/zen";
+import { ZenProvider, useZenMode } from "@/lib/zen";
 import { useTheme } from "@/theme/ThemeProvider";
 
 const CommandPalette = lazy(() =>
@@ -74,8 +75,8 @@ const LEGACY_REDIRECTS: Array<[string, string]> = [
   ["/growth", "/factory?tab=evolve"],
   ["/failure-clustering", "/factory?tab=evolve"],
   ["/optimization", "/factory?tab=evolve"],
-  ["/market-structure", "/?tab=structure"],
-  ["/structure-matrix", "/?tab=structure"],
+  ["/market-structure", "/desk?tab=structure"],
+  ["/structure-matrix", "/desk?tab=structure"],
   ["/manipulation", "/radar"],
   ["/execution", "/trade?tab=execution"],
   ["/orders", "/trade?tab=execution&desk=orders"],
@@ -95,6 +96,19 @@ function RiskCenterRoute() {
   return isLite ? <LiteRiskCenterPage /> : <TradeRiskPage defaultTab="risk" />;
 }
 
+/** `/` used to host the combat desk; keep old `?tab=` deep links landing on the right workbench. */
+function CockpitRoute() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const tab = params.get("tab");
+  useEffect(() => {
+    if (tab === "combat") navigate("/desk", { replace: true });
+    else if (tab === "structure") navigate("/desk?tab=structure", { replace: true });
+    else if (tab === "radar") navigate("/radar", { replace: true });
+  }, [tab, navigate]);
+  return <AILiteCockpitPage />;
+}
+
 const EXTRA_ROUTES: Record<string, ComponentType> = {
   combatDesk: CombatTerminalPage,
   radar: ManipulationRadarPage,
@@ -111,6 +125,34 @@ function PlaceholderPage({ title }: { title: string }) {
   return (
     <div className="w-full px-6 py-6">
       <PageHeader eyebrow="COMING SOON" title={title} subtitle="该页面将在后续阶段交付" />
+    </div>
+  );
+}
+
+function NotFoundPage() {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  return (
+    <div className="flex w-full flex-1 items-center justify-center px-6 py-16">
+      <div className="w-full max-w-[520px] rounded-[14px] border border-border bg-card p-6 shadow-card">
+        <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-text-3">
+          ERROR 404
+        </div>
+        <h1 className="mt-2 font-display text-[22px] font-extrabold tracking-tight text-text">
+          页面不存在
+        </h1>
+        <p className="mt-1.5 text-[12.5px] leading-relaxed text-text-2">
+          当前地址不在导航目录中，可能是链接已过期或地址输入有误。
+        </p>
+        <code className="mt-3 block truncate rounded-[8px] border border-border bg-surface px-3 py-2 font-mono text-[11.5px] text-text-3">
+          {pathname}
+        </code>
+        <div className="mt-4 flex items-center gap-2">
+          <VoltButton variant="primary" size="md" onClick={() => navigate("/")}>
+            返回驾驶舱
+          </VoltButton>
+        </div>
+      </div>
     </div>
   );
 }
@@ -254,7 +296,7 @@ function ShellFrame({
                     className="flex min-h-0 w-full flex-1 flex-col"
                   >
                     <Routes location={location}>
-                      <Route path="/" element={<AILiteCockpitPage />} />
+                      <Route path="/" element={<CockpitRoute />} />
                       {ALL_ROUTES.filter((r) => r.id !== "dashboard").map((r) => {
                         const Impl = EXTRA_ROUTES[r.id];
                         return (
@@ -269,6 +311,7 @@ function ShellFrame({
                       {LEGACY_REDIRECTS.map(([from, to]) => (
                         <Route key={from} path={from} element={<Navigate to={to} replace />} />
                       ))}
+                      <Route path="*" element={<NotFoundPage />} />
                     </Routes>
                   </motion.div>
                 </AnimatePresence>
@@ -304,12 +347,22 @@ function ShellInner() {
   const [ignitionOpen, setIgnitionOpen] = useState(false);
   const navigate = useNavigate();
   const { appMode } = useAppMode();
+  const { toggleZen } = useZenMode();
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "z") {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+        e.preventDefault();
+        toggleZen();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key >= "1" && e.key <= "9") {
@@ -324,7 +377,7 @@ function ShellInner() {
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
-  }, [navigate, appMode]);
+  }, [navigate, appMode, toggleZen]);
 
   return (
     <ShellFrame

@@ -28,6 +28,7 @@ from app.services.providers.base import (
     ProviderCategory,
     ProviderStatus,
     RateLimitInfo,
+    published_number,
 )
 from app.services.system_trust import client_ssl_context
 
@@ -500,10 +501,10 @@ class OKXProvider:
                 "lever": float(r.get("lever") or 1),
                 "qty": abs(pos_qty),
                 "avg_entry_price": float(r.get("avgPx") or 0),
-                "current_price": float(r.get("markPx") or r.get("last") or 0),
+                "current_price": published_number(r.get("markPx") or r.get("last")),
                 "liq_price": float(r.get("liqPx") or 0) if r.get("liqPx") else None,
-                "unrealized_pnl": float(r.get("upl") or 0),
-                "market_value": float(r.get("notionalUsd") or 0),
+                "unrealized_pnl": published_number(r.get("upl")),
+                "market_value": published_number(r.get("notionalUsd")),
             })
         return out
 

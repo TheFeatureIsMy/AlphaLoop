@@ -1,5 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { useActiveContext } from "@/lib/activeContext";
+import { accountEquity } from "@/lib/dashboard";
+import { useDashboard } from "@/lib/hooks";
 
 /* ── 1. Managed Multi-Asset Strategy Deployments ── */
 
@@ -30,6 +33,10 @@ export interface StrategyDeploymentItem {
   realized_pnl: number;
   unrealized_pnl?: number;
   total_pnl?: number;
+  /** False when `unrealized_pnl` is a placeholder: only the paper ledger is read server-side. */
+  unrealized_pnl_known?: boolean;
+  /** False when `total_pnl` covers realized P&L only and must not be shown as a total return. */
+  total_pnl_known?: boolean;
   open_positions_count?: number;
   closed_trades_count?: number;
   win_rate?: number | null;
@@ -203,6 +210,22 @@ export function usePaperBrokerAccount() {
   });
 }
 
+/**
+ * Equity of the account the terminal is currently trading: the simulated ledger in paper mode, the
+ * live balance otherwise. Every surface that shows account equity must read this, so the ticker
+ * tape and the sidebar can never report different numbers for the same account.
+ */
+export function useActiveAccountEquity() {
+  const { accountMode } = useActiveContext();
+  const { data: dashboard } = useDashboard();
+  const { data: paperAccount } = usePaperBrokerAccount();
+  const isPaper = accountMode === "paper";
+  return {
+    isPaper,
+    equity: isPaper ? paperAccount?.equity ?? null : accountEquity(dashboard),
+  };
+}
+
 export function useResetPaperAccount() {
   const qc = useQueryClient();
   return useMutation({
@@ -231,6 +254,12 @@ export interface JournalOverviewResponse {
     closed_trades: number;
     win_rate_pct: number;
     total_realized_pnl_usd: number;
+    /** False when the figure was never measured; the number above is then a placeholder. */
+    total_equity_known?: boolean;
+    broker_equity_known?: boolean;
+    daily_pnl_known?: boolean;
+    drawdown_known?: boolean;
+    total_realized_pnl_known?: boolean;
   };
   equity_curve: Array<{
     date: string;
@@ -273,6 +302,9 @@ export interface JournalOverviewResponse {
     win_rate_pct: number;
     avg_win_usd: number;
     avg_loss_usd: number;
+    /** False when the bucket has no winning / no losing trade, so the average is undefined. */
+    avg_win_known?: boolean;
+    avg_loss_known?: boolean;
     expectancy_usd: number;
     total_pnl_usd: number;
   }>;
@@ -281,6 +313,10 @@ export interface JournalOverviewResponse {
     matrix: number[][];
     high_correlation_pairs: Array<{ a: string; b: string; correlation: number }>;
     threshold: number;
+    /** `ok` | `insufficient_positions` | `data_source_unavailable` | `not_requested` */
+    state?: string;
+    /** False whenever no matrix was computed, so an empty pair list never reads as "no risk". */
+    measured?: boolean;
   };
 }
 
@@ -413,43 +449,151 @@ export function useDeletePriceAlert() {
 
 /* ── 5. Backtest Anti-Overfitting Robustness & Python Export ── */
 
+export interface RobustnessSliceMetrics {
+  /** False when the slice could not be measured; the numbers are then null, never zero. */
+  available: boolean;
+  /** `no_candles_in_window` | `backtest_failed` | `metrics_incomplete` | `no_trades` | null */
+  reason: string | null;
+  total_return: number | null;
+  sharpe_ratio: number | null;
+  max_drawdown: number | null;
+  win_rate: number | null;
+  total_trades: number | null;
+}
+
+export interface RollingWalkForwardFold {
+  fold_index: number;
+  is_bars: number;
+  oos_bars: number;
+  in_sample: RobustnessSliceMetrics;
+  out_of_sample: RobustnessSliceMetrics;
+  wfe: number | null;
+  wfe_reason: string | null;
+  verdict: string;
+}
+
+export interface RollingWalkForwardReport {
+  available: boolean;
+  reason: string | null;
+  folds_requested: number;
+  folds_evaluated: number;
+  folds_with_oos_trades: number;
+  oos_positive_folds: number;
+  oos_positive_fold_ratio: number | null;
+  mean_oos_sharpe: number | null;
+  median_oos_sharpe: number | null;
+  mean_wfe: number | null;
+  total_oos_trades: number;
+  combined_oos_return_pct: number | null;
+  purge_bars: number;
+  folds: RollingWalkForwardFold[];
+}
+
+export interface MonteCarloReport {
+  available: boolean;
+  reason: string | null;
+  runs: number;
+  trade_count: number;
+  return_p5_pct: number | null;
+  return_p25_pct: number | null;
+  return_p50_pct: number | null;
+  return_p75_pct: number | null;
+  return_p95_pct: number | null;
+  max_drawdown_p50_pct: number | null;
+  max_drawdown_p95_pct: number | null;
+  prob_positive_pct: number | null;
+  prob_ruin_pct: number | null;
+}
+
+export interface DeflatedSharpeReport {
+  available: boolean;
+  reason: string | null;
+  dsr: number | null;
+  psr: number | null;
+  observed_sharpe: number | null;
+  observed_sharpe_ann: number | null;
+  expected_max_sharpe: number | null;
+  expected_max_sharpe_ann: number | null;
+  sharpe_se: number | null;
+  skewness: number | null;
+  kurtosis_pearson: number | null;
+  kurtosis_excess: number | null;
+  n_trials: number;
+  observations: number;
+}
+
+export interface PboCscvReport {
+  available: boolean;
+  reason: string | null;
+  pbo: number | null;
+  pbo_pct: number | null;
+  logit_median: number | null;
+  prob_oos_loss_pct: number | null;
+  degradation_slope: number | null;
+  subsets: number;
+  combinations: number;
+  variants_evaluated: number;
+  bars_used: number;
+}
+
+export interface OverfittingGateCheck {
+  key: string;
+  label: string;
+  passed: boolean;
+  status: "passed" | "failed" | "insufficient_data";
+  value: unknown;
+  threshold: unknown;
+  reason: string | null;
+}
+
+export interface OverfittingGateReport {
+  passed: boolean;
+  status: "PASSED" | "FAILED" | "INSUFFICIENT_DATA";
+  dsl_hash: string;
+  evaluated_at: string;
+  checks: OverfittingGateCheck[];
+  blocking_reasons: string[];
+  passed_checks: number;
+  total_checks: number;
+  summary: string;
+}
+
 export interface RobustnessResponse {
   ok: boolean;
+  dsl_hash?: string;
+  gate_evaluation_id?: string;
   data_source_mode: string;
   timeframe: string;
   symbols: string[];
   split_ratio: number;
-  in_sample: {
-    total_return: number;
-    sharpe_ratio: number;
-    max_drawdown: number;
-    win_rate: number;
-    total_trades: number;
-  };
-  out_of_sample: {
-    total_return: number;
-    sharpe_ratio: number;
-    max_drawdown: number;
-    win_rate: number;
-    total_trades: number;
-  };
-  walk_forward_efficiency: number;
-  plateau_positive_pct: number;
+  full_sample?: RobustnessSliceMetrics;
+  in_sample: RobustnessSliceMetrics;
+  out_of_sample: RobustnessSliceMetrics;
+  /** Null when the ratio of the two Sharpe ratios would be noise. */
+  walk_forward_efficiency: number | null;
+  walk_forward_efficiency_reason: string | null;
+  /** Null when no grid cell could be evaluated. */
+  plateau_positive_pct: number | null;
+  plateau_cells_evaluated: number;
+  plateau_cells_total: number;
   verdict: string;
   verdict_label: string;
+  rolling_walk_forward?: RollingWalkForwardReport;
+  monte_carlo?: MonteCarloReport;
+  deflated_sharpe?: DeflatedSharpeReport;
+  pbo?: PboCscvReport;
+  overfitting_gate?: OverfittingGateReport;
   param_grid: {
     x_label: string;
     y_label: string;
     x_values: number[];
     y_values: number[];
-    cells: Array<{
-      stoploss_pct: number;
-      take_profit_pct: number;
-      total_return: number;
-      sharpe_ratio: number;
-      max_drawdown: number;
-      total_trades: number;
-    }>;
+    cells: Array<
+      RobustnessSliceMetrics & {
+        stoploss_pct: number;
+        take_profit_pct: number;
+      }
+    >;
   };
 }
 
@@ -462,6 +606,13 @@ export function useBacktestRobustness() {
       initial_capital?: number;
       max_open_trades?: number;
       allow_offline_benchmark?: boolean;
+      strategy_id?: string;
+      strategy_version_id?: string;
+      wf_folds?: number;
+      monte_carlo_runs?: number;
+      cscv_subsets?: number;
+      n_trials?: number;
+      persist_gate?: boolean;
     }) => api.post<RobustnessResponse>("/api/v2/backtest/robustness", body),
   });
 }
@@ -470,5 +621,225 @@ export function useExportStrategyPython() {
   return useMutation({
     mutationFn: (body: { name: string; dsl: Record<string, unknown> }) =>
       api.post<{ filename: string; code: string }>("/api/v2/backtest/export-python", body),
+  });
+}
+
+/* ── 6. Nautilus Native Strategies, Polymarket Edge & Daily Decision Card ── */
+
+export interface NativeNautilusStrategyItem {
+  key: string;
+  name: string;
+  market_class: string;
+  default_venue: string;
+  filename: string;
+  class_name: string;
+  description: string;
+  artifact_hash: string;
+  gate_cleared: boolean;
+  gate_reason: string;
+  gate_evaluation_id: string | null;
+}
+
+export interface DailyCardWatchlistItem {
+  symbol: string;
+  available: boolean;
+  price: number | null;
+  change_pct_24h: number | null;
+  rsi_14: number | null;
+  action_tag: string;
+  summary: string;
+}
+
+export interface DailyDecisionCardResponse {
+  date_utc8: string;
+  generated_at: string;
+  headline: string;
+  risk_pulse: {
+    firewall_blocked: boolean;
+    active_deployments: number;
+    nautilus_active_deployments: number;
+    total_deployments: number;
+    overfitting_gates_passed: number;
+    overfitting_gates_blocked: number;
+  };
+  watchlist: DailyCardWatchlistItem[];
+  polymarket_radar: {
+    actionable_count: number;
+    total_proposed_notional_usd: number;
+    top_opportunities: Array<Record<string, unknown>>;
+  };
+  portfolio_digest: {
+    trades_24h: number;
+    realized_pnl_24h_usd: number;
+    active_deployment_names: string[];
+  };
+  markdown: string;
+}
+
+export interface DailyCardConfig {
+  enabled: boolean;
+  symbols: string[];
+  daily_time_utc8: string;
+  push_channel: string;
+  account_equity: number;
+  polymarket_candidates: Array<Record<string, unknown>>;
+  last_sent_date: string | null;
+}
+
+export function useNautilusNativeStrategies() {
+  return useQuery({
+    queryKey: ["v3", "nautilus-native-strategies"],
+    queryFn: () =>
+      api.get<{ strategies: NativeNautilusStrategyItem[]; total: number }>(
+        "/api/v2/execution/nautilus/strategies"
+      ),
+    staleTime: 60_000,
+  });
+}
+
+export function useDailyDecisionCard() {
+  return useQuery({
+    queryKey: ["v3", "daily-decision-card"],
+    queryFn: () => api.get<DailyDecisionCardResponse>("/api/v2/daily-card"),
+    staleTime: 60_000,
+  });
+}
+
+export function useDailyCardConfig() {
+  return useQuery({
+    queryKey: ["v3", "daily-card-config"],
+    queryFn: () => api.get<DailyCardConfig>("/api/v2/daily-card/config"),
+    staleTime: 60_000,
+  });
+}
+
+export function useUpdateDailyCardConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Partial<DailyCardConfig>) =>
+      api.put<DailyCardConfig>("/api/v2/daily-card/config", body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["v3", "daily-card-config"] });
+      qc.invalidateQueries({ queryKey: ["v3", "daily-decision-card"] });
+    },
+  });
+}
+
+export function usePushDailyCard() {
+  return useMutation({
+    mutationFn: (body?: { channel?: string }) =>
+      api.post<{ dispatched: boolean; date_utc8: string; card: DailyDecisionCardResponse }>(
+        "/api/v2/daily-card/push",
+        body ?? {}
+      ),
+  });
+}
+
+export function usePolymarketMarkets(limit = 12) {
+  return useQuery({
+    queryKey: ["v3", "polymarket-markets", limit],
+    queryFn: () =>
+      api.get<{
+        source_status: string;
+        error: string | null;
+        total: number;
+        markets: Array<{
+          market_id: string;
+          question: string;
+          yes_token_id: string;
+          no_token_id: string;
+          yes_bid: number | null;
+          yes_ask: number | null;
+          liquidity_usd: number;
+          volume_24h_usd: number;
+        }>;
+      }>(`/api/v2/polymarket/markets?limit=${limit}`),
+    enabled: false,
+  });
+}
+
+export function usePolymarketScanEdges() {
+  return useMutation({
+    mutationFn: (body: {
+      candidates: Array<Record<string, unknown>>;
+      account_equity?: number;
+      min_edge_bps?: number;
+    }) =>
+      api.post<{
+        actionable_count: number;
+        rejected_count: number;
+        total_proposed_notional_usd: number;
+        portfolio_cap_usd: number;
+        actionable: Array<Record<string, unknown>>;
+        rejected: Array<Record<string, unknown>>;
+      }>("/api/v2/polymarket/scan-edges", body),
+  });
+}
+
+export function usePolymarketPaperExecute() {
+  return useMutation({
+    mutationFn: (body: {
+      market_id: string;
+      question: string;
+      opinion: Record<string, unknown>;
+      yes_bid: number;
+      yes_ask: number;
+      account_equity: number;
+      yes_depth_usd: number;
+    }) =>
+      api.post<{ executed: boolean; reason_code: string; trade_ref: string | null }>(
+        "/api/v2/polymarket/paper-execute",
+        body
+      ),
+  });
+}
+
+/* ── 7. Kronos Forecast Bands & Two-Plane OpenBB/AlphaLoop MCP Catalog ── */
+
+export interface KronosForecastPoint {
+  step: number;
+  date: string;
+  value: number;
+  p10: number;
+  p50: number;
+  p90: number;
+}
+
+export interface KronosForecastResponse {
+  job_id: string;
+  job_status: string;
+  symbol: string;
+  timeframe: string;
+  forecast: {
+    status: string;
+    model?: string;
+    signal_policy?: string;
+    points: KronosForecastPoint[];
+    confidence: number;
+    predicted_volatility_pct?: number;
+    realized_volatility_pct?: number;
+    volatility_regime?: "LOW" | "NORMAL" | "ELEVATED" | "EXTREME";
+    suggested_vol_risk_scalar?: number;
+    volatility_alert?: boolean;
+    detail?: string;
+  };
+}
+
+export function useKronosForecast() {
+  return useMutation({
+    mutationFn: (body: {
+      symbol: string;
+      timeframe?: string;
+      horizon?: number;
+      candles: Array<Record<string, unknown>>;
+    }) => api.post<KronosForecastResponse>("/api/inference/kronos-forecast", body),
+  });
+}
+
+export function useMcpToolCatalog() {
+  return useQuery({
+    queryKey: ["mcp", "two-plane-catalog"],
+    queryFn: () => api.get<Record<string, unknown>>("/api/mcp/tool-catalog"),
+    staleTime: 60_000,
   });
 }

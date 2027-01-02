@@ -168,15 +168,20 @@ class LongPortProvider:
         out: list[dict[str, Any]] = []
         for acc in rows:
             for s in (acc.get("stock_info") or []):
+                # LongPort /v1/asset/stock stock_info carries only symbol / symbol_name /
+                # currency / market / quantity / available_quantity / cost_price /
+                # init_quantity — there is NO last price, unrealized P/L or market value
+                # field. Return None instead of a fabricated 0.0 so consumers can
+                # render "—" rather than a legitimate-looking "+$0.00 (+0.00%)".
                 out.append({
                     "provider": self.provider_name,
                     "symbol": str(s.get("symbol") or ""),
                     "side": "long",
                     "qty": float(s.get("quantity") or 0),
                     "avg_entry_price": float(s.get("cost_price") or 0),
-                    "current_price": float(s.get("cost_price") or 0),
-                    "unrealized_pnl": 0.0,
-                    "market_value": 0.0,
+                    "current_price": None,
+                    "unrealized_pnl": None,
+                    "market_value": None,
                 })
         return out
 

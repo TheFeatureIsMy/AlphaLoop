@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { CheckCircle2, FlaskConical, GitBranch, Layers, ShieldCheck } from "lucide-react";
-import { formatStatusCn } from "@/lib/format";
+import { formatSignedPct, formatStatusCn, signedTone } from "@/lib/format";
 import {
   useApproveUpgradeRequest,
   useBacktestShadowStrategy,
@@ -152,13 +152,19 @@ export function DeepTearsheetPanel({
             { k: "槽位满跳过", v: String(eventsSummary.skipped_slot_cap ?? "—") },
             {
               k: "平均最大浮盈 MFE",
-              v: eventsSummary.avg_mfe_pct != null ? `+${eventsSummary.avg_mfe_pct.toFixed(2)}%` : "—",
+              v:
+                (eventsSummary.executed_trades ?? 0) > 0 && eventsSummary.avg_mfe_pct != null
+                  ? `+${eventsSummary.avg_mfe_pct.toFixed(2)}%`
+                  : "—",
               tone: "text-bull",
               tip: "MFE（最大有利偏移）：每笔交易持仓期间曾达到过的平均最高浮盈，用来评估止盈是否过早或有更大盈利空间。",
             },
             {
               k: "平均最大浮亏 MAE",
-              v: eventsSummary.avg_mae_pct != null ? `${eventsSummary.avg_mae_pct.toFixed(2)}%` : "—",
+              v:
+                (eventsSummary.executed_trades ?? 0) > 0 && eventsSummary.avg_mae_pct != null
+                  ? `${eventsSummary.avg_mae_pct.toFixed(2)}%`
+                  : "—",
               tone: "text-bear",
               tip: "MAE（最大不利偏移）：每笔交易持仓期间承受过的平均最深浮亏，用来评估硬止损是否设得过宽或过紧。",
             },
@@ -242,7 +248,6 @@ export function DeepTearsheetPanel({
                 </thead>
                 <tbody className="divide-y divide-border font-mono">
                   {symbolBreakdown.slice(0, 15).map((sb) => {
-                    const pos = sb.total_profit >= 0;
                     return (
                       <tr key={sb.symbol} className="hover:bg-surface/50">
                         <td className="px-4 py-2 font-semibold text-text">
@@ -253,13 +258,32 @@ export function DeepTearsheetPanel({
                         </td>
                         <td className="tnum px-2 py-2 text-right text-text-2">{sb.trades}</td>
                         <td className="tnum px-2 py-2 text-right text-text-2">
-                          {(sb.win_rate > 1 ? sb.win_rate : sb.win_rate * 100).toFixed(0)}%
+                          {sb.win_rate.toFixed(1)}%
                         </td>
-                        <td className={cn("tnum px-2 py-2 text-right font-semibold", sb.avg_return_pct >= 0 ? "text-bull" : "text-bear")}>
-                          {sb.avg_return_pct >= 0 ? "+" : ""}{sb.avg_return_pct.toFixed(2)}%
+                        <td
+                          className={cn(
+                            "tnum px-2 py-2 text-right font-semibold",
+                            signedTone(sb.avg_return_pct, 2) === "bull"
+                              ? "text-bull"
+                              : signedTone(sb.avg_return_pct, 2) === "bear"
+                                ? "text-bear"
+                                : "text-text-2"
+                          )}
+                        >
+                          {formatSignedPct(sb.avg_return_pct, 2)}
                         </td>
-                        <td className={cn("tnum px-4 py-2 text-right font-bold", pos ? "text-bull" : "text-bear")}>
-                          {pos ? "+" : ""}{sb.contribution_pct.toFixed(1)}%
+                        <td
+                          className={cn(
+                            "tnum px-4 py-2 text-right font-bold",
+                            // The contribution is signed by the symbol's own PnL: a loser is always negative.
+                            signedTone(sb.contribution_pct, 1) === "bull"
+                              ? "text-bull"
+                              : signedTone(sb.contribution_pct, 1) === "bear"
+                                ? "text-bear"
+                                : "text-text-2"
+                          )}
+                        >
+                          {formatSignedPct(sb.contribution_pct, 1)}
                         </td>
                       </tr>
                     );
@@ -277,7 +301,6 @@ export function DeepTearsheetPanel({
           <div className="mb-2.5 text-[12.5px] font-semibold text-text">板块收益归因</div>
           <div className="flex flex-wrap gap-2">
             {sectorBreakdown.map((sb) => {
-              const pos = sb.total_profit >= 0;
               return (
                 <div
                   key={sb.sector_id}
@@ -285,8 +308,18 @@ export function DeepTearsheetPanel({
                 >
                   <span className="font-semibold text-text">{sb.sector_name}</span>
                   <span className="text-text-3">{sb.trades}笔</span>
-                  <span className={cn("tnum font-mono font-bold", pos ? "text-bull" : "text-bear")}>
-                    {pos ? "+" : ""}{sb.contribution_pct.toFixed(1)}%
+                  <span
+                    className={cn(
+                      "tnum font-mono font-bold",
+                      // The contribution is signed by the sector's own PnL: a loser is always negative.
+                      signedTone(sb.contribution_pct, 1) === "bull"
+                        ? "text-bull"
+                        : signedTone(sb.contribution_pct, 1) === "bear"
+                          ? "text-bear"
+                          : "text-text-2"
+                    )}
+                  >
+                    {formatSignedPct(sb.contribution_pct, 1)}
                   </span>
                 </div>
               );

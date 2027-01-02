@@ -53,11 +53,23 @@ def healthy_system_gates():
     ]
 
 
-def _make_strategy(db, status: str = "draft") -> StrategyV2:
-    s = StrategyV2(name="test-s", strategy_type="rule_dsl", source_type="manual", status=status)
+def _make_strategy(db, status: str = "draft", tenant_id: int | None = None) -> StrategyV2:
+    s = StrategyV2(
+        name="test-s", strategy_type="rule_dsl", source_type="manual",
+        status=status, tenant_id=tenant_id,
+    )
     db.add(s)
     db.flush()
     return s
+
+
+def _make_tenant(db, slug: str):
+    from app.models.tenant import Tenant
+
+    t = Tenant(name=slug, slug=slug)
+    db.add(t)
+    db.flush()
+    return t
 
 
 def _make_version(
@@ -151,11 +163,14 @@ def _make_binding(
     return b
 
 
-def _make_live_small_pool(db, total_budget: float = 5000) -> CapitalPool:
+def _make_live_small_pool(
+    db, total_budget: float = 5000, tenant_id: int | None = None,
+) -> CapitalPool:
     cp = CapitalPool(
         name="ls-pool", pool_type="live_small", currency="USDT",
         total_budget=total_budget, max_position_pct_per_trade=0.02,
         max_total_exposure_pct=0.5, max_daily_loss_pct=0.05, max_drawdown_pct=0.15,
+        tenant_id=tenant_id,
     )
     db.add(cp)
     db.flush()
@@ -513,6 +528,69 @@ class TestNextAction:
         assert result.grand_status == "ready_for_live"
         assert result.next_action.code == "approve_live"
         assert result.next_action.target_panel == "readiness"
+
+
+# ══════════════════════════════════════════════════════════════════════
+# Tenant scoping
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestTenantScoping:
+    """A tenant must only ever see its own pools and provider health."""
+
+    def test_capital_gate_uses_the_strategys_own_tenant_pool(self, db_session, svc, healthy_system_gates):
+        t_a = _make_tenant(db_session, "readiness-a")
+        s_a = _make_strategy(db_session, tenant_id=t_a.id)
+        _make_version(db_session, s_a.id, status="validated")
+        _make_live_small_pool(db_session, total_budget=5000, tenant_id=t_a.id)
+
+        result = _call(svc, s_a.id, db_session, healthy_system_gates)
+        assert _gate_by_key(result.strategy_gates, "capital").status == "healthy"
+
+    def test_capital_gate_ignores_another_tenants_pool(self, db_session, svc, healthy_system_gates):
+        t_a = _make_tenant(db_session, "readiness-a2")
+        t_b = _make_tenant(db_session, "readiness-b2")
+        s_a = _make_strategy(db_session, tenant_id=t_a.id)
+        _make_version(db_session, s_a.id, status="validated")
+        _make_live_small_pool(db_session, total_budget=5000, tenant_id=t_b.id)
+
+        result = _call(svc, s_a.id, db_session, healthy_system_gates)
+        gate = _gate_by_key(result.strategy_gates, "capital")
+        assert gate.status == "failed"
+        assert "capital_unconfigured" in gate.reason_codes
+
+    def test_probed_system_gates_ignore_another_tenants_providers(self, db_session, svc):
+        from app.models.provider_config import ProviderConfig
+
+        t_a = _make_tenant(db_session, "readiness-a3")
+        t_b = _make_tenant(db_session, "readiness-b3")
+        s_a = _make_strategy(db_session, tenant_id=t_a.id)
+        _make_version(db_session, s_a.id, status="validated")
+        db_session.add(ProviderConfig(
+            category="cex", provider_name="binance", config={},
+            enabled=True, status="active", is_active=True, tenant_id=t_b.id,
+        ))
+        db_session.commit()
+
+        result = _call(svc, s_a.id, db_session)  # no injected gates → real probe
+        by_key = {g.key: g for g in result.system_gates}
+        assert by_key["exchange"].status == "warning"
+        assert "cex_unconfigured" in by_key["exchange"].reason_codes
+
+    def test_probe_failure_fallback_is_never_healthy(self, db_session, svc, monkeypatch):
+        def _boom(cls, db, tenant_id=None):
+            raise RuntimeError("probe down")
+
+        monkeypatch.setattr(LiveReadinessService, "_probe_system_gates", classmethod(_boom))
+        s = _make_strategy(db_session)
+        _make_version(db_session, s.id, status="paper_passed")
+
+        result = _call(svc, s.id, db_session)
+        by_key = {g.key: g for g in result.system_gates}
+        assert by_key["emergency_stop"].status == "failed"
+        assert by_key["exchange"].status == "failed"
+        assert by_key["data_source"].status == "failed"
+        assert result.grand_status == "not_live"
 
 
 # ══════════════════════════════════════════════════════════════════════

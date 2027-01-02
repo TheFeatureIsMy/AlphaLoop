@@ -35,6 +35,7 @@ import { EmptyState } from "@/components/shell/EmptyState";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { api } from "@/lib/api";
+import { formatSignedNumber, formatSignedPct, signedTone } from "@/lib/format";
 import {
   useCreateRagNote,
   useDeleteRagDocument,
@@ -90,10 +91,15 @@ const CRYPTO_FALLBACK_UNIVERSE = [
   "OP/USDT", "APT/USDT",
 ];
 
+function isKnownMetric(val: unknown): boolean {
+  if (typeof val === "number") return Number.isFinite(val);
+  if (typeof val === "string" && val.trim() !== "") return Number.isFinite(Number(val));
+  return false;
+}
+
 function fmtMetric(val: unknown, suffix = ""): string {
-  const n = Number(val);
-  if (val === null || val === undefined || !Number.isFinite(n)) return "—";
-  return `${n.toFixed(3)}${suffix}`;
+  if (!isKnownMetric(val)) return "—";
+  return `${Number(val).toFixed(3)}${suffix}`;
 }
 
 export function FactorLabPanel({
@@ -157,6 +163,20 @@ export function FactorLabPanel({
   const resultStatus = String(result?.status ?? "").toLowerCase();
   const factorErrorText = result?.error ?? metricsObj?.error;
   const isInsufficient = resultStatus === "insufficient_data" || Boolean(factorErrorText);
+
+  const metricRows = [
+    { label: "IC 均值", raw: metricsObj?.ic_mean ?? metricsObj?.mean_ic ?? metricsObj?.ic, pct: false },
+    { label: "Rank IC", raw: metricsObj?.rank_ic ?? metricsObj?.rank_ic_mean, pct: false },
+    { label: "IR / Sharpe", raw: metricsObj?.ic_ir ?? metricsObj?.sharpe ?? metricsObj?.long_short_sharpe, pct: false },
+    { label: "多空收益", raw: metricsObj?.long_short_return, pct: true },
+  ].map((m) => {
+    const known = isKnownMetric(m.raw);
+    return {
+      label: m.label,
+      known,
+      value: !known ? "—" : m.pct ? `${(Number(m.raw) * 100).toFixed(2)}%` : fmtMetric(m.raw),
+    };
+  });
 
   return (
     <div className="space-y-4">
@@ -246,25 +266,40 @@ export function FactorLabPanel({
                     {
                       label: "样本外 Rank IC",
                       value: fmtMetric(qlibResult.metrics?.rank_ic_mean),
-                      tone: (qlibResult.metrics?.rank_ic_mean ?? 0) > 0.04 ? "text-bull" : "text-text",
+                      tone:
+                        qlibResult.metrics?.rank_ic_mean == null
+                          ? "text-text-3"
+                          : qlibResult.metrics.rank_ic_mean > 0.04
+                            ? "text-bull"
+                            : "text-text",
                     },
                     {
                       label: "样本外 IC / IR",
                       value: `${fmtMetric(qlibResult.metrics?.ic_mean)} / ${fmtMetric(qlibResult.metrics?.ic_ir)}`,
-                      tone: "text-text",
+                      tone:
+                        qlibResult.metrics?.ic_mean == null && qlibResult.metrics?.ic_ir == null
+                          ? "text-text-3"
+                          : "text-text",
                     },
                     {
                       label: "多空累计收益",
                       value:
                         qlibResult.metrics?.long_short_return != null
-                          ? `${(qlibResult.metrics.long_short_return * 100).toFixed(2)}%`
+                          ? formatSignedPct(qlibResult.metrics.long_short_return * 100, 2)
                           : "—",
-                      tone: (qlibResult.metrics?.long_short_return ?? 0) >= 0 ? "text-bull" : "text-bear",
+                      tone:
+                        qlibResult.metrics?.long_short_return == null
+                          ? "text-text-3"
+                          : signedTone(qlibResult.metrics.long_short_return * 100, 2) === "bull"
+                            ? "text-bull"
+                            : signedTone(qlibResult.metrics.long_short_return * 100, 2) === "bear"
+                              ? "text-bear"
+                              : "text-text-2",
                     },
                     {
                       label: "多空夏普",
                       value: fmtMetric(qlibResult.metrics?.long_short_sharpe),
-                      tone: "text-text",
+                      tone: qlibResult.metrics?.long_short_sharpe == null ? "text-text-3" : "text-text",
                     },
                     {
                       label: "训练 / 样本外",
@@ -309,24 +344,29 @@ export function FactorLabPanel({
                             <td
                               className={cn(
                                 "tnum px-3 py-2 text-right font-mono font-semibold",
-                                row.predicted_return_pct >= 0 ? "text-bull" : "text-bear"
+                                signedTone(row.predicted_return_pct, 2) === "bull"
+                                  ? "text-bull"
+                                  : signedTone(row.predicted_return_pct, 2) === "bear"
+                                    ? "text-bear"
+                                    : "text-text-2"
                               )}
                             >
-                              {row.predicted_return_pct >= 0 ? "+" : ""}
-                              {row.predicted_return_pct.toFixed(2)}%
+                              {formatSignedPct(row.predicted_return_pct, 2)}
                             </td>
                             <td className="tnum px-3 py-2 text-right font-mono text-text-2">
-                              {row.z_score >= 0 ? "+" : ""}
-                              {row.z_score.toFixed(2)}
+                              {formatSignedNumber(row.z_score, 2)}
                             </td>
                             <td
                               className={cn(
                                 "tnum px-3 py-2 text-right font-mono",
-                                row.ret_20d_pct >= 0 ? "text-bull" : "text-bear"
+                                signedTone(row.ret_20d_pct, 1) === "bull"
+                                  ? "text-bull"
+                                  : signedTone(row.ret_20d_pct, 1) === "bear"
+                                    ? "text-bear"
+                                    : "text-text-2"
                               )}
                             >
-                              {row.ret_20d_pct >= 0 ? "+" : ""}
-                              {row.ret_20d_pct.toFixed(1)}%
+                              {formatSignedPct(row.ret_20d_pct, 1)}
                             </td>
                             <td className="px-3 py-2 text-center">
                               <span
@@ -566,21 +606,17 @@ export function FactorLabPanel({
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {[
-                    { label: "IC 均值", value: fmtMetric(metricsObj?.ic_mean ?? metricsObj?.mean_ic ?? metricsObj?.ic) },
-                    { label: "Rank IC", value: fmtMetric(metricsObj?.rank_ic ?? metricsObj?.rank_ic_mean) },
-                    { label: "IR / Sharpe", value: fmtMetric(metricsObj?.ic_ir ?? metricsObj?.sharpe ?? metricsObj?.long_short_sharpe) },
-                    {
-                      label: "多空收益",
-                      value:
-                        metricsObj?.long_short_return != null
-                          ? `${(Number(metricsObj.long_short_return) * 100).toFixed(2)}%`
-                          : "—",
-                    },
-                  ].map((m) => (
+                  {metricRows.map((m) => (
                     <div key={m.label} className="rounded-lg border border-border bg-card p-2.5">
                       <div className="font-mono text-[11px] text-text-3">{m.label}</div>
-                      <div className="tnum mt-0.5 font-mono text-sm font-bold text-text">{m.value}</div>
+                      <div
+                        className={cn(
+                          "tnum mt-0.5 font-mono text-sm font-bold",
+                          m.known ? "text-text" : "text-text-3",
+                        )}
+                      >
+                        {m.value}
+                      </div>
                     </div>
                   ))}
                 </div>

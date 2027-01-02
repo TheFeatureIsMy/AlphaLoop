@@ -12,6 +12,7 @@ from app.services.providers.base import (
     ProviderCategory,
     ProviderStatus,
     RateLimitInfo,
+    published_number,
 )
 from app.services.providers.runtime import RateLimitParser
 from app.services.system_trust import client_ssl_context
@@ -149,9 +150,9 @@ class AlpacaProvider:
                 "side": "long" if str(r.get("side") or "long").lower() == "long" else "short",
                 "qty": float(r.get("qty") or 0),
                 "avg_entry_price": float(r.get("avg_entry_price") or 0),
-                "current_price": float(r.get("current_price") or 0),
-                "unrealized_pnl": float(r.get("unrealized_pl") or 0),
-                "market_value": float(r.get("market_value") or 0),
+                "current_price": published_number(r.get("current_price")),
+                "unrealized_pnl": published_number(r.get("unrealized_pl")),
+                "market_value": published_number(r.get("market_value")),
             }
             for r in rows
             if isinstance(r, dict)

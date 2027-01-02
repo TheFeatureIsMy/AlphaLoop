@@ -40,7 +40,7 @@ if BACKEND_ROOT not in sys.path:
     sys.path.insert(0, BACKEND_ROOT)
 
 from app.main import app as fastapi_app
-from app.database import get_db
+from app.database import PG_CONNECT_ARGS, get_db
 from app.database.base import Base
 
 import app.models.strategy  # noqa: F401
@@ -72,7 +72,9 @@ import app.models.v3_execution  # noqa: F401
 @pytest.fixture(scope="session")
 def test_engine():
     if TEST_DATABASE_URL:
-        engine = create_engine(TEST_DATABASE_URL, pool_pre_ping=True)
+        engine = create_engine(
+            TEST_DATABASE_URL, pool_pre_ping=True, connect_args=PG_CONNECT_ARGS
+        )
         # SQLite tests do not enforce FKs; keep PostgreSQL parity for the suite.
         # Foreign-key correctness is covered by real API/integration flows.
         @event.listens_for(engine, "connect")
@@ -116,8 +118,12 @@ def _disable_rate_limiting():
     if stack is not None:
         _walk_and_clear(stack)
     AccountRiskFirewall.deactivate_manual_block()
+    # The firewall falls back to a process-wide in-memory store when Redis is
+    # unavailable; drop it so realized risk state cannot leak between tests.
+    AccountRiskFirewall.reset_shared_store()
     yield
     AccountRiskFirewall.deactivate_manual_block()
+    AccountRiskFirewall.reset_shared_store()
 
 
 def _walk_and_clear(node):

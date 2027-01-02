@@ -33,7 +33,29 @@ const iconOnlySizeCls: Record<Size, string> = {
 /**
  * Authentic VOLT Electric Button (.vbtn / .obtn / .obtn.danger):
  * Sharp 8px-10px technical corners, Archivo bold display type, electric Volt hover glow.
+ *
+ * Exported so a link can wear the button chrome: a `<button>` nested inside an `<a>` is invalid
+ * HTML and leaves the anchor as a second, smaller hit target around it.
  */
+export function voltButtonClass({
+  variant = "primary",
+  size = "md",
+  iconOnly = false,
+  className,
+}: {
+  variant?: Variant;
+  size?: Size;
+  iconOnly?: boolean;
+  className?: string;
+} = {}): string {
+  return cn(
+    "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform,opacity] duration-150 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:shadow-none disabled:active:scale-100",
+    variantCls[variant],
+    iconOnly ? iconOnlySizeCls[size] : sizeCls[size],
+    className
+  );
+}
+
 export function VoltButton({
   variant = "primary",
   size = "md",
@@ -61,12 +83,7 @@ export function VoltButton({
       disabled={isDisabled}
       aria-busy={loading || undefined}
       onClick={onClick}
-      className={cn(
-        "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform,opacity] duration-150 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 disabled:hover:shadow-none disabled:active:scale-100",
-        variantCls[variant],
-        iconOnly ? iconOnlySizeCls[size] : sizeCls[size],
-        className
-      )}
+      className={voltButtonClass({ variant, size, iconOnly, className })}
       {...rest}
     >
       {loading ? (

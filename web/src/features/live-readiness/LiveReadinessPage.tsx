@@ -16,7 +16,7 @@ import {
 } from "@/lib/hooks";
 import { formatStatusCn } from "@/lib/format";
 import { defaultExchangeForMarket, useMarketScope } from "@/lib/market";
-import { countPassedReadinessChecks, isReadinessCheckPassed } from "@/lib/readinessStatus";
+import { countPassedReadinessChecks, readableCheckValue, readinessBadge, readinessLadderLabel, readinessToneClass } from "@/lib/readinessStatus";
 import type { ReadinessCheck } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -95,7 +95,7 @@ function checkTone(status: string): { dot: string; text: string } {
 function CheckRow({ check }: { check: ReadinessCheck }) {
   const tone = checkTone(check.status);
   const label = check.label || (check as unknown as { name?: string }).name || check.key;
-  const val = check.value || (check as unknown as { detail?: string }).detail || formatStatusCn(check.status);
+  const val = readableCheckValue(check.value) || check.detail || formatStatusCn(check.status);
   return (
     <div className="flex items-center gap-2.5 py-2">
       <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
@@ -131,8 +131,9 @@ export default function LiveReadinessPage() {
   const runCheck = useRunLiveReadinessCheck();
   const checks = data?.checks ?? [];
   const groups = [...new Set(checks.map((c) => c.group || "general"))];
-  const { passed: passedCount, total: totalCount } = countPassedReadinessChecks(checks);
-  const ready = data?.state === "READY" || (checks.length > 0 && checks.every((c) => isReadinessCheckPassed(c.status)));
+  const { passed: passedCount, total: totalCount, known } = countPassedReadinessChecks(checks);
+  const badge = readinessBadge(data);
+  const ready = badge.tone === "bull";
 
   const selectedStrategyObj = (data?.available_strategies ?? []).find(
     (s) => s.id === (strategy || data?.selected_strategy_id || ""),
@@ -204,16 +205,17 @@ export default function LiveReadinessPage() {
         <PageHeader
           eyebrow="LIVE READINESS"
           title="实盘准入"
-          subtitle="一屏可判断 · 11 项门禁实时核验与小仓实盘点火授权"
+          subtitle="一屏可判断 · 硬门禁实时核验与小仓实盘点火授权"
           trailing={
             <div className="flex items-center gap-2">
               <span
                 className={cn(
                   "rounded-full px-3 py-1 text-[12px] font-semibold",
-                  ready ? "bg-bull-soft text-bull" : "bg-bear-soft text-bear"
+                  readinessToneClass(badge.tone)
                 )}
               >
-                {ready ? "可实盘" : `待达标 (${passedCount}/${totalCount})`}
+                {badge.label}
+                {known ? ` · ${passedCount}/${totalCount}` : ""}
               </span>
               <VoltButton
                 size="sm"
@@ -281,23 +283,23 @@ export default function LiveReadinessPage() {
       <FadeIn index={2}>
         <VoltCard className="p-5">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
               <div className="flex flex-col">
-                <span className="text-[11.5px] font-medium text-text-3">准入综合评分</span>
+                <span className="whitespace-nowrap text-[11.5px] font-medium text-text-3">准入综合评分</span>
                 <div className="tnum mt-0.5 flex items-baseline gap-1.5">
                   <span className={cn("font-display text-[32px] font-bold leading-none", ready ? "text-bull" : "text-text")}>
-                    {Math.round(data?.score ?? (passedCount / Math.max(1, totalCount)) * 100)}
+                    {data ? Math.round(data.score) : "—"}
                   </span>
                   <span className="text-[13px] text-text-3">/ 100</span>
                 </div>
               </div>
-              <div className="h-10 w-px bg-border" />
+              <div className="hidden h-10 w-px bg-border sm:block" />
               <div>
                 <div className="text-[13.5px] font-semibold text-text">
-                  {passedCount} / {totalCount} 项硬门禁通过
+                  {known ? `${passedCount} / ${totalCount} 项硬门禁通过` : "门禁核验中"}
                 </div>
                 <div className="mt-0.5 text-[12px] text-text-3">
-                  总状态：{data?.grand_status ? formatStatusCn(data.grand_status) : ready ? "可实盘" : "待达标"} · 全部达标后才可启动小仓实盘
+                  总状态：{readinessLadderLabel(data?.grand_status)} · 需「可实盘」且紧急停止可用、无风控锁定
                 </div>
               </div>
             </div>
@@ -306,7 +308,7 @@ export default function LiveReadinessPage() {
                 <div
                   className="h-full rounded-full transition-[width] duration-500"
                   style={{
-                    width: `${Math.min(100, Math.round(data?.score ?? (passedCount / Math.max(1, totalCount)) * 100))}%`,
+                    width: `${data ? Math.min(100, Math.round(data.score)) : 0}%`,
                     background: ready ? "var(--bull)" : "var(--accent)",
                   }}
                 />
@@ -428,7 +430,7 @@ export default function LiveReadinessPage() {
               type="button"
               onClick={() => setConfirmAction("disable_auto")}
               disabled={disableAuto.isPending}
-              className="text-[12px] font-semibold text-bear hover:underline disabled:opacity-50"
+              className="inline-flex min-h-[24px] items-center rounded-md px-1.5 text-[12px] font-semibold text-bear hover:bg-bear/10 hover:underline disabled:opacity-50"
             >
               {disableAuto.isPending ? "停用中…" : "停用自动交易"}
             </button>

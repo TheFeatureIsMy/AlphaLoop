@@ -56,7 +56,8 @@ def _mock_backtest_result():
             total_return_pct=12.5,
             sharpe_ratio=1.8,
             max_drawdown_pct=5.2,
-            win_rate=0.65,
+            # B1: persisted win_rate convention is PERCENT (0-100).
+            win_rate=65.0,
             profit_factor=2.1,
             total_trades=42,
             avg_trade_duration="4h 30m",
@@ -183,7 +184,7 @@ class TestE2ECommandWorkerBacktest:
         assert bt_run.status == "completed"
         assert bt_run.total_trades == 42
         assert bt_run.sharpe_ratio == 1.8
-        assert bt_run.win_rate == 0.65
+        assert bt_run.win_rate == pytest.approx(65.0)
 
         # 9. Verify correlation chain
         for evt in events:

@@ -23,8 +23,8 @@ function renderShell(props: Partial<Parameters<typeof NodeShell>[0]> = {}) {
 
 describe('NodeShell', () => {
   it('renders title and rows', () => {
-    renderShell()
-    expect(screen.getByText('信号输入')).toBeTruthy()
+    const { container } = renderShell()
+    expect(container.querySelector('.pa-node-title')?.textContent).toBe('信号输入')
     expect(screen.getByText('周期')).toBeTruthy()
     expect(screen.getByText('1h')).toBeTruthy()
     expect(screen.getByText('标的')).toBeTruthy()
@@ -62,8 +62,9 @@ describe('NodeShell', () => {
     expect(handles.length).toBe(2)
   })
 
-  it('shows the type slug as a small label', () => {
-    renderShell({ type: 'positionSizing' })
-    expect(screen.getByText('positionSizing')).toBeTruthy()
+  it('keeps the raw node type on the element without printing it as a label', () => {
+    const { container } = renderShell({ type: 'positionSizing', title: '仓位管理' })
+    expect(container.querySelector('.pa-node')?.getAttribute('data-node-type')).toBe('positionSizing')
+    expect(container.querySelector('.pa-node-type')).toBeNull()
   })
 })

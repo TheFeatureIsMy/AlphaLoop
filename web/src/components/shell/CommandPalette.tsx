@@ -20,17 +20,18 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { logout } from "@/lib/api";
+import { useAppMode } from "@/lib/appMode";
 import { MARKET_LIST, useMarketScope } from "@/lib/market";
-import { ALL_ROUTES } from "@/lib/nav";
+import { ALL_ROUTES, navGroupsForMode } from "@/lib/nav";
 import { useDialogFocus } from "@/lib/useDialogFocus";
 import { useZenMode } from "@/lib/zen";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/theme/ThemeProvider";
 
 const DEEP_LINKS = [
-  { id: "sub-combat", label: "单屏联动作战台", path: "/?tab=combat", group: "作战", icon: TrendingUp },
+  { id: "sub-combat", label: "单屏联动作战台", path: "/desk", group: "作战", icon: TrendingUp },
   { id: "sub-radar", label: "操纵雷达全屏工作台", path: "/radar", group: "作战", icon: Radar },
-  { id: "sub-structure", label: "SMC 市场结构 & 多周期矩阵", path: "/?tab=structure", group: "作战", icon: Activity },
+  { id: "sub-structure", label: "SMC 市场结构 & 多周期矩阵", path: "/desk?tab=structure", group: "作战", icon: Activity },
   { id: "sub-catalog", label: "全部策略库（筛选 / 排序对比）", path: "/factory?view=catalog", group: "工坊", icon: Cpu },
   { id: "sub-compose", label: "策略工坊（研究与画布）", path: "/factory", group: "工坊", icon: Cpu },
   { id: "sub-groups", label: "多策略组合工作台", path: "/factory?view=groups", group: "工坊", icon: Cpu },
@@ -60,11 +61,19 @@ export function CommandPalette({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { zenMode, toggleZen } = useZenMode();
+  const { appMode } = useAppMode();
   const { market, setMarket } = useMarketScope();
   const { isDark, palette, setPalette, polarity, togglePolarity } = useTheme();
   const panelRef = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion();
   useDialogFocus(open, panelRef, onClose);
+
+  // ⌘N only reaches the routes of the current mode, so a hint is shown only where it works.
+  const modeRoutes = navGroupsForMode(appMode).flatMap((g) => g.routes);
+  const modeRouteIds = new Set(modeRoutes.map((r) => r.id));
+  const paletteRoutes = [...ALL_ROUTES].sort(
+    (a, b) => Number(modeRouteIds.has(b.id)) - Number(modeRouteIds.has(a.id))
+  );
 
   const itemCls =
     "flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] text-text-2 aria-selected:bg-accent aria-selected:font-semibold aria-selected:text-on-accent";
@@ -223,26 +232,31 @@ export function CommandPalette({
                     heading="核心工作台"
                     className="px-2 py-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-text-3"
                   >
-                    {ALL_ROUTES.map((route) => (
-                      <Command.Item
-                        key={route.id}
-                        value={`${route.label} ${route.id} ${route.path}`}
-                        onSelect={() => {
-                          navigate(route.path);
-                          onClose();
-                        }}
-                        className={itemCls}
-                      >
-                        <route.icon className="size-4 shrink-0" />
-                        <span>{route.label}</span>
-                        <span className="ml-2 font-mono text-[11px] opacity-55">{route.path}</span>
-                        {route.shortcut && (
-                          <span className="ml-auto font-mono text-[11px] opacity-60">
-                            ⌘{route.shortcut}
-                          </span>
-                        )}
-                      </Command.Item>
-                    ))}
+                    {paletteRoutes.map((route) => {
+                      const shortcut = modeRoutes.find((r) => r.id === route.id)?.shortcut;
+                      return (
+                        <Command.Item
+                          key={route.id}
+                          value={`${route.label} ${route.id} ${route.path}`}
+                          onSelect={() => {
+                            navigate(route.path);
+                            onClose();
+                          }}
+                          className={itemCls}
+                        >
+                          <route.icon className="size-4 shrink-0" />
+                          <span>{route.label}</span>
+                          <span className="ml-2 font-mono text-[11px] opacity-55">{route.path}</span>
+                          {shortcut ? (
+                            <span className="ml-auto font-mono text-[11px] opacity-60">⌘{shortcut}</span>
+                          ) : route.proOnly ? (
+                            <span className="ml-auto rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] opacity-75">
+                              Pro
+                            </span>
+                          ) : null}
+                        </Command.Item>
+                      );
+                    })}
                   </Command.Group>
 
                   <Command.Group

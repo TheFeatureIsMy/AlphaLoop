@@ -141,3 +141,67 @@ export function parseSymbolMeta(rawSymbol: string): ParsedSymbolMeta {
     brandColor: SYMBOL_BRAND_COLORS[ticker] ?? hashColor(ticker || sym),
   };
 }
+
+/** Share of the brand colour in the monogram plate — keep in sync with SymbolIcon. */
+export const MONOGRAM_PLATE_MIX = 0.22;
+
+/** The lightest surface the plate can land on (--surface-2), so the check stays conservative. */
+const PLATE_BASE: [number, number, number] = [24, 26, 31];
+
+function parseHex(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function luminance([r, g, b]: [number, number, number]): number {
+  const f = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+function contrast(a: [number, number, number], b: [number, number, number]): number {
+  const la = luminance(a);
+  const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function mix(
+  a: [number, number, number],
+  b: [number, number, number],
+  w: number,
+): [number, number, number] {
+  return [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w];
+}
+
+function toHex([r, g, b]: [number, number, number]): string {
+  const h = (v: number) => Math.round(v).toString(16).padStart(2, "0");
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
+/** Both the plate and the monogram are painted from 8-bit channels, so candidates are measured rounded. */
+function round8([r, g, b]: [number, number, number]): [number, number, number] {
+  return [Math.round(r), Math.round(g), Math.round(b)];
+}
+
+/**
+ * The monogram colour, lifted toward white until it clears 4.5:1 on its own tinted plate.
+ * Several official brand colours are near-black (XRP #23292F, ADA #0033AD) and rendered the
+ * monogram invisible on the dark terminal.
+ */
+export function readableMonogramColor(brandColor: string): string {
+  const rgb = parseHex(brandColor);
+  if (!rgb) return brandColor;
+  // A candidate that only clears the threshold before rounding can render a hair under it, so
+  // the check runs on the 8-bit values the browser will actually paint.
+  const plate = round8(mix(PLATE_BASE, rgb, MONOGRAM_PLATE_MIX));
+  if (contrast(rgb, plate) >= 4.5) return brandColor;
+  for (let w = 0.05; w < 1; w += 0.05) {
+    const lifted = round8(mix(rgb, [255, 255, 255], w));
+    if (contrast(lifted, plate) >= 4.5) return toHex(lifted);
+  }
+  return "#ffffff";
+}

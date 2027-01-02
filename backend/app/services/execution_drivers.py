@@ -80,13 +80,30 @@ def _safe_class_name(name: str) -> str:
 def _nautilus_venue_for_broker(broker_provider: str, symbol: str) -> tuple[str, str]:
     """Map AlphaLoop broker + symbol to NautilusTrader (venue, instrument_id)."""
     raw_sym = (symbol or "BTC/USDT").strip().upper()
-    broker = (broker_provider or "okx").strip().lower()
+    broker = (broker_provider or "binance").strip().lower()
     if broker == "okx":
         inst = raw_sym.replace("/", "-")
         if ":" in inst:
             inst = inst.split(":", 1)[0] + "-SWAP"
         return "OKX", f"{inst}.OKX"
-    if broker in ("alpaca", "futu", "longport"):
+    if broker == "bybit":
+        clean = raw_sym.replace("/", "").replace(":USDT", "")
+        return "BYBIT", f"{clean}.BYBIT"
+    if broker == "dydx":
+        inst = raw_sym.replace("/", "-").replace(":USD", "")
+        return "DYDX", f"{inst}.DYDX"
+    if broker == "hyperliquid":
+        base = raw_sym.split("/")[0].split("-")[0]
+        return "HYPERLIQUID", f"{base}-USD-PERP.HYPERLIQUID"
+    if broker == "polymarket":
+        # Preserve original hex case for Polymarket CLOB condition/token IDs (e.g. 0xABC...)
+        raw_orig = (symbol or "POLY-YES").strip()
+        token = raw_orig if raw_orig.upper().endswith(".POLYMARKET") else f"{raw_orig}.POLYMARKET"
+        return "POLYMARKET", token
+    if broker in ("ibkr", "interactive_brokers", "alpaca", "futu", "longport"):
+        # FX pairs (e.g. EUR/USD, USD/JPY) route to IBKR IDEALPRO; US equities to NASDAQ/ARCA.
+        if "/" in raw_sym and len(raw_sym.split("/")[0]) == 3 and len(raw_sym.split("/")[1]) == 3:
+            return "INTERACTIVE_BROKERS", f"{raw_sym}.IDEALPRO"
         ticker = raw_sym.split(".")[0].replace("/", "")
         return "INTERACTIVE_BROKERS", f"{ticker}.NASDAQ"
     clean = raw_sym.replace("/", "")
@@ -388,9 +405,80 @@ class NautilusSidecarDriver:
                 return json.loads(txt) if txt.strip() else {"ok": True}
 
     def build_bundle(self, deployment: StrategyDeployment) -> dict[str, Any]:
+        from app.services.backtest_robustness_service import compute_nautilus_artifact_hash
+
+        snap = deployment.dsl_snapshot if isinstance(deployment.dsl_snapshot, dict) else {}
+        primary_sym = (deployment.symbols or ["BTC/USDT"])[0]
+        venue, instrument_id = _nautilus_venue_for_broker(deployment.broker_provider or "binance", primary_sym)
+        bar_spec = _nautilus_bar_spec(deployment.timeframe or "1h")
+        bar_type = f"{instrument_id}-{bar_spec}"
+        tid = deployment.tenant_id or 0
+        compose_cmd = (
+            f"TENANT_ID={tid} NAUTILUS_SIDECAR_SECRET=<your-hmac-secret> "
+            f"docker compose -f docker-compose.nautilus.yml up -d --build"
+        )
+
+        # First-class native Python Nautilus Strategy path (preferred over legacy DSL transpiler)
+        native_key = str(snap.get("nautilus_strategy_key") or "").strip()
+        native_code = str(snap.get("nautilus_strategy_code") or "").strip()
+        native_class = str(snap.get("nautilus_strategy_class") or "").strip()
+        native_filename = str(snap.get("nautilus_strategy_filename") or "").strip()
+        native_cfg = dict(snap.get("nautilus_config") or {})
+
+        if native_key and not native_code:
+            try:
+                import os as _os
+                import sys as _sys
+                from pathlib import Path as _Path
+
+                here = _Path(__file__).resolve()
+                for base in (
+                    _Path(_os.getenv("NAUTILUS_STRATEGIES_ROOT", "")),
+                    here.parents[2],  # /app inside backend Docker container
+                    here.parents[3],  # repository root in local dev / CI
+                ):
+                    if str(base) and (base / "nautilus_strategies" / "registry.py").exists():
+                        if str(base) not in _sys.path:
+                            _sys.path.insert(0, str(base))
+                        break
+                from nautilus_strategies.registry import get_native_strategy
+
+                spec = get_native_strategy(native_key)
+                if spec is not None:
+                    native_code = spec.read_source()
+                    native_class = native_class or spec.class_name
+                    native_filename = native_filename or spec.filename
+                    merged_cfg = dict(spec.default_config)
+                    merged_cfg.update(native_cfg)
+                    native_cfg = merged_cfg
+            except Exception as exc:
+                logger.warning("Failed to load native Nautilus strategy '%s': %s", native_key, exc)
+
+        if native_code and native_class:
+            native_cfg.setdefault("deployment_id", deployment.id)
+            native_cfg.setdefault("instrument_id", instrument_id)
+            artifact_hash = compute_nautilus_artifact_hash(native_code, native_cfg)
+            return {
+                "deployment_id": deployment.id,
+                "tenant_id": tid,
+                "engine_driver": self.driver_name,
+                "strategy_source": "nautilus_native",
+                "strategy_key": native_key or None,
+                "strategy_filename": native_filename or f"{native_class.lower()}.py",
+                "strategy_class": native_class,
+                "artifact_hash": artifact_hash,
+                "venue": venue,
+                "instrument_id": str(native_cfg.get("instrument_id") or instrument_id),
+                "bar_type": str(native_cfg.get("bar_type") or bar_type),
+                "config": native_cfg,
+                "strategy_code": native_code,
+                "launch_command": compose_cmd,
+            }
+
+        # Deprecated fallback: legacy DSL transpiler (kept only for backward compatibility)
         compiled = compile_dsl_to_nautilus_strategy(
             deployment.name,
-            deployment.dsl_snapshot or {},
+            snap,
             deployment_id=deployment.id,
             symbols=deployment.symbols or [],
             timeframe=deployment.timeframe or "1h",
@@ -400,20 +488,27 @@ class NautilusSidecarDriver:
             stop_loss_pct=float(deployment.stop_loss_pct or 3.0),
             take_profit_pct=float(deployment.take_profit_pct or 6.0),
         )
-        tid = deployment.tenant_id or 0
-        compose_cmd = (
-            f"TENANT_ID={tid} NAUTILUS_SIDECAR_SECRET=<your-hmac-secret> "
-            f"docker compose -f docker-compose.nautilus.yml up -d"
-        )
+        legacy_cfg = {
+            "instrument_id": compiled["primary_instrument"],
+            "bar_type": compiled["bar_type"],
+            "capital_budget": deployment.capital_budget,
+            "risk_per_trade_pct": deployment.risk_per_trade_pct,
+            "stop_loss_pct": deployment.stop_loss_pct,
+            "take_profit_pct": deployment.take_profit_pct,
+        }
         return {
             "deployment_id": deployment.id,
             "tenant_id": tid,
             "engine_driver": self.driver_name,
+            "strategy_source": "dsl_transpiled_deprecated",
+            "strategy_key": None,
             "strategy_filename": compiled["filename"],
             "strategy_class": compiled["class_name"],
+            "artifact_hash": compute_nautilus_artifact_hash(compiled["code"], legacy_cfg),
             "venue": compiled["venue"],
             "instrument_id": compiled["primary_instrument"],
             "bar_type": compiled["bar_type"],
+            "config": legacy_cfg,
             "strategy_code": compiled["code"],
             "launch_command": compose_cmd,
         }
@@ -423,8 +518,11 @@ class NautilusSidecarDriver:
         base, secret = self._resolve_endpoint(deployment.tenant_id)
         meta: dict[str, Any] = {
             "driver": self.driver_name,
+            "strategy_source": bundle["strategy_source"],
+            "strategy_key": bundle.get("strategy_key"),
             "strategy_class": bundle["strategy_class"],
             "strategy_filename": bundle["strategy_filename"],
+            "artifact_hash": bundle["artifact_hash"],
             "venue": bundle["venue"],
             "instrument_id": bundle["instrument_id"],
             "bar_type": bundle["bar_type"],
@@ -433,7 +531,7 @@ class NautilusSidecarDriver:
             # Fail-closed: never silently fall back to native_oms or fake a live sidecar
             deployment.status = "paused"
             deployment.last_error = (
-                "NautilusTrader Sidecar 未配置或离线（需配置 NAUTILUS_SIDECAR_URL 与 NAUTILUS_SIDECAR_SECRET 并启动每租户容器；策略代码包已编译就绪）"
+                "NautilusTrader Sidecar 未配置或离线（需配置 NAUTILUS_SIDECAR_URL 与 NAUTILUS_SIDECAR_SECRET 并启动容器；策略包已就绪）"
             )
             meta["sidecar_status"] = "offline_awaiting_container"
             deployment.sidecar_metadata = meta
@@ -451,17 +549,11 @@ class NautilusSidecarDriver:
                     "name": deployment.name,
                     "broker_provider": deployment.broker_provider,
                     "execution_mode": deployment.execution_mode,
+                    "strategy_source": bundle["strategy_source"],
                     "strategy_filename": bundle["strategy_filename"],
                     "strategy_class": bundle["strategy_class"],
                     "strategy_code": bundle["strategy_code"],
-                    "config": {
-                        "instrument_id": bundle["instrument_id"],
-                        "bar_type": bundle["bar_type"],
-                        "capital_budget": deployment.capital_budget,
-                        "risk_per_trade_pct": deployment.risk_per_trade_pct,
-                        "stop_loss_pct": deployment.stop_loss_pct,
-                        "take_profit_pct": deployment.take_profit_pct,
-                    },
+                    "config": bundle["config"],
                 },
             )
             deployment.status = "active"
@@ -537,14 +629,84 @@ class NautilusSidecarDriver:
                 detail = f"Sidecar 离线: {redact_secrets(str(exc))[:140]}"
         return {
             "driver": self.driver_name,
-            "label": "NautilusTrader Sidecar（专业事件驱动实盘引擎）",
+            "label": "NautilusTrader Sidecar v2（全市场事件驱动实盘与高保真回测引擎）",
             "status": "online" if healthy else ("offline" if configured else "standby_bundle_ready"),
             "configured": configured,
             "healthy": healthy,
             "detail": detail,
-            "best_for": "重资金 Crypto（OKX / Binance / Bybit）与 IBKR 实盘：完整 OMS 状态机、断线重连恢复、Tick/L2 同构回测",
+            "best_for": "Crypto（Binance/OKX/Bybit/Hyperliquid/dYdX）+ IBKR（美股/外汇/期货/期权）+ Polymarket CLOB：原生 Python Strategy 一等公民、L2 同构回测与实盘",
             "remote": remote_info,
         }
+
+    async def emergency_stop(
+        self,
+        *,
+        reason: str = "emergency_stop",
+        tenant_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Propagate AlphaLoop emergency stop into NautilusTrader Sidecar v2."""
+        base, secret = self._resolve_endpoint(tenant_id)
+        if not base or not secret:
+            return {"configured": False, "reached": False, "halted": False, "reason": "sidecar_not_configured"}
+        try:
+            res = await self._call_sidecar(
+                "POST",
+                "/v1/emergency/stop",
+                tenant_id=tenant_id,
+                payload={"reason": reason or "emergency_stop"},
+            )
+            return {"configured": True, "reached": True, "halted": bool(res.get("halted", True)), "remote": res}
+        except Exception as exc:
+            err = redact_secrets(str(exc))[:240]
+            logger.error("Failed to propagate emergency stop to Nautilus sidecar: %s", err)
+            return {"configured": True, "reached": False, "halted": False, "error": err}
+
+    async def emergency_resume(
+        self,
+        *,
+        reason: str = "manual_resume",
+        tenant_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Clear emergency halt on NautilusTrader Sidecar v2 (does not auto-restart nodes)."""
+        base, secret = self._resolve_endpoint(tenant_id)
+        if not base or not secret:
+            return {"configured": False, "reached": False, "halted": False}
+        try:
+            res = await self._call_sidecar(
+                "POST",
+                "/v1/emergency/resume",
+                tenant_id=tenant_id,
+                payload={"reason": reason or "manual_resume"},
+            )
+            return {"configured": True, "reached": True, "halted": bool(res.get("halted", False)), "remote": res}
+        except Exception as exc:
+            err = redact_secrets(str(exc))[:240]
+            logger.warning("Failed to propagate emergency resume to Nautilus sidecar: %s", err)
+            return {"configured": True, "reached": False, "error": err}
+
+    async def run_backtest(
+        self,
+        *,
+        strategy_filename: str,
+        strategy_class: str,
+        strategy_code: str,
+        config: dict[str, Any] | None = None,
+        cost_multipliers: list[float] | None = None,
+        tenant_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch a BacktestNode job to Nautilus Sidecar v2."""
+        return await self._call_sidecar(
+            "POST",
+            "/v1/backtests",
+            tenant_id=tenant_id,
+            payload={
+                "strategy_filename": strategy_filename,
+                "strategy_class": strategy_class,
+                "strategy_code": strategy_code,
+                "config": config or {},
+                "cost_multipliers": cost_multipliers or [1.0, 2.0, 3.0],
+            },
+        )
 
 
 def ingest_sidecar_fill(

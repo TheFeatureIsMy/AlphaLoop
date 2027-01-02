@@ -186,7 +186,7 @@ export function PublishFlow({
       >
         <span className="inline-flex items-center gap-2">
           <ShieldCheck className="size-3.5 text-accent-text" />
-          <span>实盘小仓点火与 11 项硬门禁</span>
+          <span>实盘小仓点火与硬门禁核验</span>
         </span>
         <span className="inline-flex items-center gap-1 font-semibold text-accent-text">
           前往交易中心

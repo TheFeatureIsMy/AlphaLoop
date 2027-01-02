@@ -239,6 +239,12 @@ async def websocket_endpoint(ws: WebSocket):
             if action == "subscribe" and isinstance(channels, list):
                 await manager.subscribe(ws, channels)
                 await ws.send_text(json.dumps({"action": "subscribed", "channels": channels}))
+                if "market_ticks" in channels:
+                    from app.services.providers.realtime.ccxt_ticker_stream import (
+                        send_market_tick_snapshot,
+                    )
+
+                    await send_market_tick_snapshot(ws)
             elif action == "unsubscribe" and isinstance(channels, list):
                 await manager.unsubscribe(ws, channels)
                 await ws.send_text(json.dumps({"action": "unsubscribed", "channels": channels}))

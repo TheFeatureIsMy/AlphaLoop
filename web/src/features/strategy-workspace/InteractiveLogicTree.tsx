@@ -519,7 +519,7 @@ export function InteractiveLogicTree({
                   type="button"
                   onClick={() => patchDsl((c) => { c.timeframe = t; })}
                   className={cn(
-                    "rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold transition-colors",
+                    "inline-flex min-h-[24px] items-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold transition-colors",
                     String(draftDsl.timeframe ?? "1d") === t
                       ? "bg-accent text-on-accent"
                       : "text-text-3 hover:bg-card hover:text-text",
@@ -627,7 +627,7 @@ export function InteractiveLogicTree({
                     c.entry = grp;
                   });
                 }}
-                className="cursor-pointer rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-semibold text-accent-text hover:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+                className="min-h-[24px] cursor-pointer rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-semibold text-accent-text hover:border-accent focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <option value="">+ 添加条件</option>
                 {RULE_PRESETS.map((p) => (
@@ -717,7 +717,7 @@ export function InteractiveLogicTree({
                     c.exit = grp;
                   });
                 }}
-                className="cursor-pointer rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-semibold text-accent-text hover:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+                className="min-h-[24px] cursor-pointer rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-semibold text-accent-text hover:border-accent focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <option value="">+ 添加条件</option>
                 {RULE_PRESETS.map((p) => (
@@ -782,7 +782,7 @@ export function InteractiveLogicTree({
             <button
               type="button"
               onClick={onOpenCanvas}
-              className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent-text hover:underline"
+              className="inline-flex min-h-[24px] items-center gap-1 text-[11.5px] font-semibold text-accent-text hover:underline"
             >
               <Cpu className="size-3" />
               复杂节点去画布

@@ -2,6 +2,8 @@
 import json
 import zipfile
 
+import pytest
+
 from app.services.backtest_runner import FreqtradeBacktestRunner
 from app.services.dryrun_manager import DryRunProcessManager
 from app.services.freqtrade_launch import build_protections, rule_timeframe
@@ -57,7 +59,8 @@ def test_zip_result_exposes_closed_trades_win_rate_and_absolute_profit(tmp_path)
         archive.writestr("backtest-result-demo.json", json.dumps(payload))
     parsed = runner._parse_result("backtest-result-demo")
     assert parsed.metrics.total_trades == 56
-    assert parsed.metrics.win_rate == 40 / 56
+    # B1: win_rate is PERCENT (0-100), not a fraction.
+    assert parsed.metrics.win_rate == pytest.approx(40 / 56 * 100.0)
     assert parsed.metrics.absolute_profit == 3.95714062
 
 

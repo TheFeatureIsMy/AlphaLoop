@@ -12,9 +12,14 @@ class SignalCreate(BaseModel):
     source_type: str = Field(..., min_length=1, max_length=64)
     symbol: str = Field(..., min_length=1, max_length=32)
     market: str | None = Field(default=None, max_length=16)
+    timeframe: str | None = Field(default=None, max_length=8)
+    source_id: str | None = None
+    source_name: str | None = Field(default=None, max_length=128)
     direction: str = Field(..., min_length=1, max_length=16)
     confidence: float = Field(..., ge=0.0, le=1.0)
-    score: float | None = Field(default=None, ge=0.0, le=5.0)
+    # 0..100 scale: every producer writes percent-style scores (signals_v2 router clamps to 58..94,
+    # market_scanner / manipulation / ai_research pass 0..100 through). le=5.0 rejected them all.
+    score: float | None = Field(default=None, ge=0.0, le=100.0)
     risk_level: str = Field(default="medium", max_length=16)
     expires_at: datetime
     reasoning: str = Field(..., min_length=1)
@@ -58,6 +63,18 @@ class SignalSummary(BaseModel):
     status: str
     expires_at: datetime | None = None
     created_at: datetime
+
+    # Price levels (absolute prices, account currency). Null whenever the
+    # producer did not write a usable number — a string / 0 / non-finite value
+    # is never turned into a price.
+    entry_price: float | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+
+    # Identity context carried by the Signal row (null when never recorded).
+    timeframe: str | None = None
+    market: str | None = None
+    source_name: str | None = None
 
 
 class SignalView(SignalSummary):

@@ -108,3 +108,30 @@ test("whole-market radar, 24/7 scanner bootstrap, and journal & expectancy workb
   await page.getByRole("tab", { name: /绩效与复盘/ }).click();
   await expect(page.getByText("信号源期望值榜", { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 });
+
+test("market side panel shows venue rows or says the source is unavailable", async ({ page, request }) => {
+  const token = await registerAndLogin(request);
+  await enableProBeforeLoad(page);
+  await page.goto(`/?e2e_token=${token}`);
+  const nav = mainNav(page);
+  await expect(nav.getByRole("link", { name: "盘面与机会" })).toBeVisible({ timeout: 20_000 });
+  await nav.getByRole("link", { name: "交易与风控" }).click();
+  // The /trade workbench is lazy-loaded, so a cold dev server spends ~10s transforming its
+  // graph before the heading exists at all.
+  await expect(page.getByRole("heading", { name: "交易中心" })).toBeVisible({ timeout: 30_000 });
+
+  const sidePanel = page
+    .getByRole("tablist")
+    .filter({ has: page.getByRole("tab", { name: "盘口" }) });
+  const rows = page.getByRole("button", { name: /^填入限价 / });
+
+  // A ladder that is still loading, or one that drew nothing at all, would read as "no liquidity".
+  // The panel must settle on venue rows or on an explicit unavailable state — never on a blank.
+  await expect(sidePanel.getByRole("tab", { name: "盘口" })).toBeVisible();
+  await expect(rows.or(page.getByText("盘口不可用")).first()).toBeVisible({ timeout: 20_000 });
+
+  await sidePanel.getByRole("tab", { name: "成交" }).click();
+  await expect(rows.or(page.getByText("逐笔成交不可用")).first()).toBeVisible({ timeout: 20_000 });
+
+  await expect(page.locator("body")).not.toContainText("NaN");
+});

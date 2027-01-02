@@ -10,6 +10,14 @@ from app.services.runtime_redis_store import RuntimeRedisStore
 
 logger = logging.getLogger(__name__)
 
+# A position whose price, side or protective stop could not be verified must never be
+# summarised as healthy.
+_UNVERIFIED_REASON_CODES = frozenset({
+    "current_price_unavailable",
+    "side_unverified",
+    "stop_calculation_pending",
+})
+
 
 @dataclass
 class StopLevels:
@@ -59,28 +67,44 @@ class StopProtectionService:
         left as None pending a full OHLCV-based calculation via StructureEngine.
         """
         try:
+            if not self._ft_db.is_available():
+                # An unreadable trade DB is not "no open positions": reporting it as healthy
+                # would claim stop protection that was never verified.
+                return StopProtectionResult(
+                    state="data_source_unavailable",
+                    reason_codes=["freqtrade_db_unavailable"],
+                    positions=[], volatility_locks=[],
+                )
+
             db_trades = self._ft_db.get_open_trades()
 
             if not db_trades:
-                # No open trades or DB unavailable — healthy empty result
+                # No open trades — healthy empty result
                 return StopProtectionResult(
                     state="healthy", reason_codes=[], positions=[], volatility_locks=[],
                 )
 
-            # Fetch current prices from Freqtrade performance endpoint
-            perf_prices: dict[str, float] = {}
+            # Current price and side come from /status, the only Freqtrade endpoint that
+            # reports them. /performance carries neither `current_rate` nor `is_short`, so
+            # reading them there left every position displaying its entry price as the
+            # current price and every position labelled long.
+            live_by_id: dict[str, dict] = {}
+            live_by_pair: dict[str, list[dict]] = {}
             try:
-                perf = await self._ft_client.get_performance()
-                if FreqtradeClient.is_success(perf):
-                    entries = perf if isinstance(perf, list) else perf.get("result", [])
+                status = await self._ft_client.get_status()
+                if FreqtradeClient.is_success(status):
+                    entries = status if isinstance(status, list) else status.get("result", [])
                     for p in entries:
-                        if isinstance(p, dict):
-                            pair = p.get("pair", "")
-                            rate = p.get("current_rate") or p.get("profit_factor")
-                            if rate is not None:
-                                perf_prices[pair] = float(rate)
+                        if not isinstance(p, dict):
+                            continue
+                        tid = p.get("trade_id")
+                        if tid is not None:
+                            live_by_id[str(tid)] = p
+                        pair = p.get("pair")
+                        if pair:
+                            live_by_pair.setdefault(str(pair), []).append(p)
             except Exception as e:
-                logger.debug("Could not fetch current prices from Freqtrade: %s", e)
+                logger.debug("Could not fetch open-trade status from Freqtrade: %s", e)
 
             positions: list[PositionStopState] = []
             overall_state = "healthy"
@@ -91,7 +115,32 @@ class StopProtectionService:
                 position_id = str(trade.get("id", ""))
                 entry_price = float(trade.get("avg_price", 0) or 0)
                 side = str(trade.get("side", "long"))
-                current_price = perf_prices.get(symbol, entry_price)
+                live = live_by_id.get(position_id)
+                if live is None:
+                    # A pair match is only unambiguous when that pair has a single open
+                    # trade; otherwise another trade's price would be shown as this one's.
+                    same_pair = live_by_pair.get(symbol, [])
+                    live = same_pair[0] if len(same_pair) == 1 else None
+
+                stops = StopLevels()
+                reason_codes: list[str] = []
+
+                rate = live.get("current_rate") if live else None
+                try:
+                    current_price = float(rate) if rate is not None else None
+                except (TypeError, ValueError):
+                    current_price = None
+                if current_price is None:
+                    # The shared Swift decoder requires a numeric `current_price`, so an
+                    # unknown price is sent as 0.0 and flagged rather than silently
+                    # repeating the entry price.
+                    current_price = 0.0
+                    reason_codes.append("current_price_unavailable")
+
+                if live is not None and live.get("is_short") is not None:
+                    side = "short" if bool(live.get("is_short")) else "long"
+                else:
+                    reason_codes.append("side_unverified")
 
                 stop_loss_price = trade.get("stop_loss_price")
                 if stop_loss_price is not None:
@@ -99,9 +148,6 @@ class StopProtectionService:
                         stop_loss_price = float(stop_loss_price)
                     except (TypeError, ValueError):
                         stop_loss_price = None
-
-                stops = StopLevels()
-                reason_codes: list[str] = []
 
                 if stop_loss_price is not None:
                     stops.exchange_protective_stop = stop_loss_price
@@ -121,6 +167,13 @@ class StopProtectionService:
                     reason_codes=reason_codes,
                 )
                 positions.append(pos)
+
+                unverified = [c for c in reason_codes if c in _UNVERIFIED_REASON_CODES]
+                if unverified:
+                    overall_state = "warning"
+                    for code in unverified:
+                        if code not in overall_reasons:
+                            overall_reasons.append(code)
 
                 if self._store:
                     await self._store.write_stop_protection(pos.position_id, {

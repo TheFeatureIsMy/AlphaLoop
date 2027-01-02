@@ -97,3 +97,8 @@ macos-app/AlphaLoopIOS/Info.plist
 
 # Generated backtest data
 freqtrade/user_data/backtest_results/
+
+# Local scratch, audit artifacts & Playwright output
+.local/
+audit-tmp/
+web/test-results/

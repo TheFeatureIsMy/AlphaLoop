@@ -11,6 +11,55 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def resolve_stored_win_rate_pct(stored, result, total_trades):
+    """Resolve a stored BacktestRun.win_rate to the persisted PERCENT convention.
+
+    Rows written before the percent convention hold wins/closed (0-1), so a stored value in
+    (0, 1] is ambiguous on its own. The run's own trade list decides: whichever reading
+    implies the win count those trades actually contain is the real one. Nothing is written
+    back — a legacy row is rescaled in memory only — and a value that cannot be decided is
+    reported as ambiguous rather than guessed.
+    """
+    try:
+        value = None if stored is None else float(stored)
+    except (TypeError, ValueError):
+        return stored, "unknown"
+    if value is None or value != value:
+        return stored, "unknown"
+    if not 0.0 < value <= 1.0:
+        return value, "measured"
+
+    trades = result.get("trades") if isinstance(result, dict) else None
+    if not isinstance(trades, list) or not trades:
+        return value, "ambiguous"
+
+    closed = len(trades)
+    try:
+        declared = int(total_trades or 0)
+    except (TypeError, ValueError):
+        declared = 0
+    if declared not in (0, closed):
+        return value, "ambiguous"
+
+    wins = 0
+    for trade in trades:
+        if not isinstance(trade, dict):
+            return value, "ambiguous"
+        try:
+            if float(trade.get("profit")) > 0:
+                wins += 1
+        except (TypeError, ValueError):
+            return value, "ambiguous"
+
+    fraction_matches = abs(value * closed - wins) <= 0.5
+    percent_matches = abs(value / 100.0 * closed - wins) <= 0.5
+    if fraction_matches and not percent_matches:
+        return value * 100.0, "legacy_rescaled"
+    if percent_matches and not fraction_matches:
+        return value, "measured"
+    return value, "ambiguous"
+
+
 class Strategy(Base):
     __tablename__ = "strategies"
 
@@ -78,6 +127,9 @@ class AttributionReport(Base):
 class SlippageAttribution(Base):
     __tablename__ = "slippage_attribution"
 
+    tenant_id = Column(
+        Integer, ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
     id = Column(Integer, primary_key=True, autoincrement=True)
     trade_id = Column(Integer, nullable=False)
     signal_price = Column(Float, nullable=False)
@@ -139,7 +191,7 @@ class BacktestRun(Base):
     result = Column(JSON, default=dict)
     sharpe_ratio = Column(Float, default=0)
     max_drawdown = Column(Float, default=0)
-    win_rate = Column(Float, default=0)
+    _win_rate = Column("win_rate", Float, default=0)
     total_return = Column(Float, default=0)
     profit_factor = Column(Float, default=0)
     total_trades = Column(Integer, default=0)
@@ -147,6 +199,28 @@ class BacktestRun(Base):
     error_message = Column(String, nullable=True)
     created_at = Column(DateTime, default=_utcnow)
     completed_at = Column(DateTime, nullable=True)
+
+    # Read-only marker for a stored win rate whose unit the run's own trades cannot decide.
+    @property
+    def win_rate_unit_ambiguous(self):
+        return self._resolved_win_rate()[1] == "ambiguous"
+
+    def _resolved_win_rate(self):
+        stored = self._win_rate
+        cached = self.__dict__.get("_win_rate_resolution")
+        if cached is None or cached[0] != stored:
+            cached = (stored, *resolve_stored_win_rate_pct(stored, self.result, self.total_trades))
+            self.__dict__["_win_rate_resolution"] = cached
+        return cached[1], cached[2]
+
+    @property
+    def win_rate(self):
+        return self._resolved_win_rate()[0]
+
+    @win_rate.setter
+    def win_rate(self, value):
+        self._win_rate = value
+        self.__dict__.pop("_win_rate_resolution", None)
 
 
 class NotificationRecord(Base):

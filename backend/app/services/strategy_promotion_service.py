@@ -14,6 +14,8 @@ from app.domain.execution import StrategyRun
 from app.domain.ledger import ExecutionLedgerEvent
 from app.domain.strategy import StrategyVersion
 from app.repositories.ledger_repository import LedgerRepository
+from app.repositories.overfitting_gate_repository import OverfittingGateRepository
+from app.services.dsl_hasher import compute_dsl_hash
 from app.services.strategy_transition import validate_transition, is_system_only
 
 logger = logging.getLogger(__name__)
@@ -33,12 +35,16 @@ class PromotionCriteria:
     min_win_rate: float = 0.4
     min_total_trades: int = 5
     max_circuit_breaker_trips: int = 0
+    require_overfitting_gate: bool = True
+    max_overfitting_gate_age_days: int = 90
+    allow_offline_benchmark_gate: bool = False
 
 
 @dataclass
 class PromotionResult:
     eligible: bool
     reason: str
+    gate_evaluation_id: uuid.UUID | None = None
 
 
 @dataclass
@@ -93,7 +99,33 @@ class StrategyPromotionService:
                 reason=f"win_rate_{stats.win_rate:.2%}_lt_{self._criteria.min_win_rate:.0%}",
             )
 
-        return PromotionResult(eligible=True, reason="all_criteria_met")
+        # 4. Hard Overfitting Gate (applies uniformly to all strategy sources)
+        gate_eval_id: uuid.UUID | None = None
+        if self._criteria.require_overfitting_gate:
+            effective_dsl_hash = (version.dsl_hash or "").strip()
+            if not effective_dsl_hash and isinstance(version.rule_dsl, dict):
+                effective_dsl_hash = compute_dsl_hash(version.rule_dsl)
+            gate_repo = OverfittingGateRepository(self._db)
+            clearance = gate_repo.check_gate_clearance(
+                dsl_hash=effective_dsl_hash,
+                strategy_version_id=version.id,
+                tenant_id=version.tenant_id,
+                max_age_days=self._criteria.max_overfitting_gate_age_days,
+                allow_offline_benchmark=self._criteria.allow_offline_benchmark_gate,
+            )
+            gate_eval_id = clearance.evaluation.id if clearance.evaluation else None
+            if not clearance.cleared:
+                return PromotionResult(
+                    eligible=False,
+                    reason=clearance.reason,
+                    gate_evaluation_id=gate_eval_id,
+                )
+
+        return PromotionResult(
+            eligible=True,
+            reason="all_criteria_met",
+            gate_evaluation_id=gate_eval_id,
+        )
 
     def promote_if_eligible(self, strategy_run_id: uuid.UUID) -> bool:
         result = self.evaluate_promotion(strategy_run_id)
@@ -112,7 +144,10 @@ class StrategyPromotionService:
         self._db.flush()
 
         # Write promotion ledger event
-        self._write_promotion_event(run, version, from_status, to_status, result.reason)
+        self._write_promotion_event(
+            run, version, from_status, to_status, result.reason,
+            gate_evaluation_id=result.gate_evaluation_id,
+        )
         logger.info(
             "Strategy version %s promoted: %s → %s",
             version.id, from_status.value, to_status.value,
@@ -159,6 +194,7 @@ class StrategyPromotionService:
         self, run: StrategyRun, version: StrategyVersion,
         from_status: StrategyVersionStatus, to_status: StrategyVersionStatus,
         reason: str,
+        gate_evaluation_id: uuid.UUID | None = None,
     ) -> None:
         ledger = LedgerRepository(self._db)
         now = _utcnow()
@@ -168,6 +204,7 @@ class StrategyPromotionService:
             "from_status": from_status.value,
             "to_status": to_status.value,
             "reason": reason,
+            "overfitting_gate_evaluation_id": str(gate_evaluation_id) if gate_evaluation_id else None,
         }
         event_hash = LedgerRepository.compute_event_hash(
             "alphaloop", f"promote-{version.id}", "ALPHALOOP_STRATEGY_PROMOTED", payload, now,

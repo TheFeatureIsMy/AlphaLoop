@@ -113,6 +113,83 @@ body {
 
 .palette-label { color: var(--pa-text-primary); }
 
+/* Validate / save actions — the host has no other way to persist a canvas edit. */
+.palette-actions {
+  margin-top: auto;
+  padding: var(--pa-space-2) 10px var(--pa-space-3);
+  border-top: 1px solid var(--pa-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.canvas-action {
+  height: 28px;
+  border: 1px solid var(--pa-border-strong);
+  border-radius: var(--pa-radius-sm);
+  background: transparent;
+  color: var(--pa-text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.canvas-action:hover:not(:disabled) { background: var(--pa-surface); }
+.canvas-action:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.canvas-action-primary { border-color: var(--pa-accent); color: var(--pa-accent); }
+
+.canvas-status {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pa-text-secondary);
+}
+
+.canvas-issues {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.canvas-issue-error { color: var(--pa-danger); }
+.canvas-issue-warning { color: var(--pa-text-secondary); }
+
+/* Load-failure banner — a rejected strategy must be visible, not silently ignored. */
+.canvas-banner {
+  position: absolute;
+  top: var(--pa-space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: min(560px, calc(100% - 32px));
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pa-space-2);
+  padding: 8px 12px;
+  border: 1px solid var(--pa-danger);
+  border-radius: var(--pa-radius-md);
+  background: var(--pa-card-translucent);
+  color: var(--pa-text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.canvas-banner-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+.canvas-banner-dismiss {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: var(--pa-radius-sm);
+  background: transparent;
+  color: var(--pa-text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.canvas-banner-dismiss:hover { background: var(--pa-surface-elevated); color: var(--pa-text-primary); }
+
 ::selection { background: rgba(0, 255, 157, 0.2); }
 input::placeholder { color: var(--pa-text-muted); }
 

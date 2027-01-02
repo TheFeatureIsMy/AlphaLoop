@@ -14,6 +14,9 @@ import {
   type Time,
 } from "lightweight-charts";
 import { api } from "@/lib/api";
+import { formatChartCrosshairTime, formatChartTickMark, formatExitReasonCn, formatPrice, formatSignedPct } from "@/lib/format";
+
+const ENTRY_LINE_COLOR = "#d8ff3d";
 
 interface Candle {
   time: number;
@@ -101,14 +104,12 @@ function PriceChart({
   candles,
   markers,
   entryPrice,
-  lastPrice,
   follow,
   callout,
 }: {
   candles: Candle[];
   markers: SeriesMarker<Time>[];
   entryPrice?: number | null;
-  lastPrice?: number | null;
   follow?: boolean;
   callout?: { time: number; price: number; title: string; detail: string } | null;
 }) {
@@ -117,9 +118,12 @@ function PriceChart({
   const volumeSeries = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markerApi = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLine = useRef<IPriceLine | null>(null);
-  const lastLine = useRef<IPriceLine | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const barKey = useRef("");
+  // The chart is created in an effect keyed on `node`, which is only known after the first commit.
+  // Without this epoch the data effect — whose deps are all props — has already bailed out on the
+  // null series by the time the chart exists, so a chart that mounts with data renders nothing.
+  const [epoch, setEpoch] = useState(0);
   const [spot, setSpot] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
@@ -137,8 +141,22 @@ function PriceChart({
         fontFamily: "IBM Plex Mono, ui-monospace, monospace",
       },
       grid: { vertLines: { color: line }, horzLines: { color: line } },
-      rightPriceScale: { borderColor: line, scaleMargins: { top: 0.16, bottom: 0.18 } },
-      timeScale: { borderColor: line, timeVisible: true, secondsVisible: false },
+      // The crosshair label is formatted by the library default, which follows the browser locale
+      // and does not match the axis.
+      localization: { timeFormatter: formatChartCrosshairTime },
+      // A corner tick that lands on the canvas edge is drawn half-cut; this keeps only whole labels.
+      rightPriceScale: { borderColor: line, entireTextOnly: true, scaleMargins: { top: 0.16, bottom: 0.18 } },
+      // A time label is centred on its tick, so a tick on the canvas edge is drawn half-cut:
+      // `fixLeftEdge` pulls the first label into view, and the pixel inset keeps the newest
+      // label clear of the price axis at every zoom level.
+      timeScale: {
+        borderColor: line,
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffsetPixels: 48,
+        fixLeftEdge: true,
+        tickMarkFormatter: formatChartTickMark,
+      },
       crosshair: { vertLine: { color: "#8eb0d8", labelBackgroundColor: "#1b1b21" }, horzLine: { color: "#8eb0d8", labelBackgroundColor: "#1b1b21" } },
     });
     const series = chart.addSeries(CandlestickSeries, {
@@ -157,6 +175,7 @@ function PriceChart({
     candleSeries.current = series;
     volumeSeries.current = volume;
     markerApi.current = createSeriesMarkers(series, []);
+    setEpoch((v) => v + 1);
     return () => {
       chart.remove();
       chartRef.current = null;
@@ -164,7 +183,6 @@ function PriceChart({
       volumeSeries.current = null;
       markerApi.current = null;
       priceLine.current = null;
-      lastLine.current = null;
       barKey.current = "";
     };
   }, [node]);
@@ -184,7 +202,6 @@ function PriceChart({
         color: c.close >= c.open ? "rgba(61,245,132,0.35)" : "rgba(255,77,109,0.35)",
       })));
       barKey.current = key;
-      chartRef.current?.timeScale().scrollToRealTime();
     } else {
       series.update(bar);
       volume.update({
@@ -195,15 +212,13 @@ function PriceChart({
     }
     markerApi.current?.setMarkers(markers);
     if (priceLine.current) series.removePriceLine(priceLine.current);
+    // A price-line title is drawn inside the plot, flush against the price axis, so it covers the
+    // newest bars. The name lives in the HUD legend instead; the axis keeps the value.
     priceLine.current = entryPrice
-      ? series.createPriceLine({ price: entryPrice, color: "#d8ff3d", lineWidth: 1, lineStyle: 2, title: "入场" })
-      : null;
-    if (lastLine.current) series.removePriceLine(lastLine.current);
-    lastLine.current = lastPrice
-      ? series.createPriceLine({ price: lastPrice, color: "#8eb0d8", lineWidth: 1, title: "现价" })
+      ? series.createPriceLine({ price: entryPrice, color: ENTRY_LINE_COLOR, lineWidth: 1, lineStyle: 2, title: "" })
       : null;
     if (follow) chartRef.current?.timeScale().fitContent();
-  }, [candles, markers, entryPrice, lastPrice, follow]);
+  }, [candles, markers, entryPrice, follow, epoch]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -220,7 +235,7 @@ function PriceChart({
     place();
     chart.timeScale().subscribeVisibleTimeRangeChange(place);
     return () => chart.timeScale().unsubscribeVisibleTimeRangeChange(place);
-  }, [callout, candles]);
+  }, [callout, candles, epoch]);
 
   return (
     <div className="relative h-full w-full">
@@ -239,13 +254,17 @@ function PriceChart({
   );
 }
 
-function applyTick(candles: Candle[], tick: { price: number; bar_time: number }): Candle[] {
+function applyTick(candles: Candle[], tick: { price: number; bar_time: number }, seconds: number): Candle[] {
   if (!candles.length) return candles;
   const last = candles[candles.length - 1];
+  if (tick.bar_time < last.time) return candles;
   if (tick.bar_time > last.time) {
+    // Only a bar that immediately follows the series can be a real new bar. A tick stamped further
+    // ahead means the book is behind or the clock is skewed, and a bar invented there would draw a
+    // fabricated gap — the series waits for the next candles fetch instead.
+    if (tick.bar_time - last.time !== seconds) return candles;
     return [...candles.slice(-239), { time: tick.bar_time, open: tick.price, high: tick.price, low: tick.price, close: tick.price, volume: 0 }];
   }
-  if (tick.bar_time < last.time) return candles;
   const close = tick.price;
   if (close === last.close) return candles;
   const next = { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close) };
@@ -257,8 +276,9 @@ function applyTick(candles: Candle[], tick: { price: number; bar_time: number })
 function LiveDesk({ mode, setMode, tf, setTf }: { mode: "live" | "history"; setMode: (m: "live" | "history") => void; tf: string; setTf: (tf: string) => void }) {
   const book = useQuery({
     queryKey: ["trace", "candles", tf],
-    queryFn: () => api.get<{ candles: Candle[] }>(`/api/v2/trace/candles?timeframe=${tf}`),
-    staleTime: Infinity,
+    queryFn: () => api.get<{ symbol: string; candles: Candle[] }>(`/api/v2/trace/candles?timeframe=${tf}`),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
   const { data, error } = useQuery({
     queryKey: ["trace", "live"],
@@ -273,78 +293,74 @@ function LiveDesk({ mode, setMode, tf, setTf }: { mode: "live" | "history"; setM
     refetchIntervalInBackground: false,
   });
   const [candles, setCandles] = useState<Candle[] | null>(null);
+  const seconds = BAR_SECONDS[tf] ?? 300;
   useEffect(() => {
     setCandles(null);
   }, [tf]);
   useEffect(() => {
     if (!book.data) return;
-    setCandles((prev) => {
-      const incoming = book.data.candles;
-      if (!prev?.length) return incoming;
-      const lastIn = incoming[incoming.length - 1];
-      const lastPrev = prev[prev.length - 1];
-      if (!lastIn || lastIn.time !== lastPrev.time) return incoming;
-      const merged = incoming.slice();
-      merged[merged.length - 1] = {
-        ...lastIn,
-        close: lastPrev.close,
-        high: Math.max(Number(lastIn.high), lastPrev.high),
-        low: Math.min(Number(lastIn.low), lastPrev.low),
-      };
-      return merged;
-    });
+    setCandles(book.data.candles);
   }, [book.data]);
   useEffect(() => {
     if (!tick.data) return;
-    setCandles((prev) => (prev ? applyTick(prev, tick.data) : prev));
-  }, [tick.data]);
+    setCandles((prev) => (prev ? applyTick(prev, tick.data, seconds) : prev));
+  }, [tick.data, seconds]);
+  // The strategy board publishes a single timeframe; its RSI, decision and signal markers describe
+  // that timeframe and nothing else, so they are dropped when the chart shows a different one.
+  const board = data && data.timeframe === tf ? data : null;
   const markers = useMemo<SeriesMarker<Time>[]>(() => {
-    if (!candles || !data) return [];
-    const seconds = BAR_SECONDS[tf] ?? 300;
+    if (!candles || !board) return [];
     const times = new Set(candles.map((c) => c.time));
     const out: SeriesMarker<Time>[] = [];
-    for (const bar of data.candles) {
-      if (!bar.enter && !bar.exit) continue;
-      const slot = bar.time - (bar.time % seconds);
-      if (!times.has(slot)) continue;
-      if (bar.enter) out.push({ time: slot as Time, position: "belowBar", color: "#3df584", shape: "arrowUp", text: "开" });
-      if (bar.exit) out.push({ time: slot as Time, position: "aboveBar", color: "#ff4d6d", shape: "arrowDown", text: "平" });
+    for (const bar of board.candles) {
+      if (!times.has(bar.time)) continue;
+      if (bar.enter) out.push({ time: bar.time as Time, position: "belowBar", color: "#3df584", shape: "arrowUp", text: "开" });
+      if (bar.exit) out.push({ time: bar.time as Time, position: "aboveBar", color: "#ff4d6d", shape: "arrowDown", text: "平" });
     }
     return out;
-  }, [candles, data, tf]);
+  }, [candles, board]);
 
   if (book.isLoading || !candles) return <div className="h-[78vh] min-h-[680px] animate-pulse bg-bg" />;
   if (book.error) return <div className="px-6 py-16 font-mono text-[12px] text-text-3">这个周期的行情没有取到。</div>;
 
   const last = candles[candles.length - 1];
   const price = tick.data?.price ?? last.close;
-  const seconds = BAR_SECONDS[tf] ?? 300;
+  const tfLabel = TIMEFRAMES.find(([id]) => id === tf)?.[1] ?? tf;
+  const boardTfLabel = data ? TIMEFRAMES.find(([id]) => id === data.timeframe)?.[1] ?? data.timeframe : null;
   const align = (ts: number) => ts - (ts % seconds);
-  const open = data?.open_trades[0];
-  const marked = [...(data?.candles ?? [])].reverse().find((c) => c.enter || c.exit);
+  const open = board?.open_trades[0];
+  const marked = board ? [...board.candles].reverse().find((c) => c.enter || c.exit) : undefined;
   const callout = open
-    ? { time: align(open.open_time ?? last.time), price: open.open_rate, title: "持仓", detail: `${open.stake} USDT · ${open.profit_pct > 0 ? "+" : ""}${open.profit_pct}%` }
+    ? { time: align(open.open_time ?? last.time), price: open.open_rate, title: "持仓", detail: `${open.stake} USDT · ${formatSignedPct(open.profit_pct, 2)}` }
     : marked
-      ? { time: align(marked.time), price: marked.close, title: marked.enter ? "开多" : "平仓", detail: data?.strategy_text ?? "" }
+      ? { time: marked.time, price: marked.close, title: marked.enter ? "开多" : "平仓", detail: board?.strategy_text ?? "" }
       : null;
 
   return (
     <Stage
       price={price}
       up={price >= last.open}
-      eyebrow={`${data?.dry_run ? "DRY RUN" : "LIVE"} · ${(data?.bot_state ?? "running").toUpperCase()} · ${TIMEFRAMES.find(([id]) => id === tf)?.[1] ?? tf}`}
-      rsi={data?.rsi ?? null}
+      eyebrow={
+        board
+          ? `${board.dry_run ? "DRY RUN" : "LIVE"} · ${board.bot_state.toUpperCase()} · ${tfLabel}`
+          : `${tfLabel} 行情 · ${data ? "该周期无策略信号" : "策略状态未知"}`
+      }
+      pair={book.data?.symbol ?? null}
+      rsi={board?.rsi ?? null}
       rows={[
-        { k: "信号", v: data?.rsi == null ? "—" : `RSI ${data.rsi.toFixed(1)}`, on: true },
-        { k: "判断", v: !data || data.decision === "wait" ? "未过线" : data.decision === "enter" ? "允许开多" : "要求平仓", on: Boolean(data && data.decision !== "wait") },
-        { k: "执行", v: data?.dry_run === false ? "交易所" : "模拟撮合", on: true },
-        { k: "下单", v: open ? `${open.pair} 持仓` : "无委托", on: Boolean(open) || Boolean(data && data.decision !== "wait") },
+        { k: "信号", v: board?.rsi == null ? "—" : `RSI ${board.rsi.toFixed(1)}`, on: board?.rsi != null },
+        {
+          k: "判断",
+          v: !board ? "—" : board.decision === "wait" ? "未过线" : board.decision === "enter" ? "允许开多" : "要求平仓",
+          on: Boolean(board && board.decision !== "wait"),
+        },
+        { k: "执行", v: !board ? "—" : board.dry_run === false ? "交易所" : "模拟撮合", on: Boolean(board) },
+        { k: "下单", v: !board ? "—" : open ? `${open.pair} 持仓` : "无委托", on: Boolean(open) },
       ]}
-      note={data?.strategy_text ?? "策略状态稍后跟上"}
+      note={board ? board.strategy_text : data ? `策略看板只提供 ${boardTfLabel}` : "策略看板离线，状态未知"}
       candles={candles}
       markers={markers}
       entryPrice={open?.open_rate}
-      lastPrice={price}
       callout={callout}
       mode={mode}
       setMode={setMode}
@@ -405,7 +421,7 @@ function HistoryDesk({ mode, setMode, setTf }: { mode: "live" | "history"; setMo
   const callout = justOpened
     ? { time: justOpened.open_time, price: justOpened.open_rate, title: "开多", detail: `${justOpened.stake} USDT` }
     : justClosed
-      ? { time: justClosed.close_time, price: justClosed.close_rate ?? justClosed.open_rate, title: "平仓", detail: `${justClosed.exit_reason} · ${justClosed.profit_pct}%` }
+      ? { time: justClosed.close_time, price: justClosed.close_rate ?? justClosed.open_rate, title: "平仓", detail: `${formatExitReasonCn(justClosed.exit_reason)} · ${formatSignedPct(justClosed.profit_pct, 2)}` }
       : openNow
         ? { time: now.time, price: openNow.open_rate, title: "持仓中", detail: `入场 ${openNow.open_rate}` }
         : null;
@@ -415,6 +431,7 @@ function HistoryDesk({ mode, setMode, setTf }: { mode: "live" | "history"; setMo
       price={now.close}
       up={now.close >= now.open}
       eyebrow={`REPLAY · ${new Date(now.time * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`}
+      pair={data?.pair ?? null}
       rsi={null}
       rows={[
         { k: "信号", v: justOpened || justClosed ? "这根已触发" : "监视", on: Boolean(justOpened || justClosed) },
@@ -422,7 +439,7 @@ function HistoryDesk({ mode, setMode, setTf }: { mode: "live" | "history"; setMo
         { k: "执行", v: "历史回放", on: true },
         { k: "下单", v: openNow ? "持仓" : "无委托", on: Boolean(openNow) },
       ]}
-      note={openNow ? `这笔将以 ${openNow.exit_reason} 结束` : "指针还没走到下一笔"}
+      note={openNow ? `这笔将以 ${formatExitReasonCn(openNow.exit_reason)} 结束` : "指针还没走到下一笔"}
       candles={windowed}
       markers={markers}
       entryPrice={openNow?.open_rate}
@@ -446,13 +463,13 @@ function Stage({
   price,
   up,
   eyebrow,
+  pair,
   rsi,
   rows,
   note,
   candles,
   markers,
   entryPrice,
-  lastPrice,
   follow,
   callout,
   transport,
@@ -464,13 +481,13 @@ function Stage({
   price: number;
   up: boolean;
   eyebrow: string;
+  pair?: string | null;
   rsi: number | null;
   rows: { k: string; v: string; on: boolean }[];
   note: string;
   candles: Candle[];
   markers: SeriesMarker<Time>[];
   entryPrice?: number | null;
-  lastPrice?: number | null;
   follow?: boolean;
   callout?: { time: number; price: number; title: string; detail: string } | null;
   transport?: ReactNode;
@@ -480,48 +497,59 @@ function Stage({
   setTf?: (tf: string) => void;
 }) {
   return (
-    <section className="relative h-[78vh] min-h-[680px] overflow-hidden bg-bg">
-      <div className="absolute inset-0">
-        <PriceChart candles={candles} markers={markers} entryPrice={entryPrice} lastPrice={lastPrice} follow={follow} callout={callout} />
-      </div>
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-6 py-4">
-        <div>
-          <div className="font-mono text-[11px] tracking-[0.26em] text-accent-text">ALPHALOOP</div>
-          <div className="mt-1 font-mono text-[12px] text-text-3">{eyebrow}</div>
+    <section className="flex h-[78vh] min-h-[680px] flex-col overflow-hidden bg-bg">
+      <div className="relative min-h-0 flex-1">
+        <div className="absolute inset-0">
+          <PriceChart candles={candles} markers={markers} entryPrice={entryPrice} follow={follow} callout={callout} />
         </div>
-        {tf && setTf && (
-          <div className="pointer-events-auto flex flex-wrap justify-end gap-x-3 gap-y-1 font-mono text-[12px]">
-            {TIMEFRAMES.map(([id, label]) => (
-              <button key={id} type="button" onClick={() => setTf(id)} className={tf === id ? "text-accent-text" : "text-text-3"}>
-                {label}
+        <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-6 py-4">
+          <div>
+            <div className="font-mono text-[11px] tracking-[0.26em] text-accent-text">ALPHALOOP</div>
+            <div className="mt-1 font-mono text-[12px] text-text-3">{eyebrow}</div>
+          </div>
+          {tf && setTf && (
+            <div className="pointer-events-auto flex flex-wrap justify-end gap-x-3 gap-y-1 font-mono text-[12px]">
+              {TIMEFRAMES.map(([id, label]) => (
+                <button key={id} type="button" onClick={() => setTf(id)} className={tf === id ? "text-accent-text" : "text-text-3"}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="pointer-events-auto flex gap-4 font-mono text-[12px]">
+            {(["live", "history"] as const).map((id) => (
+              <button key={id} type="button" onClick={() => setMode(id)} className={mode === id ? "text-accent-text" : "text-text-3"}>
+                {id === "live" ? "运行中" : "历史过程"}
               </button>
             ))}
           </div>
-        )}
-        <div className="pointer-events-auto flex gap-4 font-mono text-[12px]">
-          {(["live", "history"] as const).map((id) => (
-            <button key={id} type="button" onClick={() => setMode(id)} className={mode === id ? "text-accent-text" : "text-text-3"}>
-              {id === "live" ? "运行中" : "历史过程"}
-            </button>
-          ))}
+        </header>
+        <div className="pointer-events-none absolute left-6 top-16 z-10">
+          <div className="font-mono text-[11px] tracking-[0.28em] text-text-3">
+            {pair ? pair.replace("/", " / ") : "—"}
+          </div>
+          <div key={price} className={`hud-price tnum mt-1 font-mono text-[64px] leading-none ${up ? "text-bull" : "text-bear"}`}>
+            {formatPrice(price, undefined, { withPrefix: false })}
+          </div>
+          <div className="mt-2 font-mono text-[12px] text-text-2">{rsi == null ? note : `RSI ${rsi.toFixed(1)} · ${note}`}</div>
+          {entryPrice != null && (
+            <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-text-3">
+              <span className="inline-block w-3 border-t-2 border-dashed" style={{ borderColor: ENTRY_LINE_COLOR }} />
+              入场 {formatPrice(entryPrice, undefined, { withPrefix: false })}
+            </div>
+          )}
         </div>
-      </header>
-      <div className="pointer-events-none absolute left-6 top-16 z-10">
-        <div className="font-mono text-[11px] tracking-[0.28em] text-text-3">BTC / USDT</div>
-        <div key={price} className={`hud-price tnum mt-1 font-mono text-[64px] leading-none ${up ? "text-bull" : "text-bear"}`}>
-          {price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-        </div>
-        <div className="mt-2 font-mono text-[12px] text-text-2">{rsi == null ? note : `RSI ${rsi.toFixed(1)} · ${note}`}</div>
       </div>
-      <aside className="absolute bottom-16 right-8 z-10 w-[168px]">
+      {/* Drawn over the plot these rows covered the price scale and the newest bars. */}
+      <footer className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border px-6 py-3">
         {rows.map((row) => (
-          <div key={row.k} className="flex items-baseline justify-between border-t border-border py-2">
+          <div key={row.k} className="flex items-baseline gap-2">
             <span className="font-mono text-[11px] tracking-[0.12em] text-text-3">{row.k}</span>
             <span className={`font-mono text-[12px] ${row.on ? "text-text" : "text-text-3"}`}>{row.v}</span>
           </div>
         ))}
-      </aside>
-      {transport && <div className="absolute inset-x-6 bottom-4 z-10">{transport}</div>}
+        {transport && <div className="ml-auto min-w-[220px] max-w-[380px] flex-1">{transport}</div>}
+      </footer>
     </section>
   );
 }

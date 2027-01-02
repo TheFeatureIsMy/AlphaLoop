@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -10,7 +9,7 @@ from pydantic import BaseModel, Field
 from app.services.providers.base import (
     HealthCheckResult, ProviderCategory, ProviderStatus, RateLimitInfo,
 )
-from app.services.providers.http_client import fetch_json
+from app.services.providers.http_client import fetch_json, normalize_news_timestamp
 from app.services.system_trust import client_ssl_context
 
 _EASTMONEY_FAST_URL = "https://np-listapi.eastmoney.com/comm/web/getFastNewsList"
@@ -102,8 +101,10 @@ class CLSNewsProvider:
             if not title:
                 continue
             texts.append(title)
-            show_time = str(row.get("showTime") or "").strip()
-            pub_iso = show_time or datetime.now(timezone.utc).isoformat()
+            # `ctime` is an unambiguous epoch; `showTime` is a naive string whose zone the feed does
+            # not state. An item that published neither gets no time rather than "now", which would
+            # present a stale item as breaking news.
+            pub_iso = normalize_news_timestamp(row.get("ctime")) or normalize_news_timestamp(row.get("showTime"))
             code = str(row.get("code") or "")
             items.append({
                 "source": self.provider_name,

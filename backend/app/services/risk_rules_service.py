@@ -45,10 +45,34 @@ class RiskRulesService:
 
     @staticmethod
     def _to_pct(value: float | int) -> float:
-        """Convert a decimal fraction (0.05) to percentage (5.0)."""
-        if isinstance(value, float) and 0 < value < 1:
+        """Convert a stored decimal fraction (0.05) to percentage (5.0).
+
+        ``policy_json`` stores fractions — ``PUT /api/risk/rules`` writes
+        ``max_daily_loss_pct = daily_loss_limit / 100`` — so a stored ``1.0``
+        means **100%**, not 1%.  The inclusive upper bound keeps that boundary
+        correct; values above 1.0 are already percentages and pass through.
+        """
+        if isinstance(value, float) and 0 < value <= 1:
             return round(value * 100, 4)
         return float(value)
+
+    @staticmethod
+    def _stored_number(
+        pj: dict, key: str, default: float, *, as_int: bool = False, raw: bool = False
+    ) -> float | int:
+        """Read a stored threshold, treating an unusable value as absent.
+
+        A policy blob is data: an explicit null or a non-numeric entry must fall back to the
+        default instead of raising and taking every risk surface down with it. ``raw`` keeps
+        a value that is not a percentage (the correlation coefficient) unconverted.
+        """
+        value = pj.get(key, default)
+        try:
+            if as_int:
+                return int(value)
+            return float(value) if raw else RiskRulesService._to_pct(value)
+        except (TypeError, ValueError):
+            return default
 
     def get_effective(
         self,
@@ -73,25 +97,25 @@ class RiskRulesService:
                 )
             active = q.order_by(RiskPolicyVersion.created_at.desc()).first()
             if active is not None:
-                pj = active.policy_json
+                pj = active.policy_json or {}
                 return RiskRules(
-                    daily_loss_limit=self._to_pct(
-                        pj.get(self._KEY_DAILY_LOSS, self.DEFAULT_DAILY_LOSS_LIMIT_PCT)
+                    daily_loss_limit=self._stored_number(
+                        pj, self._KEY_DAILY_LOSS, self.DEFAULT_DAILY_LOSS_LIMIT_PCT
                     ),
-                    weekly_loss_limit=self._to_pct(
-                        pj.get(self._KEY_WEEKLY_LOSS, self.DEFAULT_WEEKLY_LOSS_LIMIT_PCT)
+                    weekly_loss_limit=self._stored_number(
+                        pj, self._KEY_WEEKLY_LOSS, self.DEFAULT_WEEKLY_LOSS_LIMIT_PCT
                     ),
-                    consecutive_losses_limit=int(
-                        pj.get(self._KEY_CONSECUTIVE_LOSSES, self.DEFAULT_CONSECUTIVE_LOSSES_LIMIT)
+                    consecutive_losses_limit=self._stored_number(
+                        pj, self._KEY_CONSECUTIVE_LOSSES, self.DEFAULT_CONSECUTIVE_LOSSES_LIMIT, as_int=True
                     ),
-                    max_drawdown=self._to_pct(
-                        pj.get(self._KEY_MAX_DRAWDOWN, self.DEFAULT_MAX_DRAWDOWN_PCT)
+                    max_drawdown=self._stored_number(
+                        pj, self._KEY_MAX_DRAWDOWN, self.DEFAULT_MAX_DRAWDOWN_PCT
                     ),
-                    correlation_threshold=float(
-                        pj.get(self._KEY_CORRELATION, self.DEFAULT_CORRELATION_THRESHOLD)
+                    correlation_threshold=self._stored_number(
+                        pj, self._KEY_CORRELATION, self.DEFAULT_CORRELATION_THRESHOLD, raw=True
                     ),
-                    kill_switch_threshold=self._to_pct(
-                        pj.get(self._KEY_KILL_SWITCH_THRESHOLD, self.DEFAULT_KILL_SWITCH_THRESHOLD)
+                    kill_switch_threshold=self._stored_number(
+                        pj, self._KEY_KILL_SWITCH_THRESHOLD, self.DEFAULT_KILL_SWITCH_THRESHOLD
                     ),
                     kill_switch_active=bool(
                         pj.get(self._KEY_KILL_SWITCH_ACTIVE, False)

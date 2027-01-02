@@ -14,6 +14,7 @@ import {
   useSaveFailureClusters,
 } from "@/lib/hooks";
 import { useToast } from "@/lib/toast";
+import { numOrNull } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const fmt2 = (v: number) =>
@@ -36,21 +37,22 @@ export default function FailureClusteringPage() {
   const [draftMsg, setDraftMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
 
-  const regimeRows = Array.isArray((regimeMatrix as Record<string, unknown> | undefined)?.regime_matrix)
-    ? ((regimeMatrix as Record<string, unknown>).regime_matrix as Array<Record<string, unknown>>)
+  // A failed query reports zeros for every aggregate, so the figures are unknown, not measured.
+  const unavailable = data?.state === "data_source_unavailable";
+  const known = data != null && !unavailable;
+
+  const regimePayload = regimeMatrix as { regime_matrix?: unknown; state?: string } | undefined;
+  const regimeUnavailable = regimePayload?.state === "data_source_unavailable";
+  const regimeRows = Array.isArray(regimePayload?.regime_matrix)
+    ? (regimePayload.regime_matrix as Array<Record<string, unknown>>)
     : [];
-  const regimeEntries =
-    regimeRows.length > 0
-      ? regimeRows.map(
-          (row, idx) =>
-            [
-              `${String(row.regime ?? "UNKNOWN")} · ${String(row.failure_type ?? `#${idx}`)}`,
-              `${Number(row.count ?? 0)} 笔 · ${Number(row.total_loss ?? 0).toFixed(2)}`,
-            ] as [string, string]
-        )
-      : Object.entries((regimeMatrix?.matrix as Record<string, unknown>) ?? {}).map(
-          ([k, v]) => [k, typeof v === "object" ? JSON.stringify(v) : String(v)] as [string, string]
-        );
+  const regimeEntries = regimeRows.map(
+    (row, idx) =>
+      [
+        `${String(row.regime ?? "UNKNOWN")} · ${String(row.failure_type ?? `#${idx}`)}`,
+        `${numOrNull(row.count) ?? "—"} 笔 · ${numOrNull(row.total_loss)?.toFixed(2) ?? "—"}`,
+      ] as [string, string]
+  );
 
   return (
     <div className="w-full space-y-4 px-5 py-4 xl:px-7 2xl:px-8">
@@ -91,9 +93,25 @@ export default function FailureClusteringPage() {
         <MetricTileGrid
           columns={3}
           tiles={[
-            { label: "亏损交易", value: <CountUp to={data?.total_loss_trades ?? 0} from={0} />, color: "var(--bear)", icon: <Grid3x3 /> },
-            { label: "亏损总额", value: fmt2(data?.total_loss_amount ?? 0), color: "var(--bear)" },
-            { label: "失败模式", value: <CountUp to={data?.clusters.length ?? 0} from={0} />, color: "var(--accent-text)" },
+            {
+              label: "亏损交易",
+              value: known ? <CountUp to={data.total_loss_trades} from={0} /> : "—",
+              color: "var(--bear)",
+              icon: <Grid3x3 />,
+              hint: unavailable ? "数据源不可用" : undefined,
+            },
+            {
+              label: "亏损总额",
+              value: known ? fmt2(data.total_loss_amount) : "—",
+              color: "var(--bear)",
+              hint: unavailable ? "数据源不可用" : undefined,
+            },
+            {
+              label: "失败模式",
+              value: known ? <CountUp to={data.clusters.length} from={0} /> : "—",
+              color: "var(--accent-text)",
+              hint: unavailable ? "数据源不可用" : undefined,
+            },
           ]}
         />
       </FadeIn>
@@ -102,8 +120,14 @@ export default function FailureClusteringPage() {
         {(data?.clusters ?? []).length === 0 ? (
           <VoltCard className="flex flex-col items-center gap-3 py-16">
             <Grid3x3 className="size-8 text-accent-text" />
-            <div className="text-[15px] font-semibold text-text">暂无失败聚类</div>
-            <div className="text-[13px] text-text-2">积累足够亏损交易后，聚类引擎会自动识别可修复的失败模式。</div>
+            <div className="text-[15px] font-semibold text-text">
+              {unavailable ? "失败聚类数据源不可用" : "暂无失败聚类"}
+            </div>
+            <div className="text-[13px] text-text-2">
+              {unavailable
+                ? "聚类引擎本次查询失败，亏损交易数与亏损总额均未知，请稍后重试。"
+                : "积累足够亏损交易后，聚类引擎会自动识别可修复的失败模式。"}
+            </div>
           </VoltCard>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -193,7 +217,9 @@ export default function FailureClusteringPage() {
             市场体制亏损归因矩阵 (Regime Matrix)
           </div>
           {regimeEntries.length === 0 ? (
-            <div className="text-xs text-text-3">暂无体制分布数据。</div>
+            <div className="text-xs text-text-3">
+              {regimeUnavailable ? "体制归因数据源不可用，矩阵暂无数据。" : "暂无体制分布数据。"}
+            </div>
           ) : (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {regimeEntries.map(([regime, val]) => (

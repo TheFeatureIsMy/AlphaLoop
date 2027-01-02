@@ -5,10 +5,45 @@ import { apiUrl } from "@/shared/config";
 
 export interface LiveTick {
   price: number;
-  change_24h_pct: number;
-  volume: number;
+  /** Unknown when the publisher has no 24h statistics for the symbol — never a measured 0. */
+  change_24h_pct: number | null;
+  volume: number | null;
   market_id?: string;
   ts: number;
+}
+
+/**
+ * Frames replayed from the backend ticker cache (60s TTL) or left over from a dropped
+ * connection carry their original exchange `ts`, so age — not arrival time — decides
+ * whether a tick may still override a REST snapshot.
+ */
+export const TICK_MAX_AGE_MS = 30_000;
+
+export function isTickFresh(tick: LiveTick | null | undefined, now = Date.now()): boolean {
+  if (!tick) return false;
+  if (!Number.isFinite(tick.price) || tick.price <= 0) return false;
+  if (!Number.isFinite(tick.ts) || tick.ts <= 0) return false;
+  return Math.abs(now - tick.ts) <= TICK_MAX_AGE_MS;
+}
+
+function mergeTicks(
+  prev: Record<string, LiveTick>,
+  incoming: Record<string, LiveTick>,
+  now: number
+): { next: Record<string, LiveTick>; accepted: boolean } {
+  const next: Record<string, LiveTick> = {};
+  for (const [sym, tick] of Object.entries(prev)) {
+    if (isTickFresh(tick, now)) next[sym] = tick;
+  }
+  let accepted = false;
+  for (const [sym, tick] of Object.entries(incoming)) {
+    if (!isTickFresh(tick, now)) continue;
+    const current = next[sym];
+    if (current && tick.ts < current.ts) continue;
+    next[sym] = tick;
+    accepted = true;
+  }
+  return { next, accepted };
 }
 
 export function useMarketTickStream(enabled = true) {
@@ -16,6 +51,7 @@ export function useMarketTickStream(enabled = true) {
   const [connected, setConnected] = useState(false);
   const [lastTickAt, setLastTickAt] = useState<number>(0);
   const [ticksBySymbol, setTicksBySymbol] = useState<Record<string, LiveTick>>({});
+  const ticksRef = useRef<Record<string, LiveTick>>({});
   const unmountedRef = useRef(false);
 
   useEffect(() => {
@@ -52,8 +88,11 @@ export function useMarketTickStream(enabled = true) {
               data?: { ticks?: Record<string, LiveTick> };
             };
             if (msg.channel === "market_ticks" && msg.data?.ticks) {
-              setTicksBySymbol((prev) => ({ ...prev, ...msg.data!.ticks }));
-              setLastTickAt(Date.now());
+              const now = Date.now();
+              const { next, accepted } = mergeTicks(ticksRef.current, msg.data.ticks, now);
+              ticksRef.current = next;
+              setTicksBySymbol(next);
+              if (accepted) setLastTickAt(now);
             } else if (msg.channel === "paper_positions") {
               void qc.invalidateQueries({ queryKey: ["signals", "paper-positions"] });
             }

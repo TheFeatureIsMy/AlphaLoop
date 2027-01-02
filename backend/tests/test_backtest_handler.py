@@ -79,7 +79,8 @@ def _make_command(session, payload=None):
 def _success_metrics():
     return BacktestMetrics(
         sharpe_ratio=1.85,
-        win_rate=0.62,
+        # B1: the persisted convention for win_rate is PERCENT (0-100).
+        win_rate=62.0,
         max_drawdown_pct=8.0,
         total_trades=47,
         profit_factor=2.1,
@@ -131,7 +132,7 @@ def test_handler_success(mock_runner_cls, session):
     bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
     assert bt_run.status == "completed"
     assert bt_run.sharpe_ratio == pytest.approx(1.85)
-    assert bt_run.win_rate == pytest.approx(0.62)
+    assert bt_run.win_rate == pytest.approx(62.0)
 
     events = (
         session.query(ExecutionLedgerEvent)
@@ -214,3 +215,207 @@ def test_handler_success_persists_trades_and_equity_curve(mock_runner_cls, sessi
     assert persisted_point["timestamp"] == "2026-01-01 02:00:00"
     assert persisted_point["equity"] == 10005.0
     assert persisted_point["drawdown"] == 0.0
+
+
+@patch("app.workers.backtest_handler.FreqtradeBacktestRunner")
+def test_handler_persists_trade_rate_and_exit_reason(mock_runner_cls, session):
+    """The persisted projection must keep profit_pct / exit_reason. Dropping them left the trade
+    tables to read an absolute amount as a percentage and to show "—" for every exit reason."""
+    result = _success_result()
+    result.trades[0]["profit_pct"] = 1.25
+    result.trades[0]["exit_reason"] = "roi"
+    result.trades[0]["mfe_pct"] = 3.5
+    result.trades[0]["mae_pct"] = -1.2
+    mock_runner_cls.return_value.run.return_value = result
+
+    cmd = _make_command(session)
+    StartBacktestHandler().execute(cmd, session)
+
+    bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
+    persisted = bt_run.result["trades"][0]
+    assert persisted["profit"] == pytest.approx(5.0)
+    assert persisted["profit_pct"] == pytest.approx(1.25)
+    assert persisted["exit_reason"] == "roi"
+    assert persisted["mfe_pct"] == pytest.approx(3.5)
+    assert persisted["mae_pct"] == pytest.approx(-1.2)
+
+
+# ── B1: persisted win_rate unit is PERCENT (0-100) ────────────────────
+
+def test_normalize_win_rate_pct_documented_rule():
+    """The read/persist boundary coerces to percent and NEVER rescales.
+
+    A fraction cannot be distinguished from a genuine 0.5% / 1.0% win rate, so
+    ambiguous values prefer the percent convention both engines now emit.
+    """
+    from app.workers.backtest_handler import WIN_RATE_UNIT, normalize_win_rate_pct
+
+    assert WIN_RATE_UNIT == "percent"
+    assert normalize_win_rate_pct(62.0) == 62.0
+    assert normalize_win_rate_pct(0.0) == 0.0
+    assert normalize_win_rate_pct(100.0) == 100.0
+    # Out-of-range values are clamped, never rescaled.
+    assert normalize_win_rate_pct(140.0) == 100.0
+    assert normalize_win_rate_pct(-5.0) == 0.0
+    # Missing / non-numeric / NaN degrade to 0.0 instead of raising.
+    assert normalize_win_rate_pct(None) == 0.0
+    assert normalize_win_rate_pct("n/a") == 0.0
+    assert normalize_win_rate_pct(float("nan")) == 0.0
+    # 0.62 is treated as 0.62 PERCENT, not 62% — legacy fraction rows need a
+    # one-off x100 backfill rather than a silent heuristic.
+    assert normalize_win_rate_pct(0.62) == 0.62
+
+
+@patch("app.workers.backtest_handler.FreqtradeBacktestRunner")
+def test_handler_persists_win_rate_as_percent(mock_runner_cls, session):
+    metrics = _success_metrics()
+    metrics.win_rate = 66.6667
+    mock_runner_cls.return_value.run.return_value = _success_result(metrics)
+
+    cmd = _make_command(session)
+    StartBacktestHandler().execute(cmd, session)
+
+    bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
+    assert bt_run.win_rate == pytest.approx(66.6667)
+    assert bt_run.result["metrics"]["win_rate"] == pytest.approx(66.6667)
+
+
+@patch("app.workers.backtest_handler.FreqtradeBacktestRunner")
+def test_handler_persists_an_undefined_profit_factor_as_unknown(mock_runner_cls, session):
+    """Zero gross loss leaves the ratio undefined; storing 0.0 would read as a losing strategy."""
+    metrics = _success_metrics()
+    metrics.profit_factor = None
+    metrics.profit_factor_state = "undefined_no_losses"
+    mock_runner_cls.return_value.run.return_value = _success_result(metrics)
+
+    cmd = _make_command(session)
+    StartBacktestHandler().execute(cmd, session)
+
+    bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
+    assert bt_run.status == "completed"
+    assert bt_run.profit_factor is None
+    assert bt_run.result["metrics"]["profit_factor"] is None
+    assert bt_run.result["metrics"]["profit_factor_state"] == "undefined_no_losses"
+
+
+# ── sharpe_state: an undefined ratio must never read as a measured 0.0 ────
+
+@patch("app.workers.backtest_handler.FreqtradeBacktestRunner")
+def test_handler_persists_a_measured_sharpe_state(mock_runner_cls, session):
+    result = _success_result()
+    result.raw_result = {
+        "strategy": {"AlphaLoopUniversalStrategy": {"sharpe": 1.85, "total_trades": 47}}
+    }
+    mock_runner_cls.return_value.run.return_value = result
+
+    cmd = _make_command(session)
+    response = StartBacktestHandler().execute(cmd, session)
+
+    bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
+    assert bt_run.sharpe_ratio == pytest.approx(1.85)
+    assert bt_run.result["metrics"]["sharpe_ratio"] == pytest.approx(1.85)
+    assert bt_run.result["metrics"]["sharpe_state"] == "measured"
+    assert response["sharpe_state"] == "measured"
+
+
+@patch("app.workers.backtest_handler.FreqtradeBacktestRunner")
+def test_handler_marks_a_ratio_the_engine_never_reported(mock_runner_cls, session):
+    """The runner coerces an absent `sharpe` to 0.0, so only the engine document can tell a
+    measured zero from a ratio that was never computed."""
+    metrics = _success_metrics()
+    metrics.sharpe_ratio = 0.0
+    result = _success_result(metrics)
+    result.raw_result = {"strategy": {"AlphaLoopUniversalStrategy": {"total_trades": 47}}}
+    mock_runner_cls.return_value.run.return_value = result
+
+    cmd = _make_command(session)
+    response = StartBacktestHandler().execute(cmd, session)
+
+    bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
+    assert bt_run.sharpe_ratio == 0.0
+    assert bt_run.result["metrics"]["sharpe_ratio"] == 0.0
+    assert bt_run.result["metrics"]["sharpe_state"] == "unreported"
+    assert response["sharpe_state"] == "unreported"
+
+
+@patch("app.workers.backtest_handler.FreqtradeBacktestRunner")
+def test_handler_marks_a_zero_trade_sharpe_as_undefined(mock_runner_cls, session):
+    metrics = _success_metrics()
+    metrics.sharpe_ratio = 0.0
+    metrics.total_trades = 0
+    result = _success_result(metrics)
+    result.trades = []
+    result.raw_result = {"strategy_comparison": [{"sharpe": 0.0, "trades": 0}]}
+    mock_runner_cls.return_value.run.return_value = result
+
+    cmd = _make_command(session)
+    StartBacktestHandler().execute(cmd, session)
+
+    bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
+    assert bt_run.sharpe_ratio == 0.0
+    assert bt_run.result["metrics"]["sharpe_state"] == "undefined_insufficient_samples"
+
+
+def _stub_universe_engine(monkeypatch, equity_curve):
+    import app.services.universe_backtest_service as ubs
+    from app.services.universe_backtest_service import UniverseBacktestOutcome
+
+    class _StubService:
+        def resolve_universe_candles(self, **kwargs):
+            return {}, "offline_benchmark"
+
+        def run(self, **kwargs):
+            return UniverseBacktestOutcome(
+                success=True,
+                mode="dynamic_screener",
+                data_source_mode="offline_benchmark",
+                universe_symbols=["BTC/USDT"],
+                metrics={
+                    "total_return": 0.0,
+                    "sharpe_ratio": 0.0,
+                    "max_drawdown": 0.0,
+                    "win_rate": 0.0,
+                    "profit_factor": None,
+                    "total_trades": 0,
+                },
+                equity_curve=equity_curve,
+                trades=[],
+            )
+
+    monkeypatch.setattr(ubs, "UniverseBacktestService", _StubService)
+
+
+@pytest.mark.parametrize(
+    "equity_values,expected_state",
+    [
+        ([10_000.0, 10_000.0], "undefined_insufficient_samples"),
+        ([10_000.0, 10_000.0, 10_000.0, 10_000.0], "undefined_zero_variance"),
+        ([10_000.0, 10_100.0, 10_050.0, 10_200.0], "measured"),
+    ],
+)
+def test_handler_persists_universe_sharpe_state(monkeypatch, session, equity_values, expected_state):
+    _stub_universe_engine(
+        monkeypatch,
+        [
+            {"timestamp": f"2026-01-{i + 1:02d}", "equity": v, "drawdown": 0.0}
+            for i, v in enumerate(equity_values)
+        ],
+    )
+
+    cmd = _make_command(session, dict(VALID_PAYLOAD, mode="dynamic_screener"))
+    response = StartBacktestHandler().execute(cmd, session)
+
+    bt_run = session.query(BacktestRun).filter_by(command_id=str(cmd.id)).one()
+    assert bt_run.status == "completed"
+    assert bt_run.sharpe_ratio == 0.0
+    assert bt_run.result["metrics"]["sharpe_state"] == expected_state
+    assert response["sharpe_state"] == expected_state
+
+
+def test_universe_sharpe_state_reports_an_absent_ratio():
+    from app.workers.backtest_handler import _universe_sharpe_state
+
+    curve = [{"equity": 10_000.0}, {"equity": 10_100.0}, {"equity": 10_050.0}]
+    assert _universe_sharpe_state(None, curve) == "unreported"
+    assert _universe_sharpe_state(float("nan"), curve) == "unreported"
+    assert _universe_sharpe_state(0.0, curve) == "measured"

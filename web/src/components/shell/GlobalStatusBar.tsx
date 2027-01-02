@@ -1,12 +1,10 @@
-import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Bell, Menu, Search, ShieldCheck } from "lucide-react";
-import { useBrokerStatus, useDashboard, useGlobalStatus, useLiveReadiness } from "@/lib/hooks";
+import { Menu, Search, ShieldCheck } from "lucide-react";
+import { useBrokerStatus, useGlobalStatus, useLiveReadiness } from "@/lib/hooks";
 import { MARKET_LIST, useMarketScope } from "@/lib/market";
 import { routeByPath } from "@/lib/nav";
 import { countPassedReadinessChecks } from "@/lib/readinessStatus";
 import { cn } from "@/lib/utils";
-import { NotificationPopover } from "./NotificationPopover";
 import { VoltPopoverMenu } from "./VoltPopoverMenu";
 
 export function GlobalStatusBar({
@@ -23,19 +21,16 @@ export function GlobalStatusBar({
   const currentRoute = routeByPath(pathname);
   const { data: status } = useGlobalStatus();
   const { data: readiness } = useLiveReadiness();
-  const { data: dashboard } = useDashboard();
   const { data: brokerStatus } = useBrokerStatus();
   const { market, setMarket } = useMarketScope();
-  const [showNotifications, setShowNotifications] = useState(false);
 
   const exchangeOk = status?.exchange_state?.toLowerCase() === "ok";
   const riskNormal = status?.risk_state?.toLowerCase() === "normal";
   const directBroker = (brokerStatus?.brokers ?? []).find((b) => b.configured && b.is_active);
   const allHealthy = (exchangeOk || Boolean(directBroker)) && riskNormal;
 
-  const { passed: passedCount, total: totalCount } = countPassedReadinessChecks(readiness?.checks);
+  const { passed: passedCount, total: totalCount, known } = countPassedReadinessChecks(readiness?.checks);
   const liveReady = Boolean(readiness?.can_start_live_small);
-  const unreadAlerts = dashboard?.alerts?.length ?? 0;
 
   return (
     <header className="quant-topbar sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 px-4 lg:px-6">
@@ -128,9 +123,9 @@ export function GlobalStatusBar({
           )}
         >
           <ShieldCheck className="size-3.5" />
-          <span>{liveReady ? "LIVE" : "PAPER"}</span>
+          <span>{known ? (liveReady ? "LIVE" : "PAPER") : "准入"}</span>
           <span className="opacity-85">
-            {passedCount}/{totalCount}
+            {known ? `${passedCount}/${totalCount}` : "—"}
           </span>
         </button>
 
@@ -142,23 +137,6 @@ export function GlobalStatusBar({
         >
           <Search className="size-3.5" />
         </button>
-
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setShowNotifications((v) => !v)}
-            aria-label="消息通知"
-            className="relative inline-flex size-8 items-center justify-center rounded-[8px] border border-border bg-card text-text-2 hover:border-border-hover hover:text-text"
-          >
-            <Bell className="size-3.5" />
-            {unreadAlerts > 0 && (
-              <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-bear shadow-[0_0_8px_var(--bear)]" />
-            )}
-          </button>
-          {showNotifications && (
-            <NotificationPopover onClose={() => setShowNotifications(false)} />
-          )}
-        </div>
       </div>
     </header>
   );

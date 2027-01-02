@@ -25,7 +25,7 @@ struct IOSRootView: View {
 
     var body: some View {
         ZStack {
-            Color(hex: "000000").ignoresSafeArea()
+            IOSTheme.background.ignoresSafeArea()
 
             if authState.isAuthenticated {
                 mainTabs
@@ -58,19 +58,13 @@ struct IOSRootView: View {
             if let toast = env.toastMessage {
                 HStack(spacing: IOSSpacing.xs) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(IOSTheme.accent)
+                        .foregroundStyle(IOSTheme.bull)
                     Text(toast)
                         .font(IOSTheme.bodyStrong)
                         .foregroundStyle(IOSTheme.text)
                         .multilineTextAlignment(.leading)
                 }
-                .padding(.horizontal, IOSSpacing.md)
-                .padding(.vertical, IOSSpacing.sm)
-                .background(IOSTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-                        .stroke(IOSTheme.accent.opacity(0.5), lineWidth: 1)
-                )
+                .iosFrostedSurface(cornerRadius: 99, padding: IOSSpacing.sm)
                 .padding(.horizontal, IOSSpacing.lg)
                 .padding(.top, IOSSpacing.sm)
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -80,9 +74,10 @@ struct IOSRootView: View {
         }
         .sheet(item: $env.activeSheet) { sheet in
             sheetContent(sheet)
+                .iosFrostedSheet()
         }
-        .tint(IOSTheme.accent)
-        .preferredColorScheme(.dark)
+        .tint(IOSTheme.text)
+        .preferredColorScheme(env.appearanceMode.colorScheme)
         .task { await bootstrap() }
         .onOpenURL { url in
             env.handleDeepLink(url)
@@ -101,7 +96,7 @@ struct IOSRootView: View {
         }
     }
 
-    // MARK: - Four-Tab Shell (only place owning NavigationStack for tabs)
+    // MARK: - Three-Tab Cockpit Shell (Pulse / Unified Strategies / Risk Shield)
 
     private var mainTabs: some View {
         TabView(selection: $env.selectedTab) {
@@ -115,11 +110,11 @@ struct IOSRootView: View {
                 .tabItem {
                     Label(tab.title, systemImage: tab.systemImage)
                 }
-                .badge(tab == .opportunities ? env.unreadSignalsCount : 0)
+                .toolbarBackground(.ultraThinMaterial, for: .tabBar)
                 .tag(tab)
             }
         }
-        .tint(IOSTheme.accent)
+        .tint(IOSTheme.text)
     }
 
     @ViewBuilder
@@ -129,8 +124,6 @@ struct IOSRootView: View {
             IOSPulseView(env: env)
         case .strategies:
             IOSStrategyArenaView(env: env)
-        case .opportunities:
-            IOSOpportunitiesView(env: env)
         case .shield:
             IOSShieldView(env: env)
         }
@@ -145,6 +138,10 @@ struct IOSRootView: View {
             IOSSignalDetailView(env: env, signalId: signalId)
         case .positionDetail(let target):
             IOSPositionDetailView(env: env, target: target)
+        case .strategyDetail(let deployment):
+            IOSStrategyDetailView(env: env, deployment: deployment)
+        case .opportunities(let segment):
+            IOSOpportunitiesView(env: env, initialSegment: segment)
         case .strategyReplay:
             IOSStrategyReplayView(env: env)
         }
@@ -164,16 +161,17 @@ struct IOSRootView: View {
         }
     }
 
-    // MARK: - Privacy & Biometric Matte Shields (opaque black)
+    // MARK: - Privacy & Biometric Shields
 
     private var privacyShield: some View {
         ZStack {
-            Color(hex: "000000").ignoresSafeArea()
+            Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+            IOSTheme.background.opacity(0.76).ignoresSafeArea()
             VStack(spacing: IOSSpacing.sm) {
                 Image(systemName: "shield.lefthalf.filled")
-                    .font(IOSTheme.heroNumber)
-                    .foregroundStyle(IOSTheme.accent)
-                Text("ALPHALOOP")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(IOSTheme.text)
+                Text("AlphaLoop")
                     .font(IOSTheme.cardTitle)
                     .foregroundStyle(IOSTheme.text)
                 Text(L10n.zh("资产信息已隐藏", en: "Asset details hidden"))
@@ -186,11 +184,12 @@ struct IOSRootView: View {
 
     private var biometricLockView: some View {
         ZStack {
-            Color(hex: "000000").ignoresSafeArea()
+            Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+            IOSTheme.background.opacity(0.84).ignoresSafeArea()
             VStack(spacing: IOSSpacing.lg) {
                 Image(systemName: "faceid")
-                    .font(IOSTheme.heroNumber)
-                    .foregroundStyle(IOSTheme.accent)
+                    .font(.system(size: 42, weight: .light))
+                    .foregroundStyle(IOSTheme.text)
                 Text(L10n.zh("生物识别锁定", en: "Biometric Lock"))
                     .font(IOSTheme.title)
                     .foregroundStyle(IOSTheme.text)

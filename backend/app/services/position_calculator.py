@@ -36,22 +36,26 @@ def calculate_position_size(
         pct = min(max_position_pct, risk_per_trade) * ai_size_multiplier
         size = (account_equity * pct * leverage) / entry_price
         return PositionSizeResult(
-            position_size=size, position_pct=pct,
+            position_size=size,
+            # Report the ACTUAL notional share of equity (leverage included), not `pct`.
+            position_pct=round((size * entry_price) / account_equity, 6),
             risk_amount=risk_budget * ai_size_multiplier,
             stop_distance=0, stop_distance_pct=0,
             method="fixed_pct_fallback",
         )
 
-    raw_size = risk_budget / stop_distance
-    raw_size *= ai_size_multiplier * leverage
+    # The risk-derived quantity already carries the dollar risk budget; multiplying
+    # it by leverage would multiply the dollar risk by leverage. Leverage only
+    # widens the notional cap below.
+    raw_size = (risk_budget / stop_distance) * ai_size_multiplier
 
     position_value = raw_size * entry_price
-    position_pct = position_value / account_equity if account_equity > 0 else 0
-
-    if position_pct > max_position_pct:
-        position_pct = max_position_pct
-        position_value = account_equity * position_pct
+    max_position_value = account_equity * max_position_pct * leverage
+    if position_value > max_position_value:
+        position_value = max_position_value
         raw_size = position_value / entry_price
+
+    position_pct = position_value / account_equity if account_equity > 0 else 0
 
     actual_risk = raw_size * stop_distance
 
@@ -59,7 +63,7 @@ def calculate_position_size(
         position_size=round(raw_size, 8),
         position_pct=round(position_pct, 6),
         risk_amount=round(actual_risk, 2),
-        stop_distance=round(stop_distance, 2),
+        stop_distance=round(stop_distance, 8),
         stop_distance_pct=round(stop_distance_pct, 6),
         method="risk_based",
     )

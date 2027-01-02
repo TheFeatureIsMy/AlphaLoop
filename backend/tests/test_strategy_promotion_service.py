@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.domain.enums import StrategyVersionStatus, StrategyRunMode
 from app.domain.execution import StrategyRun
 from app.domain.ledger import ExecutionLedgerEvent
-from app.domain.strategy import StrategyV2, StrategyVersion
+from app.domain.strategy import OverfittingGateEvaluation, StrategyV2, StrategyVersion
 from app.repositories.ledger_repository import LedgerRepository
 from app.services.strategy_promotion_service import (
     StrategyPromotionService,
@@ -21,11 +21,13 @@ def _make_strategy_and_run(
     session: Session,
     version_status: str = "paper_running",
     started_hours_ago: float = 100,
+    source_type: str = "manual",
+    seed_passing_gate: bool = True,
 ) -> tuple[StrategyVersion, StrategyRun]:
     strategy = StrategyV2(
         name="Test Strategy",
         strategy_type="rule_dsl",
-        source_type="manual",
+        source_type=source_type,
         status="active",
     )
     session.add(strategy)
@@ -42,6 +44,22 @@ def _make_strategy_and_run(
     )
     session.add(version)
     session.flush()
+
+    if seed_passing_gate:
+        session.add(OverfittingGateEvaluation(
+            strategy_id=strategy.id,
+            strategy_version_id=version.id,
+            dsl_hash=version.dsl_hash,
+            passed=True,
+            status="PASSED",
+            verdict="ROBUST",
+            data_source_mode="exchange_live",
+            timeframe="1d",
+            n_trials=16,
+            summary_metrics={"dsr": 0.85, "pbo": 0.2},
+            blocking_reasons=[],
+        ))
+        session.flush()
 
     run = StrategyRun(
         strategy_version_id=version.id,
@@ -195,3 +213,101 @@ class TestStrategyPromotionService:
         ).all())
         assert len(events) == 1
         assert events[0].normalized_payload["to_status"] == "paper_passed"
+        assert events[0].normalized_payload["overfitting_gate_evaluation_id"] is not None
+
+    @pytest.mark.parametrize("source_type", ["manual", "research", "copilot", "shadow", "preset"])
+    def test_blocked_without_overfitting_gate_for_all_sources(self, session: Session, source_type: str):
+        version, run = _make_strategy_and_run(
+            session,
+            started_hours_ago=100,
+            source_type=source_type,
+            seed_passing_gate=False,
+        )
+        _add_closed_trades(session, run.id, wins=5, losses=1)
+        session.commit()
+
+        svc = StrategyPromotionService(session, criteria=PromotionCriteria(
+            min_dryrun_hours=72, min_total_trades=5, min_win_rate=0.4,
+        ))
+        result = svc.evaluate_promotion(run.id)
+        assert result.eligible is False
+        assert result.reason == "overfitting_gate_missing"
+        assert svc.promote_if_eligible(run.id) is False
+        assert session.get(StrategyVersion, version.id).status == StrategyVersionStatus.PAPER_RUNNING.value
+
+    def test_blocked_when_overfitting_gate_failed(self, session: Session):
+        version, run = _make_strategy_and_run(session, started_hours_ago=100, seed_passing_gate=False)
+        _add_closed_trades(session, run.id, wins=5, losses=1)
+        session.add(OverfittingGateEvaluation(
+            strategy_id=version.strategy_id,
+            strategy_version_id=version.id,
+            dsl_hash=version.dsl_hash,
+            passed=False,
+            status="FAILED",
+            verdict="OVERFIT_RISK",
+            data_source_mode="exchange_live",
+            timeframe="1d",
+            n_trials=16,
+            summary_metrics={"dsr": 0.21, "pbo": 0.72},
+            blocking_reasons=["dsr_below_threshold", "pbo_above_threshold"],
+        ))
+        session.commit()
+
+        svc = StrategyPromotionService(session, criteria=PromotionCriteria(
+            min_dryrun_hours=72, min_total_trades=5, min_win_rate=0.4,
+        ))
+        result = svc.evaluate_promotion(run.id)
+        assert result.eligible is False
+        assert result.reason.startswith("overfitting_gate_failed:")
+        assert "dsr_below_threshold" in result.reason
+
+    def test_blocked_when_dsl_hash_changed_after_gate_pass(self, session: Session):
+        version, run = _make_strategy_and_run(session, started_hours_ago=100, seed_passing_gate=False)
+        _add_closed_trades(session, run.id, wins=5, losses=1)
+        # Passing gate belongs to an older DSL hash, not version.dsl_hash ("abc")
+        session.add(OverfittingGateEvaluation(
+            strategy_id=version.strategy_id,
+            strategy_version_id=version.id,
+            dsl_hash="older-hash-before-edit",
+            passed=True,
+            status="PASSED",
+            verdict="ROBUST",
+            data_source_mode="exchange_live",
+            timeframe="1d",
+            n_trials=16,
+            summary_metrics={},
+            blocking_reasons=[],
+        ))
+        session.commit()
+
+        svc = StrategyPromotionService(session, criteria=PromotionCriteria(
+            min_dryrun_hours=72, min_total_trades=5, min_win_rate=0.4,
+        ))
+        result = svc.evaluate_promotion(run.id)
+        assert result.eligible is False
+        assert result.reason == "overfitting_gate_missing"
+
+    def test_blocked_when_gate_only_used_offline_benchmark(self, session: Session):
+        version, run = _make_strategy_and_run(session, started_hours_ago=100, seed_passing_gate=False)
+        _add_closed_trades(session, run.id, wins=5, losses=1)
+        session.add(OverfittingGateEvaluation(
+            strategy_id=version.strategy_id,
+            strategy_version_id=version.id,
+            dsl_hash=version.dsl_hash,
+            passed=True,
+            status="PASSED",
+            verdict="ROBUST",
+            data_source_mode="offline_benchmark",
+            timeframe="1d",
+            n_trials=16,
+            summary_metrics={},
+            blocking_reasons=[],
+        ))
+        session.commit()
+
+        svc = StrategyPromotionService(session, criteria=PromotionCriteria(
+            min_dryrun_hours=72, min_total_trades=5, min_win_rate=0.4,
+        ))
+        result = svc.evaluate_promotion(run.id)
+        assert result.eligible is False
+        assert result.reason == "overfitting_gate_offline_benchmark_only"

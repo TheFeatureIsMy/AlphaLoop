@@ -45,7 +45,21 @@ export const FILTER_TYPES = [
   { value: 'cooldown_filter', label: '冷却过滤' },
   { value: 'portfolio_exposure_filter', label: '组合敞口过滤' },
   { value: 'signal_confirmation', label: '信号确认' },
+  { value: 'sentiment_filter', label: '情绪过滤' },
+  { value: 'news_heat_filter', label: '新闻热度过滤' },
+  { value: 'funding_filter', label: '资金费率过滤' },
+  { value: 'onchain_filter', label: '链上数据过滤' },
+  { value: 'circuit_breaker_filter', label: '熔断过滤' },
+  { value: 'structure_signal_filter', label: '结构信号过滤' },
+  { value: 'ai_growth_filter', label: 'AI 成长过滤' },
 ] as const
+
+/** Display name for a v3 `stop_policy.mode`; the raw enum stays in the node tooltip. */
+export const STOP_MODE_LABELS: Record<string, string> = {
+  structure_invalidated: '结构失效',
+  fixed_pct: '固定百分比',
+  trailing: '追踪止损',
+}
 
 export const INDICATORS_REQUIRING_PERIOD = new Set([
   'rsi', 'ema', 'sma', 'macd', 'macd_signal',

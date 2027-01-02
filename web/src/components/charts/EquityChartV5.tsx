@@ -6,11 +6,13 @@ import {
   LineSeries,
   LineStyle,
   createChart,
+  type AutoscaleInfoProvider,
   type IChartApi,
   type ISeriesApi,
   type Time,
 } from "lightweight-charts";
 import { useTheme } from "@/theme/ThemeProvider";
+import { formatChartCrosshairTime, formatChartTickMark, formatSignedPct } from "@/lib/format";
 
 export interface ChartPoint {
   date: string;
@@ -25,50 +27,79 @@ export interface MultiLineSeriesInput {
   data: ChartPoint[];
 }
 
-export interface EquityChartHover {
+export interface EquityChartHoverPoint {
+  /** Date string of the rendered point, exactly as the caller supplied it. */
   date: string;
-  values: Record<string, number>;
+  /** Index of the rendered point in the caller's input array. */
+  index: number;
 }
 
-/** Normalize ISO / date strings into strictly ascending unique YYYY-MM-DD or UTCTimestamp for lightweight-charts v5 */
-function normalizeSeries(points: ChartPoint[]): Array<{ time: Time; value: number; rawDate: string }> {
-  const byKey = new Map<string | number, { time: Time; value: number; rawDate: string; sortKey: number }>();
+export interface EquityChartHover {
+  /** Raw date of the point the crosshair snapped to (first series that has one). */
+  date: string;
+  values: Record<string, number>;
+  /** Rendered point per series id — never resolved by re-deriving a day from the timestamp. */
+  points: Record<string, EquityChartHoverPoint>;
+}
 
-  for (const pt of points) {
-    if (!Number.isFinite(pt.value) || !pt.date) continue;
+interface NormalizedPoint {
+  time: Time;
+  value: number;
+  rawDate: string;
+  index: number;
+}
+
+const HAS_TIME = /\d{2}:\d{2}/;
+
+function timeKey(t: Time): string {
+  if (typeof t === "string") return t;
+  if (typeof t === "number") return String(t);
+  return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+}
+
+/**
+ * Normalize ISO / date strings into strictly ascending unique keys for lightweight-charts v5.
+ * Curves that carry a time component (per-trade backtest curves) keep their full timestamp,
+ * otherwise every same-day point would collapse into one and lose intraday moves.
+ */
+function normalizeSeries(points: ChartPoint[]): NormalizedPoint[] {
+  const carriesTime = points.some((pt) => typeof pt.date === "string" && HAS_TIME.test(pt.date));
+  const byKey = new Map<string, NormalizedPoint & { sortKey: number }>();
+
+  points.forEach((pt, index) => {
+    if (!Number.isFinite(pt.value) || !pt.date) return;
     const raw = pt.date.trim();
-    const isoDay = raw.slice(0, 10);
-    // Prefer YYYY-MM-DD business-day format when valid; fallback to unix seconds for intraday timestamps
-    if (/^\d{4}-\d{2}-\d{2}$/.test(isoDay) && raw.length <= 10) {
-      const ms = Date.parse(`${isoDay}T00:00:00Z`);
-      if (!Number.isNaN(ms)) {
-        byKey.set(isoDay, { time: isoDay as Time, value: pt.value, rawDate: raw, sortKey: ms });
-        continue;
-      }
-    }
     const ms = Date.parse(raw);
-    if (!Number.isNaN(ms)) {
-      if (raw.length > 10 && raw.includes(":")) {
-        const sec = Math.floor(ms / 1000);
-        byKey.set(sec, { time: sec as Time, value: pt.value, rawDate: raw, sortKey: ms });
-      } else {
-        const day = new Date(ms).toISOString().slice(0, 10);
-        byKey.set(day, { time: day as Time, value: pt.value, rawDate: raw, sortKey: ms });
-      }
+    if (Number.isNaN(ms)) return;
+    if (carriesTime) {
+      const sec = Math.floor(ms / 1000);
+      byKey.set(String(sec), { time: sec as Time, value: pt.value, rawDate: raw, index, sortKey: ms });
+      return;
     }
-  }
+    // Date-only input: keep the caller's own calendar day instead of re-deriving it in UTC.
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : new Date(ms).toISOString().slice(0, 10);
+    byKey.set(day, { time: day as Time, value: pt.value, rawDate: raw, index, sortKey: ms });
+  });
 
   return Array.from(byKey.values())
     .sort((a, b) => a.sortKey - b.sortKey)
-    .map(({ time, value, rawDate }) => ({ time, value, rawDate }));
+    .map(({ time, value, rawDate, index }) => ({ time, value, rawDate, index }));
 }
 
-function formatTimeKey(t: Time): string {
-  if (typeof t === "string") return t;
-  if (typeof t === "number") return new Date(t * 1000).toISOString().slice(0, 10);
-  const mm = String(t.month).padStart(2, "0");
-  const dd = String(t.day).padStart(2, "0");
-  return `${t.year}-${mm}-${dd}`;
+/**
+ * A flat (or micro-moving) series must read as flat: with no floor on the visible span the
+ * library auto-scales a constant 100,000 curve onto a ±0.06 axis, implying moves that never
+ * happened. Real variation is always left to the library's own scaling.
+ */
+function flatSpanFloor(minSpan: number): AutoscaleInfoProvider {
+  return (base) => {
+    const original = base();
+    const range = original?.priceRange;
+    if (!range || !Number.isFinite(range.minValue) || !Number.isFinite(range.maxValue)) return original;
+    if (range.maxValue - range.minValue >= minSpan) return original;
+    const mid = (range.minValue + range.maxValue) / 2;
+    return { ...original, priceRange: { minValue: mid - minSpan / 2, maxValue: mid + minSpan / 2 } };
+  };
 }
 
 export function EquityChartV5({
@@ -125,6 +156,15 @@ export function EquityChartV5({
     const accent = isCyber ? "#00ff9d" : "#d8ff3d";
     const crosshairLabel = isCyber ? "#111111" : "#17171c";
 
+    const inputs =
+      mode === "multi"
+        ? multiSeries.flatMap((s) => s.data)
+        : mode === "dd"
+          ? drawdownData
+          : [...primaryData, ...overlayData];
+    // Intraday points are only legible when the axis stops collapsing them into dates.
+    const intraday = inputs.some((pt) => typeof pt?.date === "string" && HAS_TIME.test(pt.date));
+
     const chart: IChartApi = createChart(el, {
       width: el.clientWidth || 640,
       height,
@@ -141,6 +181,9 @@ export function EquityChartV5({
         vertLines: { visible: false },
         horzLines: { color: grid, style: LineStyle.Dashed },
       },
+      // The crosshair label is formatted by the library default, which follows the browser locale
+      // and does not match the axis.
+      localization: { timeFormatter: formatChartCrosshairTime },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
@@ -158,6 +201,8 @@ export function EquityChartV5({
       },
       rightPriceScale: {
         borderVisible: false,
+        // A corner tick that lands on the canvas edge is drawn half-cut; this keeps only whole labels.
+        entireTextOnly: true,
         scaleMargins:
           mode === "dd"
             ? ddCompact
@@ -167,19 +212,29 @@ export function EquityChartV5({
       },
       timeScale: {
         borderColor: border,
-        timeVisible: false,
+        timeVisible: intraday,
         fixLeftEdge: true,
         fixRightEdge: true,
+        tickMarkFormatter: formatChartTickMark,
       },
       handleScroll: { mouseWheel: false, pressedMouseMove: true },
       handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true },
     });
 
     const seriesMap = new Map<string, ISeriesApi<"Area" | "Line">>();
+    const pointLookups = new Map<string, Map<string, EquityChartHoverPoint>>();
+    const registerPoints = (id: string, norm: NormalizedPoint[]) => {
+      pointLookups.set(id, new Map(norm.map((p) => [timeKey(p.time), { date: p.rawDate, index: p.index }])));
+    };
     const fmt = (v: number) =>
-      valueSuffix === "%"
-        ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`
-        : `${v.toFixed(2)}${valueSuffix}`;
+      valueSuffix === "%" ? formatSignedPct(v, 1) : `${v.toFixed(2)}${valueSuffix}`;
+
+    // Axis resolution the formatter can actually show: anything narrower than this reads as noise.
+    const resolution = valueSuffix === "%" ? 0.1 : 0.01;
+    const spanFloor = (norm: NormalizedPoint[]) => {
+      const level = norm.reduce((m, p) => Math.max(m, Math.abs(p.value)), 0);
+      return flatSpanFloor(mode === "dd" ? 1 : Math.max(level * 0.002, resolution * 10));
+    };
 
     if (mode === "multi") {
       for (const s of multiSeries) {
@@ -192,9 +247,11 @@ export function EquityChartV5({
           priceLineVisible: false,
           crosshairMarkerRadius: 4,
           priceFormat: { type: "custom", formatter: fmt },
+          autoscaleInfoProvider: spanFloor(norm),
         });
         line.setData(norm.map((p) => ({ time: p.time, value: p.value })));
         seriesMap.set(s.id, line);
+        registerPoints(s.id, norm);
       }
     } else if (mode === "dd") {
       const normDd = normalizeSeries(drawdownData);
@@ -207,10 +264,12 @@ export function EquityChartV5({
           invertFilledArea: true,
           priceLineVisible: false,
           lastValueVisible: !ddCompact,
-          priceFormat: { type: "custom", formatter: (v: number) => `${v.toFixed(1)}%` },
+          priceFormat: { type: "custom", formatter: (v: number) => formatSignedPct(v, 1) },
+          autoscaleInfoProvider: spanFloor(normDd),
         });
         ddSeries.setData(normDd.map((p) => ({ time: p.time, value: p.value })));
         seriesMap.set("dd", ddSeries);
+        registerPoints("dd", normDd);
       }
     } else {
       const normPrimary = normalizeSeries(primaryData);
@@ -226,9 +285,11 @@ export function EquityChartV5({
           priceLineStyle: LineStyle.Dotted,
           crosshairMarkerRadius: 4,
           priceFormat: { type: "custom", formatter: fmt },
+          autoscaleInfoProvider: spanFloor(normPrimary),
         });
         area.setData(normPrimary.map((p) => ({ time: p.time, value: p.value })));
         seriesMap.set("primary", area);
+        registerPoints("primary", normPrimary);
       }
 
       const normOverlay = normalizeSeries(overlayData);
@@ -240,9 +301,11 @@ export function EquityChartV5({
           priceLineVisible: false,
           lastValueVisible: !hideOverlayLastValue,
           priceFormat: { type: "custom", formatter: fmt },
+          autoscaleInfoProvider: spanFloor(normOverlay),
         });
         ov.setData(normOverlay.map((p) => ({ time: p.time, value: p.value })));
         seriesMap.set("overlay", ov);
+        registerPoints("overlay", normOverlay);
       }
     }
 
@@ -254,15 +317,23 @@ export function EquityChartV5({
         onHoverRef.current(null);
         return;
       }
+      const key = timeKey(param.time);
       const values: Record<string, number> = {};
+      const points: Record<string, EquityChartHoverPoint> = {};
       for (const [id, s] of seriesMap.entries()) {
         const pt = param.seriesData.get(s) as { value?: number } | undefined;
-        if (pt && typeof pt.value === "number" && Number.isFinite(pt.value)) {
-          values[id] = pt.value;
-        }
+        if (!pt || typeof pt.value !== "number" || !Number.isFinite(pt.value)) continue;
+        // Only report values we can attribute to the exact point that was rendered.
+        const hit = pointLookups.get(id)?.get(key);
+        if (!hit) continue;
+        values[id] = pt.value;
+        points[id] = hit;
       }
-      if (Object.keys(values).length > 0) {
-        onHoverRef.current({ date: formatTimeKey(param.time), values });
+      const first = Object.values(points)[0];
+      if (first) {
+        onHoverRef.current({ date: first.date, values, points });
+      } else {
+        onHoverRef.current(null);
       }
     });
 

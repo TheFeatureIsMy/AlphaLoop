@@ -4,6 +4,7 @@ import { ObsidianModal } from "@/components/shell/ObsidianModal";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { useToast } from "@/lib/toast";
+import { formatAmount, formatDrawdownPct, formatPct, formatSignedPct, signedTone } from "@/lib/format";
 import {
   useBacktestRobustness,
   useCreateDeployment,
@@ -11,6 +12,40 @@ import {
   type RobustnessResponse,
 } from "@/lib/v3Hooks";
 import { cn } from "@/lib/utils";
+
+const SLICE_REASON: Record<string, string> = {
+  no_candles_in_window: "该区间 K 线不足",
+  backtest_failed: "回测失败",
+  metrics_incomplete: "回测指标不完整",
+  no_trades: "区间内无成交",
+};
+
+const WFE_REASON: Record<string, string> = {
+  sharpe_unavailable: "夏普不可用",
+  in_sample_sharpe_too_low: "样本内夏普 ≤ 0.2，比值无意义",
+};
+
+const DATA_SOURCE_LABEL: Record<string, string> = {
+  live_exchange: "实时行情",
+  cached_ohlcv: "本地缓存 K 线",
+  offline_benchmark: "离线基准数据集",
+  unavailable: "无可用数据",
+};
+
+function sameSymbolSet(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  return sa.every((v, i) => v === sb[i]);
+}
+
+function sliceReasonText(reason: string | null): string {
+  return (reason && SLICE_REASON[reason]) || "未能测量";
+}
+
+function fixed(value: number | null, digits: number): string {
+  return value == null ? "—" : formatAmount(value, "", digits);
+}
 
 function deriveDeployDefaultsFromDsl(
   dsl: Record<string, unknown> | null | undefined,
@@ -85,6 +120,7 @@ export function V3RobustnessAndDeployPanel({
   const createDep = useCreateDeployment();
 
   const defaults = deriveDeployDefaultsFromDsl(dsl, initialCapital);
+  const requestedSymbols = symbols.length > 0 ? symbols : ["BTC/USDT"];
   const [report, setReport] = useState<RobustnessResponse | null>(null);
   const [showDeploy, setShowDeploy] = useState(false);
   const [broker, setBroker] = useState("paper");
@@ -113,15 +149,23 @@ export function V3RobustnessAndDeployPanel({
     runRobust.mutate(
       {
         dsl,
-        symbols: symbols.length > 0 ? symbols : ["BTC/USDT"],
+        symbols: requestedSymbols,
         timeframe: timeframe || "1d",
         initial_capital: initialCapital || 10000,
         allow_offline_benchmark: false,
+        strategy_id: strategyId,
+        strategy_version_id: strategyVersionId,
+        persist_gate: true,
       },
       {
         onSuccess: (res) => {
           setReport(res);
-          notify("稳健性检定已完成", res.verdict_label, res.verdict === "ROBUST" ? "bull" : "amber");
+          const gate = res.overfitting_gate;
+          notify(
+            gate ? `防过拟合门禁：${gate.passed ? "通过" : "阻断"}` : "稳健性检定已完成",
+            gate?.summary ?? res.verdict_label,
+            gate?.passed ? "bull" : "amber"
+          );
         },
         onError: (e) => notify("稳健性检定失败", e instanceof Error ? e.message : "历史行情不足", "bear"),
       }
@@ -239,6 +283,107 @@ export function V3RobustnessAndDeployPanel({
 
           {report && (
         <div className="space-y-4 border-t border-border pt-4">
+          {report.overfitting_gate && (
+            <div
+              className={cn(
+                "space-y-2.5 rounded-xl border p-3.5",
+                report.overfitting_gate.passed
+                  ? "border-ok/40 bg-ok-soft/60"
+                  : report.overfitting_gate.status === "INSUFFICIENT_DATA"
+                    ? "border-warn/40 bg-warn/10"
+                    : "border-danger/40 bg-danger-soft/60"
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] font-semibold">
+                <span
+                  className={cn(
+                    report.overfitting_gate.passed
+                      ? "text-ok"
+                      : report.overfitting_gate.status === "INSUFFICIENT_DATA"
+                        ? "text-warn"
+                        : "text-danger"
+                  )}
+                >
+                  实盘硬门禁（{report.overfitting_gate.passed_checks}/{report.overfitting_gate.total_checks}）：
+                  {report.overfitting_gate.summary}
+                </span>
+                <span className="tnum font-mono text-[11px] text-text-3">
+                  状态 {report.overfitting_gate.status}
+                  {report.gate_evaluation_id ? ` · 已存档` : ""}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                {report.overfitting_gate.checks.map((chk) => (
+                  <div
+                    key={chk.key}
+                    className="rounded-lg border border-border/70 bg-surface/80 px-2.5 py-2 font-mono text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate text-text-2">{chk.label}</span>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold",
+                          chk.passed
+                            ? "bg-ok-soft text-ok"
+                            : chk.status === "insufficient_data"
+                              ? "bg-warn/15 text-warn"
+                              : "bg-danger-soft text-danger"
+                        )}
+                      >
+                        {chk.passed ? "PASS" : chk.status === "insufficient_data" ? "DATA" : "BLOCK"}
+                      </span>
+                    </div>
+                    {chk.reason && (
+                      <div className="mt-1 truncate text-[10px] text-text-3" title={chk.reason}>
+                        {chk.reason}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px] md:grid-cols-4">
+                <div className="rounded-lg border border-border/60 bg-surface/60 p-2">
+                  <div className="text-[10px] text-text-3">滚动 WF（OOS 均值夏普 / 正折率）</div>
+                  <div className="tnum font-bold text-text">
+                    {report.rolling_walk_forward?.available
+                      ? `${fixed(report.rolling_walk_forward.mean_oos_sharpe, 2)} / ${formatPct(
+                          report.rolling_walk_forward.oos_positive_fold_ratio != null
+                            ? report.rolling_walk_forward.oos_positive_fold_ratio * 100
+                            : null,
+                          0
+                        )}`
+                      : "—"}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-surface/60 p-2">
+                  <div className="text-[10px] text-text-3">蒙特卡洛（正收益概率 / P95 回撤）</div>
+                  <div className="tnum font-bold text-text">
+                    {report.monte_carlo?.available
+                      ? `${formatPct(report.monte_carlo.prob_positive_pct, 1)} / ${formatDrawdownPct(
+                          report.monte_carlo.max_drawdown_p95_pct,
+                          1
+                        )}`
+                      : "—"}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-surface/60 p-2">
+                  <div className="text-[10px] text-text-3">Deflated Sharpe（DSR / PSR）</div>
+                  <div className="tnum font-bold text-text">
+                    {report.deflated_sharpe?.available
+                      ? `${fixed(report.deflated_sharpe.dsr, 3)} / ${fixed(report.deflated_sharpe.psr, 3)}`
+                      : "—"}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-surface/60 p-2">
+                  <div className="text-[10px] text-text-3">CSCV 过拟合概率 PBO</div>
+                  <div className="tnum font-bold text-text">
+                    {report.pbo?.available ? formatPct(report.pbo.pbo_pct, 1) : "—"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div
             className={cn(
               "flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-[12.5px] font-semibold",
@@ -246,15 +391,42 @@ export function V3RobustnessAndDeployPanel({
                 ? "border-ok/40 bg-ok-soft text-ok"
                 : report.verdict === "OVERFIT_RISK"
                 ? "border-danger/40 bg-danger-soft text-danger"
+                : report.verdict === "DATA_UNAVAILABLE"
+                ? "border-border bg-surface text-text-2"
                 : "border-warn/40 bg-warn/12 text-warn"
             )}
           >
             <span>结论：{report.verdict_label}</span>
             <span className="tnum font-mono text-[11.5px]">
-              WFE 样本外效率 {report.walk_forward_efficiency.toFixed(2)} · 参数正收益高原率{" "}
-              {report.plateau_positive_pct.toFixed(1)}%
+              WFE 样本外效率 {fixed(report.walk_forward_efficiency, 2)}
+              {report.walk_forward_efficiency_reason
+                ? `（${WFE_REASON[report.walk_forward_efficiency_reason] ?? "不可计算"}）`
+                : ""}
+              {" · "}参数正收益高原率{" "}
+              {report.plateau_positive_pct == null ? "—" : formatPct(report.plateau_positive_pct, 1)}
+              {report.plateau_cells_evaluated < report.plateau_cells_total
+                ? `（${report.plateau_cells_evaluated}/${report.plateau_cells_total} 组合已评估）`
+                : ""}
             </span>
           </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-3">
+            <span title={report.symbols.join("、")}>
+              实际回测标的池 {report.symbols.length} 个
+              {report.symbols.length > 0
+                ? `：${report.symbols.slice(0, 4).join("、")}${report.symbols.length > 4 ? " …" : ""}`
+                : ""}
+            </span>
+            <span>周期 {report.timeframe}</span>
+            <span>数据源 {DATA_SOURCE_LABEL[report.data_source_mode] ?? report.data_source_mode}</span>
+          </div>
+
+          {!sameSymbolSet(requestedSymbols, report.symbols) && (
+            <div className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[11.5px] text-warn">
+              实际回测标的池与请求标的不一致：请求 {requestedSymbols.join("、")}，实际回测上述{" "}
+              {report.symbols.length} 个标的。下方全部指标描述的是实际回测的标的池，不是请求标的。
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {[
@@ -266,26 +438,56 @@ export function V3RobustnessAndDeployPanel({
                 <div className="grid grid-cols-4 gap-2 font-mono text-[11.5px]">
                   <div>
                     <div className="text-[10px] text-text-3">收益</div>
-                    <div className={cn("tnum font-bold", blk.m.total_return >= 0 ? "text-bull" : "text-bear")}>
-                      {blk.m.total_return >= 0 ? "+" : ""}
-                      {blk.m.total_return.toFixed(2)}%
+                    <div
+                      className={cn(
+                        "tnum font-bold",
+                        blk.m.total_return == null
+                          ? "text-text-3"
+                          : signedTone(blk.m.total_return, 2) === "bull"
+                            ? "text-bull"
+                            : signedTone(blk.m.total_return, 2) === "bear"
+                              ? "text-bear"
+                              : "text-text-2"
+                      )}
+                    >
+                      {formatSignedPct(blk.m.total_return, 2)}
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] text-text-3">夏普</div>
-                    <div className="tnum font-bold text-text">{blk.m.sharpe_ratio.toFixed(2)}</div>
+                    <div className="tnum font-bold text-text">{fixed(blk.m.sharpe_ratio, 2)}</div>
                   </div>
                   <div>
                     <div className="text-[10px] text-text-3">最大回撤</div>
-                    <div className="tnum font-bold text-bear">-{Math.abs(blk.m.max_drawdown).toFixed(2)}%</div>
+                    <div
+                      className={cn(
+                        "tnum font-bold",
+                        // A flat drawdown is not a loss: an exact zero must not be painted bear red.
+                        blk.m.max_drawdown == null
+                          ? "text-text-3"
+                          : signedTone(-Math.abs(blk.m.max_drawdown), 2) === "bear"
+                            ? "text-bear"
+                            : "text-text-2"
+                      )}
+                    >
+                      {formatDrawdownPct(blk.m.max_drawdown, 2)}
+                    </div>
                   </div>
                   <div>
                     <div className="text-[10px] text-text-3">笔数/胜率</div>
                     <div className="tnum text-text-2">
-                      {blk.m.total_trades} / {blk.m.win_rate.toFixed(0)}%
+                      {blk.m.total_trades == null ? "—" : blk.m.total_trades} / {formatPct(blk.m.win_rate, 0)}
                     </div>
                   </div>
                 </div>
+                {!blk.m.available && (
+                  <div className="mt-2 text-[11px] text-text-3">
+                    {sliceReasonText(blk.m.reason)}：该区间没有可展示的指标，不以 0 代替。
+                  </div>
+                )}
+                {blk.m.available && blk.m.reason === "no_trades" && (
+                  <div className="mt-2 text-[11px] text-text-3">区间内无成交，夏普与胜率无定义。</div>
+                )}
               </div>
             ))}
           </div>
@@ -311,13 +513,27 @@ export function V3RobustnessAndDeployPanel({
                   <tr key={sl}>
                     <td className="p-1.5 font-semibold text-text">-{sl}%</td>
                     {report.param_grid.x_values.map((tp) => {
+                      const key = `${sl}-${tp}`;
                       const cell = report.param_grid.cells.find(
                         (c) => c.stoploss_pct === sl && c.take_profit_pct === tp
                       );
-                      const ret = cell?.total_return ?? 0;
+                      // A combination that was not measured is not a 0% return.
+                      if (!cell || cell.total_return == null) {
+                        return (
+                          <td
+                            key={key}
+                            className="tnum border border-border/50 p-2 text-center text-text-3"
+                            title={cell ? sliceReasonText(cell.reason) : "该组合未计算"}
+                          >
+                            <div>—</div>
+                            <div className="text-[10px] opacity-75">{cell ? "未测出" : "未计算"}</div>
+                          </td>
+                        );
+                      }
+                      const ret = cell.total_return;
                       return (
                         <td
-                          key={`${sl}-${tp}`}
+                          key={key}
                           className={cn(
                             "tnum border border-border/50 p-2 text-center",
                             ret > 5
@@ -329,11 +545,10 @@ export function V3RobustnessAndDeployPanel({
                               : "bg-card text-text-2"
                           )}
                         >
-                          <div>
-                            {ret >= 0 ? "+" : ""}
-                            {ret.toFixed(1)}%
+                          <div>{formatSignedPct(ret, 1)}</div>
+                          <div className="text-[10px] opacity-75">
+                            SR {cell.sharpe_ratio == null ? "—" : formatAmount(cell.sharpe_ratio, "", 2)}
                           </div>
-                          <div className="text-[9.5px] opacity-75">SR {(cell?.sharpe_ratio ?? 0).toFixed(2)}</div>
                         </td>
                       );
                     })}

@@ -36,10 +36,20 @@ function makeDSLV3(overrides?: Partial<RulePackageDSLV3>): RulePackageDSLV3 {
       rules: [{ type: 'indicator_threshold', indicator: 'rsi', params: { period: 14 }, operator: '>', value: 70 }],
     },
     filters: [],
-    stop_policy: { mode: 'fixed', fallback_stop_pct: 0.05 },
+    stop_policy: { mode: 'fixed_pct', fallback_stop_pct: 0.05 },
     position_policy: { risk_per_trade: 0.02, max_position_pct: 0.1 },
     account_risk_policy: { max_daily_loss: 0.03, max_weekly_loss: 0.08, max_consecutive_losses: 4, kill_switch_enabled: true },
-    disconnect_protection: { enabled: true, max_snapshot_miss_ticks: 3, hard_disconnect_timeout_ms: 30000, fallback_stop_pct: 0.05, emergency_action: 'flatten' },
+    disconnect_protection: {
+      enabled: true,
+      max_snapshot_miss_ticks: 3,
+      hard_disconnect_timeout_ms: 3000,
+      fallback_stop_mode: 'static_percentage',
+      fallback_stop_pct: 0.05,
+      prefer_last_valid_stop: true,
+      emergency_action: 'market_close',
+      block_new_entries: true,
+      place_exchange_side_stop: true,
+    },
     metadata: {},
     ...overrides,
   }
@@ -48,7 +58,7 @@ function makeDSLV3(overrides?: Partial<RulePackageDSLV3>): RulePackageDSLV3 {
 describe('dslToGraph v2.5', () => {
   it('creates correct number of nodes for basic DSL', () => {
     resetIdCounter()
-    const { nodes, edges } = dslToGraph(makeDSL())
+    const { nodes } = dslToGraph(makeDSL())
     // signalInput + executionOutput + 1 entry + 1 exit + positionSizing + riskPolicy = 6
     expect(nodes).toHaveLength(6)
     expect(nodes.filter(n => n.type === 'signalInput')).toHaveLength(1)
@@ -107,6 +117,7 @@ describe('dslToGraph v2.5', () => {
     const sizing = nodes.find(n => n.type === 'positionSizing')
     expect(sizing).toBeDefined()
     expect((sizing!.data as Record<string, unknown>).positionPct).toBe(0.05)
+    expect((sizing!.data as Record<string, unknown>).mode).toBe('position_pct')
   })
 
   it('preserves risk data with trailing stop', () => {
@@ -154,6 +165,58 @@ describe('dslToGraph v2.5', () => {
     expect(data.crossIndicator).toBe('sma')
     expect(data.direction).toBe('crosses_above')
   })
+
+  it('attaches the source package and source rules for a lossless save', () => {
+    resetIdCounter()
+    const dsl = makeDSL({
+      universe: { mode: 'dynamic_screener', market_id: 'crypto', exchange: 'binance', top_k: 25 },
+      strategy_version_id: 'ver_9',
+      dsl_hash: 'abc123',
+      risk: { stoploss: -0.05, max_open_trades: 3, leverage: 3 },
+      metadata: { name: 'My Strategy', tags: ['trend'] },
+    })
+    const { nodes } = dslToGraph(dsl)
+    const output = nodes.find(n => n.type === 'executionOutput')!
+    expect((output.data as Record<string, unknown>).sourceDsl).toEqual(dsl)
+
+    const condition = nodes.find(n => n.type === 'indicatorCondition')!
+    expect((condition.data as Record<string, unknown>).sourceRule).toEqual(dsl.entry.rules[0])
+  })
+
+  it('keeps an unmodelled rule type instead of rewriting it as a threshold', () => {
+    resetIdCounter()
+    const dsl = makeDSL({
+      entry: {
+        logic: 'AND',
+        rules: [{ type: 'signal_confirmation', min_confidence: 0.8, required_direction: 'long' }],
+      },
+    })
+    const { nodes } = dslToGraph(dsl)
+    const entryNode = nodes.find(n => n.type === 'indicatorCondition')!
+    const data = entryNode.data as Record<string, unknown>
+    expect(data.ruleType).toBe('signal_confirmation')
+    expect(data.indicator).toBeUndefined()
+    expect(data.operator).toBeUndefined()
+    expect(data.sourceRule).toEqual(dsl.entry.rules[0])
+  })
+
+  it('maps rhs_indicator instead of dropping it', () => {
+    resetIdCounter()
+    const dsl = makeDSL({
+      entry: {
+        logic: 'AND',
+        rules: [{
+          type: 'indicator_threshold', indicator: 'rsi', params: { period: 14 },
+          operator: '>', rhs_indicator: 'ema', rhs_params: { period: 20 },
+        }],
+      },
+    })
+    const { nodes } = dslToGraph(dsl)
+    const entryNode = nodes.find(n => n.type === 'indicatorCondition')!
+    const data = entryNode.data as Record<string, unknown>
+    expect(data.rhsIndicator).toBe('ema')
+    expect(data.rhsParams).toEqual({ period: 20 })
+  })
 })
 
 describe('dslToGraph v3.0', () => {
@@ -194,6 +257,44 @@ describe('dslToGraph v3.0', () => {
     expect(data.killSwitchEnabled).toBe(false)
   })
 
+  it('labels the v3 sizing node as risk per trade and keeps max_position_pct', () => {
+    resetIdCounter()
+    const { nodes } = dslToGraph(makeDSLV3({
+      position_policy: {
+        risk_per_trade: 0.015,
+        max_position_pct: 0.2,
+        size_adjustment_by_ai_risk: false,
+        size_adjustment_by_market_regime: true,
+      },
+    }))
+    const sizing = nodes.find(n => n.type === 'positionSizing')!
+    const data = sizing.data as Record<string, unknown>
+    expect(data.mode).toBe('risk_per_trade')
+    expect(data.positionPct).toBe(0.015)
+    expect(data.maxPositionPct).toBe(0.2)
+  })
+
+  it('does not invent max_open_trades for a v3 stop policy', () => {
+    resetIdCounter()
+    const { nodes } = dslToGraph(makeDSLV3())
+    const risk = nodes.find(n => n.type === 'riskPolicy')!
+    const data = risk.data as Record<string, unknown>
+    expect(data.stoploss).toBe(-0.05)
+    expect(data.maxOpenTrades).toBeUndefined()
+  })
+
+  it('marks the package version on the risk node so it cannot show v2.5-only rows', () => {
+    resetIdCounter()
+    const v3 = dslToGraph(makeDSLV3()).nodes.find(n => n.type === 'riskPolicy')!
+    expect((v3.data as Record<string, unknown>).schemaVersion).toBe('3.0')
+    expect((v3.data as Record<string, unknown>).stopMode).toBe('fixed_pct')
+
+    resetIdCounter()
+    const v25 = dslToGraph(makeDSL()).nodes.find(n => n.type === 'riskPolicy')!
+    expect((v25.data as Record<string, unknown>).schemaVersion).toBe('2.5')
+    expect((v25.data as Record<string, unknown>).stopMode).toBeUndefined()
+  })
+
   it('creates MTF Guard nodes and edges', () => {
     resetIdCounter()
     const dsl = makeDSLV3({
@@ -207,6 +308,7 @@ describe('dslToGraph v3.0', () => {
         structure_type: 'order_block',
         shadow_window: { mode: 'strict', max_fast_candles: 12, allow_low_tf_touch: false, allow_low_tf_update_filled_ratio: false },
         violation_policy: { temporary_violation: 'hold', reclaim_pending: 'reduce', confirmed_reclaim: 'resume', confirmed_break: 'exit' },
+        reason_codes: { ob_broken: 'order block invalidated' },
       }],
     })
     const { nodes, edges } = dslToGraph(dsl)
@@ -218,6 +320,7 @@ describe('dslToGraph v3.0', () => {
     expect(guardData.fastTimeframe).toBe('1h')
     expect(guardData.slowTimeframe).toBe('4h')
     expect(guardData.structureType).toBe('order_block')
+    expect(guardData.sourceGuard).toEqual(dsl.mtf_guards![0])
 
     // Should have mtfGuard typed edges
     const guardEdges = edges.filter(e => e.type === 'mtfGuard')
@@ -227,16 +330,25 @@ describe('dslToGraph v3.0', () => {
     expect(edgeData.guardState).toBe('watching')
   })
 
-  it('creates structure defense node when stop_policy uses structure', () => {
+  it('creates structure defense node when stop_policy is structure driven', () => {
     resetIdCounter()
     const dsl = makeDSLV3()
-    dsl.stop_policy.mode = 'structure_based'
+    dsl.stop_policy.mode = 'structure_invalidated'
     dsl.stop_policy.priority = ['order_block', 'fvg']
     const { nodes } = dslToGraph(dsl)
     const sdNodes = nodes.filter(n => n.type === 'structureDefense')
     expect(sdNodes).toHaveLength(1)
     const data = sdNodes[0].data as Record<string, unknown>
     expect(data.structures).toEqual(['order_block', 'fvg'])
+    expect(data.minStructureScore).toBeUndefined()
+  })
+
+  it('creates no structure defense node for a fixed stop policy', () => {
+    resetIdCounter()
+    const { nodes } = dslToGraph(makeDSLV3({
+      stop_policy: { mode: 'fixed_pct', fallback_stop_pct: 0.05, priority: ['sweep_low'] },
+    }))
+    expect(nodes.filter(n => n.type === 'structureDefense')).toHaveLength(0)
   })
 
   it('sets schemaVersion to 3.0 in execution output', () => {

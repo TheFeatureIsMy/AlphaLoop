@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -601,10 +602,13 @@ def historical_scan(
                         "available": True,
                         "score": round(min(float(case_data.get("peak_anomaly_score", 0.0)) / 100.0, 1.0), 4),
                         "quality": 0.9,
+                        # Same `{"value": x}` shape the live scan writes, so every client decodes it.
                         "features": {
-                            k: round(float(v), 2)
+                            k: {"value": round(float(v), 2)}
                             for k, v in peak_features.items()
                             if isinstance(v, (int, float))
+                            and not isinstance(v, bool)
+                            and math.isfinite(float(v))
                         },
                     }
                 },

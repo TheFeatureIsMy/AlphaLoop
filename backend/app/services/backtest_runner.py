@@ -1,8 +1,11 @@
 """FreqtradeBacktestRunner — subprocess wrapper for freqtrade backtesting."""
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -25,18 +28,67 @@ _BASE_CONFIG = _USER_DATA_DIR / "config.json"
 _START_PY = _FREQTRADE_DIR / "start.py"
 
 
+def _optional_float(value: Any) -> float | None:
+    """Finite float for a field that may be missing, blank or non-numeric; None when unknown."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def _optional_int(value: Any) -> int | None:
+    """Integer for a field that may be missing, blank or non-numeric; None when unknown."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fraction_to_pct(value: Any) -> float | None:
+    """Freqtrade reports best/worst trade as a FRACTION; None when unreported."""
+    ratio = _optional_float(value)
+    return None if ratio is None else ratio * 100
+
+
+PROFIT_FACTOR_MEASURED = "measured"
+PROFIT_FACTOR_UNDEFINED_NO_LOSSES = "undefined_no_losses"
+PROFIT_FACTOR_UNREPORTED = "unreported"
+
+
+def _profit_factor_state(summary: dict[str, Any], value: float | None) -> str:
+    """Classify a profit factor so the UI never has to guess what a missing one means.
+
+    Zero gross loss makes the ratio undefined (shown as ∞); an export that never reported
+    one is simply unknown (shown as —). A fabricated 0.0 would read as a losing strategy.
+    """
+    if value is not None:
+        return PROFIT_FACTOR_MEASURED
+    wins = _optional_int(summary.get("wins"))
+    losses = _optional_int(summary.get("losses"))
+    if wins is not None and wins > 0 and losses == 0:
+        return PROFIT_FACTOR_UNDEFINED_NO_LOSSES
+    return PROFIT_FACTOR_UNREPORTED
+
+
 @dataclass
 class BacktestMetrics:
     total_return_pct: float = 0.0
     sharpe_ratio: float = 0.0
     max_drawdown_pct: float = 0.0
     win_rate: float = 0.0
-    profit_factor: float = 0.0
+    # None when the engine reported no ratio; profit_factor_state says why.
+    profit_factor: float | None = None
+    profit_factor_state: str = PROFIT_FACTOR_UNREPORTED
     total_trades: int = 0
-    absolute_profit: float = 0.0
+    absolute_profit: float | None = None
     avg_trade_duration: str = ""
-    best_trade_pct: float = 0.0
-    worst_trade_pct: float = 0.0
+    best_trade_pct: float | None = None
+    worst_trade_pct: float | None = None
 
 
 @dataclass
@@ -330,36 +382,68 @@ class FreqtradeBacktestRunner:
                 error_message="backtest succeeded but no result file found",
             )
 
-        strategy_data = raw.get("strategy", {})
-        strat_key = next(iter(strategy_data), None)
+        strategy_data = raw.get("strategy")
+        strat_key = next(iter(strategy_data), None) if isinstance(strategy_data, dict) else None
         if not strat_key:
-            strategy_data = raw.get("strategy_comparison", [{}])
-            if isinstance(strategy_data, list) and strategy_data:
-                s = strategy_data[0]
-                metrics = BacktestMetrics(
-                    total_return_pct=s.get("profit_total", 0) * 100,
-                    total_trades=s.get("trades", 0),
-                    win_rate=s.get("wins", 0) / max(s.get("trades", 1), 1),
-                    max_drawdown_pct=s.get("max_drawdown", 0) * 100,
-                    sharpe_ratio=s.get("sharpe", 0),
+            comparison = raw.get("strategy_comparison")
+            row = (
+                comparison[0]
+                if isinstance(comparison, list) and comparison and isinstance(comparison[0], dict)
+                else None
+            )
+            profit_total = _optional_float(row.get("profit_total")) if row else None
+            if profit_total is None:
+                # A document without a usable summary would otherwise persist every metric as
+                # zero and report the run as completed.
+                return BacktestResult(
+                    success=False,
+                    error_message="backtest result contains no strategy metrics",
+                    raw_result=raw,
                 )
-                return BacktestResult(success=True, metrics=metrics, raw_result=raw)
-            return BacktestResult(success=True, raw_result=raw)
+            trades = _optional_int(row.get("trades")) or 0
+            wins = _optional_int(row.get("wins")) or 0
+            profit_factor = _optional_float(row.get("profit_factor"))
+            metrics = BacktestMetrics(
+                total_return_pct=profit_total * 100,
+                total_trades=trades,
+                win_rate=(wins / trades * 100.0) if trades else 0.0,
+                # Freqtrade reports this ratio as a negative fraction; the primary
+                # branch stores an absolute magnitude, so normalise to keep
+                # BacktestRun.max_drawdown sign-invariant across both branches.
+                max_drawdown_pct=abs(_optional_float(row.get("max_drawdown")) or 0.0) * 100,
+                sharpe_ratio=_optional_float(row.get("sharpe")) or 0.0,
+                profit_factor=profit_factor,
+                profit_factor_state=_profit_factor_state(row, profit_factor),
+                absolute_profit=_optional_float(row.get("profit_total_abs")),
+                avg_trade_duration=str(row.get("holding_avg") or ""),
+                best_trade_pct=_fraction_to_pct(row.get("best_trade")),
+                worst_trade_pct=_fraction_to_pct(row.get("worst_trade")),
+            )
+            return BacktestResult(success=True, metrics=metrics, raw_result=raw)
 
         s = strategy_data[strat_key]
-        trades_list = s.get("trades", [])
-        closed, win_rate = self._closed_and_win_rate(s)
+        trades_list = s.get("trades", []) if isinstance(s, dict) else []
+        closed, win_rate = self._closed_and_win_rate(s) if isinstance(s, dict) else (0, 0.0)
+        profit_total = _optional_float(s.get("profit_total")) if isinstance(s, dict) else None
+        if profit_total is None:
+            return BacktestResult(
+                success=False,
+                error_message="backtest result contains no strategy metrics",
+                raw_result=raw,
+            )
+        profit_factor = _optional_float(s.get("profit_factor"))
         metrics = BacktestMetrics(
-            total_return_pct=float(s.get("profit_total") or 0) * 100,
-            sharpe_ratio=float(s.get("sharpe") or 0),
-            max_drawdown_pct=abs(float(s.get("max_drawdown") or 0)) * 100,
+            total_return_pct=profit_total * 100,
+            sharpe_ratio=_optional_float(s.get("sharpe")) or 0.0,
+            max_drawdown_pct=abs(_optional_float(s.get("max_drawdown")) or 0.0) * 100,
             win_rate=win_rate,
-            profit_factor=float(s.get("profit_factor") or 0),
+            profit_factor=profit_factor,
+            profit_factor_state=_profit_factor_state(s, profit_factor),
             total_trades=closed,
-            absolute_profit=float(s.get("profit_total_abs") or 0),
-            avg_trade_duration=s.get("holding_avg", "") or "",
-            best_trade_pct=float(s.get("best_trade") or 0) * 100,
-            worst_trade_pct=float(s.get("worst_trade") or 0) * 100,
+            absolute_profit=_optional_float(s.get("profit_total_abs")),
+            avg_trade_duration=str(s.get("holding_avg") or ""),
+            best_trade_pct=_fraction_to_pct(s.get("best_trade")),
+            worst_trade_pct=_fraction_to_pct(s.get("worst_trade")),
         )
 
         normalized_trades = [
@@ -399,7 +483,7 @@ class FreqtradeBacktestRunner:
 
     @staticmethod
     def _closed_and_win_rate(summary: dict[str, Any]) -> tuple[int, float]:
-        """Closed-trade count and win rate from a Freqtrade strategy summary.
+        """Closed-trade count and win rate (PERCENT, 0–100) from a Freqtrade strategy summary.
 
         Current exports use total_trades. Older exports used trade_count.
         """
@@ -408,7 +492,7 @@ class FreqtradeBacktestRunner:
             closed = summary.get("trade_count") or 0
         closed = int(closed or 0)
         wins = int(summary.get("wins") or 0)
-        win_rate = (wins / closed) if closed else 0.0
+        win_rate = (wins / closed * 100.0) if closed else 0.0
         return closed, win_rate
 
     @staticmethod
@@ -421,7 +505,13 @@ class FreqtradeBacktestRunner:
         close_price = float(t.get("close_rate", t.get("exit_price", 0.0)) or 0.0)
         quantity = float(t.get("amount", t.get("stake_amount", 0.0)) or 0.0)
         profit = float(t.get("profit_abs", t.get("profit_amount", 0.0)) or 0.0)
+        # Freqtrade reports the per-trade return as a FRACTION in `profit_ratio`, and its legacy
+        # `profit_pct` key is an alias of that same fraction rather than a percentage. Only
+        # `profit_ratio` is read, so TradeRow.profit_pct stays a percent like every other engine.
+        ratio = _optional_float(t.get("profit_ratio"))
+        profit_pct = None if ratio is None else round(ratio * 100.0, 6)
         duration = str(t.get("trade_duration", t.get("holding_avg", "")))
+        exit_reason = t.get("exit_reason")
         return {
             "open_time": open_time,
             "close_time": close_time,
@@ -431,7 +521,9 @@ class FreqtradeBacktestRunner:
             "close_price": close_price,
             "quantity": quantity,
             "profit": profit,
+            "profit_pct": profit_pct,
             "duration": duration,
+            "exit_reason": str(exit_reason) if exit_reason else None,
             "mtf_state": t.get("mtf_state"),
         }
 
@@ -442,7 +534,8 @@ class FreqtradeBacktestRunner:
         """Derive a per-trade equity curve from normalized trades.
 
         Each point = cumulative capital after closing that trade.
-        Drawdown = current equity minus running peak (<= 0).
+        Drawdown = (peak - equity) / peak as a POSITIVE FRACTION (0..1) — the same
+        unit UniverseBacktestService emits, so both engines agree.
         """
         curve: list[dict[str, Any]] = []
         equity = initial_capital
@@ -450,7 +543,7 @@ class FreqtradeBacktestRunner:
         for t in trades:
             equity += float(t.get("profit", 0.0))
             peak = max(peak, equity)
-            drawdown = equity - peak  # <= 0
+            drawdown = ((peak - equity) / peak) if peak > 0 else 0.0  # >= 0
             curve.append({
                 "timestamp": t.get("close_time", ""),
                 "equity": round(equity, 6),
@@ -466,6 +559,16 @@ class FreqtradeBacktestRunner:
 
 
 # ── MTF Guard Replay Engine ──────────────────────────────────────────
+def _run_coroutine(coro):
+    """Drive a coroutine to completion from synchronous replay code."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 @dataclass
 class MTFGuardReplayStats:
     """Accumulated counters from replaying MTF Guard over backtest trades."""
@@ -475,6 +578,8 @@ class MTFGuardReplayStats:
     reclaim_confirmed_count: int = 0
     invalidated_count: int = 0
     false_breakout_avoided_count: int = 0
+    measured_trades: int = 0
+    unmeasured_trades: int = 0
     pnl_delta: float = 0.0
     max_drawdown_delta: float = 0.0
     replay_events: list[dict[str, Any]] = field(default_factory=list)
@@ -554,53 +659,30 @@ class MTFGuardReplayEngine:
 
         for idx, trade in enumerate(trades):
             open_rate = trade.get("open_rate", trade.get("entry_price", 0.0))
-            close_rate = trade.get("close_rate", trade.get("exit_price", 0.0))
             trade_pnl = trade.get("profit_abs", trade.get("profit_amount", 0.0))
             is_loss = (trade_pnl < 0) if trade_pnl else False
 
             fast_df: pd.DataFrame | None = None
             slow_df: pd.DataFrame | None = None
-            if real_bars is not None and len(real_bars) >= 6:
-                open_dt = trade.get("open_date") or trade.get("open_time")
-                sliced = real_bars
-                if open_dt is not None:
-                    try:
-                        ts = pd.to_datetime(open_dt, utc=True)
-                        cand_slice = real_bars.loc[real_bars.index <= ts]
-                        if len(cand_slice) >= 6:
-                            sliced = cand_slice
-                    except Exception:
-                        pass
-                fast_df = sliced.tail(12).reset_index(drop=True)
-                slow_df = sliced.tail(24).iloc[::4].reset_index(drop=True)
-                if len(slow_df) < 2:
-                    slow_df = sliced.tail(4).reset_index(drop=True)
+            open_dt = trade.get("open_date") or trade.get("open_time")
+            if real_bars is not None and open_dt is not None:
+                try:
+                    ts = pd.to_datetime(open_dt, utc=True)
+                    cand_slice = real_bars.loc[real_bars.index <= ts]
+                except Exception:
+                    cand_slice = real_bars.iloc[0:0]
+                if len(cand_slice) >= 6:
+                    fast_df = cand_slice.tail(12).reset_index(drop=True)
+                    slow_df = cand_slice.tail(24).iloc[::4].reset_index(drop=True)
+                    if len(slow_df) < 2:
+                        slow_df = cand_slice.tail(4).reset_index(drop=True)
 
             if fast_df is None or slow_df is None:
-                # Fallback candle construction when historical OHLCV bars are unavailable
-                fast_df = pd.DataFrame([{
-                    "open": open_rate,
-                    "high": max(open_rate, close_rate) * 1.001,
-                    "low": min(open_rate, close_rate) * 0.999,
-                    "close": open_rate,
-                    "volume": 100,
-                }])
-                slow_df = pd.DataFrame([
-                    {
-                        "open": open_rate * 0.998,
-                        "high": open_rate * 1.005,
-                        "low": open_rate * 0.995,
-                        "close": open_rate * 1.001,
-                        "volume": 1000,
-                    },
-                    {
-                        "open": open_rate * 1.001,
-                        "high": open_rate * 1.006,
-                        "low": open_rate * 0.994,
-                        "close": open_rate,
-                        "volume": 1000,
-                    },
-                ])
+                # Bars after the entry would be a look-ahead, and candles invented from the
+                # entry price can never violate the zone derived from that same price, so a
+                # trade without real pre-entry bars is unmeasured rather than a clean pass.
+                stats.unmeasured_trades += 1
+                continue
 
             # Derive zone from trade price if not explicitly provided
             effective_zone_top = zone_top if zone_top > 0 else open_rate * 1.002
@@ -614,12 +696,13 @@ class MTFGuardReplayEngine:
                 "status": "active",
             }
 
-            result = self._guard.evaluate(
+            result = _run_coroutine(self._guard.evaluate(
                 fast_tf_data=fast_df,
                 slow_tf_data=slow_df,
                 source_structure=source_structure,
                 config=config,
-            )
+            ))
+            stats.measured_trades += 1
 
             guard_state = result.get("guard_state", "watching")
             action = result.get("action", "allow")

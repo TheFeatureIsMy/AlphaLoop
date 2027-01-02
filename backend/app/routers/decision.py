@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import settings
-from app.domain.dsl import AccountRiskPolicy
 from app.schemas.decision import RiskStateResponse, KillSwitchRequest
+from app.security.deps import get_current_tenant_id, parse_tenant_int
 from app.services.account_risk_firewall import AccountRiskFirewall
 from app.services.heartbeat_monitor import HeartbeatMonitor
 from app.services.runtime_redis_store import RuntimeRedisStore
@@ -26,10 +26,8 @@ def _get_store() -> RuntimeRedisStore:
 def _get_firewall() -> AccountRiskFirewall:
     global _firewall
     if _firewall is None:
-        _firewall = AccountRiskFirewall(
-            policy=AccountRiskPolicy(),
-            redis_store=_get_store(),
-        )
+        # No explicit policy: `check()` resolves the tenant's configured rules.
+        _firewall = AccountRiskFirewall(redis_store=_get_store())
     return _firewall
 
 
@@ -50,23 +48,29 @@ async def get_snapshot(strategy_id: str, symbol: str, timeframe: str):
 
 
 @router.get("/risk-state/{account_id}", response_model=RiskStateResponse)
-async def get_risk_state(account_id: str):
+async def get_risk_state(account_id: str, tenant_raw: str | None = Depends(get_current_tenant_id)):
     firewall = _get_firewall()
-    state = await firewall.check(account_id)
+    state = await firewall.check(account_id, tenant_id=parse_tenant_int(tenant_raw))
     return RiskStateResponse(
         allowed=state.allowed, decision=state.decision,
         reason_code=state.reason_code, daily_pnl=state.daily_pnl,
         weekly_pnl=state.weekly_pnl, consecutive_losses=state.consecutive_losses,
+        equity=state.equity,
     )
 
 
 @router.post("/kill-switch/{account_id}")
-async def toggle_kill_switch(account_id: str, body: KillSwitchRequest):
+async def toggle_kill_switch(
+    account_id: str,
+    body: KillSwitchRequest,
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     firewall = _get_firewall()
+    tenant_id = parse_tenant_int(tenant_raw)
     if body.activate:
-        await firewall.activate_kill_switch(account_id)
+        await firewall.activate_kill_switch(account_id, tenant_id=tenant_id)
         return {"status": "kill_switch_activated"}
-    await firewall.reset_daily(account_id)
+    await firewall.deactivate_kill_switch(account_id, tenant_id=tenant_id)
     return {"status": "kill_switch_deactivated"}
 
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -16,7 +16,7 @@ import { SymbolIcon } from "@/components/shell/SymbolIcon";
 import { VoltButton } from "@/components/shell/VoltButton";
 import { VoltCard } from "@/components/shell/VoltCard";
 import { useActiveContext } from "@/lib/activeContext";
-import { formatPrice } from "@/lib/format";
+import { formatAmount, formatPrice, formatSignedCurrency, formatSignedPct, signedTone } from "@/lib/format";
 import { useToast } from "@/lib/toast";
 import {
   useCaptureEquitySnapshot,
@@ -104,7 +104,7 @@ export function TradeReviewModal({
       maxWidth="max-w-[540px]"
       eyebrow="TRADE REVIEW · 交易复盘批注"
       title={`复盘批注 · ${trade.symbol}`}
-      subtitle={`盈亏 ${trade.pnl_usd >= 0 ? "+" : ""}$${trade.pnl_usd.toFixed(2)} (${trade.pnl_pct >= 0 ? "+" : ""}${trade.pnl_pct.toFixed(2)}%)`}
+      subtitle={`盈亏 ${formatSignedCurrency(trade.pnl_usd)} (${formatSignedPct(trade.pnl_pct)})`}
       footer={
         <>
           <VoltButton variant="secondary" onClick={onClose}>
@@ -212,6 +212,8 @@ export function TradeReviewModal({
 export function CorrelationMatrixCard() {
   const { data: overview } = useJournalOverview("all");
   const corr = overview?.correlation;
+  // An empty pair list only means "no correlated positions" when a matrix was computed.
+  const corrMeasured = corr != null && corr.measured !== false && corr.matrix.length >= 2;
 
   return (
     <VoltCard className="p-5">
@@ -219,7 +221,7 @@ export function CorrelationMatrixCard() {
         <div>
           <div className="font-display text-[13.5px] font-bold text-text">持仓相关性风控矩阵 (30D)</div>
           <div className="text-[11.5px] text-text-3">
-            实时监测在跑持仓的收益相关性，识别隐性同向重仓（警戒阈值 |ρ| ≥ {(corr?.threshold ?? 0.75).toFixed(2)}）
+            实时监测在跑持仓的收益相关性，识别隐性同向重仓（警戒阈值 |ρ| ≥ {corr?.threshold != null ? corr.threshold.toFixed(2) : "—"}）
           </div>
         </div>
         <Activity className="size-4 shrink-0 text-accent-text" />
@@ -238,9 +240,13 @@ export function CorrelationMatrixCard() {
         </div>
       )}
 
-      {!corr || corr.symbols.length < 2 ? (
+      {!corrMeasured ? (
         <div className="rounded-xl border border-dashed border-border p-5 text-center text-[12px] text-text-3">
-          当前在跑持仓少于 2 只，无需计算相关性矩阵；开仓多只标的时将自动生成 30D 相关性热图。
+          {corr == null
+            ? "相关性矩阵暂不可用。"
+            : corr.state === "data_source_unavailable"
+              ? "在跑持仓的 30 日行情不足，无法计算相关性；缺少数据不代表持仓之间没有相关性。"
+              : "当前在跑持仓少于 2 只，无需计算相关性矩阵；开仓多只标的时将自动生成 30D 相关性热图。"}
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -289,15 +295,43 @@ export function CorrelationMatrixCard() {
   );
 }
 
-function EquitySvgChart({
-  points,
-}: {
-  points: Array<{ date: string; total_equity_usd: number }>;
-}) {
+type EquityPoint = {
+  date: string;
+  total_equity_usd: number;
+  daily_pnl_usd?: number | null;
+  daily_return_pct?: number | null;
+};
+
+const EQ_W = 640;
+const EQ_H = 160;
+const EQ_PAD = 16;
+
+const usd = (v: number) =>
+  `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function EquitySvgChart({ points }: { points: EquityPoint[] }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
   if (points.length === 0) {
     return (
       <div className="flex h-44 items-center justify-center rounded-xl border border-dashed border-border text-[12px] text-text-3">
-        暂无每日净值快照，点击右上角「立即快照净值」记录今日账户净值
+        暂无每日净值快照，点击「立即快照净值」记录今日账户净值
+      </div>
+    );
+  }
+  // A single snapshot is not a curve. Rendering a lone dot inside a 220px void implies a
+  // trend that was never measured, so state what exists and what is still missing.
+  if (points.length === 1) {
+    const only = points[0];
+    return (
+      <div className="flex h-44 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border px-4 text-center">
+        <div className="font-mono text-[11.5px] text-text-2">
+          {only.date} · {usd(only.total_equity_usd)}
+        </div>
+        <div className="text-[12px] text-text-3">
+          仅有 1 个净值快照，至少需要 2 个才能绘制曲线；净值按天记录，明日再快照一次即可。
+        </div>
       </div>
     );
   }
@@ -305,35 +339,115 @@ function EquitySvgChart({
   const minV = Math.min(...vals);
   const maxV = Math.max(...vals);
   const span = Math.max(1, maxV - minV);
-  const W = 640;
-  const H = 160;
-  const pad = 16;
   const coords = points.map((p, i) => {
-    const x =
-      points.length === 1
-        ? W / 2
-        : pad + (i / (points.length - 1)) * (W - pad * 2);
-    const y = H - pad - ((p.total_equity_usd - minV) / span) * (H - pad * 2);
+    const x = EQ_PAD + (i / (points.length - 1)) * (EQ_W - EQ_PAD * 2);
+    const y = EQ_H - EQ_PAD - ((p.total_equity_usd - minV) / span) * (EQ_H - EQ_PAD * 2);
     return { x, y, ...p };
   });
   const pathD = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
-  const areaD = `${pathD} L${coords[coords.length - 1].x.toFixed(1)},${H - pad} L${coords[0].x.toFixed(1)},${H - pad} Z`;
+  const areaD = `${pathD} L${coords[coords.length - 1].x.toFixed(1)},${EQ_H - EQ_PAD} L${coords[0].x.toFixed(1)},${EQ_H - EQ_PAD} Z`;
+  const activeIdx = hoverIdx != null && hoverIdx < coords.length ? hoverIdx : null;
+  const active = activeIdx != null ? coords[activeIdx] : null;
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+
+  const pick = (clientX: number) => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const x = ((clientX - rect.left) / rect.width) * EQ_W;
+    let best = 0;
+    for (let i = 1; i < coords.length; i += 1) {
+      if (Math.abs(coords[i].x - x) < Math.abs(coords[best].x - x)) best = i;
+    }
+    setHoverIdx(best);
+  };
+
+  const step = (delta: number) => {
+    setHoverIdx((prev) => {
+      const from = prev ?? (delta > 0 ? -1 : coords.length);
+      return Math.min(coords.length - 1, Math.max(0, from + delta));
+    });
+  };
+
+  const dailyTone =
+    active?.daily_pnl_usd != null ? signedTone(active.daily_pnl_usd) : "flat";
 
   return (
     <div className="w-full overflow-hidden rounded-xl border border-border bg-surface/50 p-3">
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-40 w-full">
-        <defs>
-          <linearGradient id="v3EqGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.32" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
-        <path d={areaD} fill="url(#v3EqGrad)" />
-        <path d={pathD} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" />
-        {coords.map((c) => (
-          <circle key={c.date} cx={c.x} cy={c.y} r="3" fill="var(--accent)" />
-        ))}
-      </svg>
+      <div className="relative">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${EQ_W} ${EQ_H}`}
+          className="h-40 w-full touch-pan-y focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          role="img"
+          tabIndex={0}
+          aria-label={`净值曲线：${points.length} 个快照，${first.date} 至 ${last.date}，区间 ${usd(minV)} 至 ${usd(maxV)}`}
+          onPointerMove={(e) => pick(e.clientX)}
+          onPointerDown={(e) => pick(e.clientX)}
+          onPointerLeave={() => setHoverIdx(null)}
+          onFocus={() => setHoverIdx((prev) => prev ?? coords.length - 1)}
+          onBlur={() => setHoverIdx(null)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              step(-1);
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              step(1);
+            }
+          }}
+        >
+          <defs>
+            <linearGradient id="v3EqGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+          <path d={areaD} fill="url(#v3EqGrad)" />
+          <path d={pathD} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" />
+          {active && (
+            <line
+              x1={active.x}
+              x2={active.x}
+              y1={EQ_PAD}
+              y2={EQ_H - EQ_PAD}
+              stroke="var(--text-3)"
+              strokeOpacity="0.6"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+          )}
+          {coords.map((c, i) => (
+            <circle
+              key={`${c.date}-${i}`}
+              cx={c.x}
+              cy={c.y}
+              r={i === activeIdx ? 4.5 : 3}
+              fill="var(--accent)"
+            />
+          ))}
+        </svg>
+        {active && (
+          <div
+            className="pointer-events-none absolute top-1 z-10 min-w-[152px] rounded-lg border border-border bg-card/95 px-2.5 py-1.5 font-mono text-[11px] shadow-card"
+            style={{ left: `clamp(0px, calc(${(active.x / EQ_W) * 100}% - 76px), calc(100% - 152px))` }}
+          >
+            <div className="text-text-3">{active.date}</div>
+            <div className="tnum font-semibold text-text">{usd(active.total_equity_usd)}</div>
+            {active.daily_pnl_usd != null && (
+              <div
+                className={cn(
+                  "tnum",
+                  dailyTone === "bull" ? "text-bull" : dailyTone === "bear" ? "text-bear" : "text-text-2"
+                )}
+              >
+                当日 {formatSignedCurrency(active.daily_pnl_usd)}
+                {active.daily_return_pct != null ? ` · ${formatSignedPct(active.daily_return_pct)}` : ""}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
       <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-text-3">
         <span>{points[0]?.date}</span>
         <span>
@@ -359,12 +473,10 @@ export function TradeReviewPanel({
 }) {
   const { accountMode } = useActiveContext();
   const { notify } = useToast();
-  const [modeFilter, setModeFilter] = useState<"all" | "paper" | "broker_demo" | "live">(() =>
-    accountMode === "paper" ? "paper" : "all"
-  );
+  const [modeFilter, setModeFilter] = useState<"all" | "paper" | "broker_demo" | "live">(() => accountMode);
 
   useEffect(() => {
-    setModeFilter(accountMode === "paper" ? "paper" : accountMode === "live" ? "live" : "all");
+    setModeFilter(accountMode);
   }, [accountMode]);
 
   const { data: overview, isLoading } = useJournalOverview(modeFilter);
@@ -372,6 +484,14 @@ export function TradeReviewPanel({
   const [editingTrade, setEditingTrade] = useState<JournalOverviewResponse["trades"][number] | null>(null);
 
   const sum = overview?.summary;
+  // A figure the ledger never measured stays unknown instead of reading as a measured zero.
+  const sumTotalEquity = sum != null && sum.total_equity_known !== false ? sum.total_equity_usd : null;
+  const sumDailyPnl = sum != null && sum.daily_pnl_known !== false ? sum.daily_pnl_usd : null;
+  // The ledger reports a drawdown as a non-negative magnitude; every other surface prints one as
+  // a loss, so the sign is applied here and the tone follows the signed value.
+  const sumDrawdown = sum != null && sum.drawdown_known !== false ? -Math.abs(sum.drawdown_pct) : null;
+  const sumRealizedPnl =
+    sum != null && sum.total_realized_pnl_known !== false ? sum.total_realized_pnl_usd : null;
 
   return (
     <div className="w-full space-y-4 px-5 py-4 xl:px-7 2xl:px-8">
@@ -401,6 +521,7 @@ export function TradeReviewPanel({
                 [
                   { id: "all", label: "全部域" },
                   { id: "paper", label: "模拟账本" },
+                  { id: "broker_demo", label: "券商模拟" },
                   { id: "live", label: "实盘" },
                 ] as const
               ).map((m) => (
@@ -454,21 +575,45 @@ export function TradeReviewPanel({
                   <div className="mt-0.5 flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-text-3">
                     <span>
                       统一净值{" "}
-                      <strong className="tnum text-text">
-                        ${(sum?.total_equity_usd ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      <strong className={cn("tnum", sumTotalEquity == null ? "text-text-3" : "text-text")}>
+                        {sumTotalEquity == null
+                          ? "—"
+                          : `$${sumTotalEquity.toLocaleString(undefined, { maximumFractionDigits: 2 })}`}
                       </strong>
                     </span>
                     <span>·</span>
                     <span>
                       当日{" "}
-                      <strong className={cn("tnum", (sum?.daily_pnl_usd ?? 0) >= 0 ? "text-bull" : "text-bear")}>
-                        {(sum?.daily_pnl_usd ?? 0) >= 0 ? "+" : ""}$
-                        {(sum?.daily_pnl_usd ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      <strong
+                        className={cn(
+                          "tnum",
+                          sumDailyPnl == null
+                            ? "text-text-3"
+                            : signedTone(sumDailyPnl) === "bull"
+                              ? "text-bull"
+                              : signedTone(sumDailyPnl) === "bear"
+                                ? "text-bear"
+                                : "text-text-2"
+                        )}
+                      >
+                        {sumDailyPnl == null ? "—" : formatSignedCurrency(sumDailyPnl)}
                       </strong>
                     </span>
                     <span>·</span>
                     <span>
-                      回撤 <strong className="tnum text-bear">{(sum?.drawdown_pct ?? 0).toFixed(2)}%</strong>
+                      回撤{" "}
+                      <strong
+                        className={cn(
+                          "tnum",
+                          sumDrawdown == null
+                            ? "text-text-3"
+                            : signedTone(sumDrawdown) === "bear"
+                              ? "text-bear"
+                              : "text-text-2"
+                        )}
+                      >
+                        {sumDrawdown == null ? "—" : formatSignedPct(sumDrawdown, 2)}
+                      </strong>
                     </span>
                   </div>
                 </div>
@@ -494,8 +639,21 @@ export function TradeReviewPanel({
                   <div className="font-display text-[14px] font-bold text-text">日历盈亏热力图</div>
                   <div className="text-[11.5px] text-text-3">按结算日聚合净盈亏，快速定位连亏与爆发日</div>
                 </div>
-                <div className="tnum font-mono text-[11.5px] text-text-2">
-                  胜率 <strong className="text-accent-text">{(sum?.win_rate_pct ?? 0).toFixed(1)}%</strong> ({sum?.closed_trades ?? 0} 笔)
+                <div className="tnum shrink-0 whitespace-nowrap font-mono text-[11.5px] text-text-2">
+                  胜率{" "}
+                  <strong
+                    className={sum == null || sum.closed_trades === 0 ? "text-text-3" : "text-accent-text"}
+                    title={
+                      sum == null
+                        ? "复盘汇总不可用，胜率未知"
+                        : sum.closed_trades === 0
+                        ? "还没有已平仓交易，胜率无定义"
+                        : undefined
+                    }
+                  >
+                    {sum == null || sum.closed_trades === 0 ? "—" : `${sum.win_rate_pct.toFixed(1)}%`}
+                  </strong>{" "}
+                  ({sum?.closed_trades ?? 0} 笔)
                 </div>
               </div>
               {(overview?.calendar_pnl ?? []).length === 0 ? (
@@ -505,7 +663,10 @@ export function TradeReviewPanel({
               ) : (
                 <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                   {(overview?.calendar_pnl ?? []).slice(-16).map((day) => {
-                    const pos = day.pnl_usd >= 0;
+                    // A day that made nothing is flat, never a gain, and a sub-dollar day keeps its
+                    // measured magnitude: rounding it into "$0" would claim the day made nothing.
+                    const pos = day.pnl_usd > 0;
+                    const neg = day.pnl_usd < 0;
                     return (
                       <div
                         key={day.date}
@@ -513,12 +674,14 @@ export function TradeReviewPanel({
                           "rounded-xl border px-2.5 py-2 font-mono",
                           pos
                             ? "border-bull/35 bg-bull-soft/60 text-bull"
-                            : "border-bear/35 bg-bear-soft/60 text-bear"
+                            : neg
+                              ? "border-bear/35 bg-bear-soft/60 text-bear"
+                              : "border-border bg-surface text-text-2"
                         )}
                       >
                         <div className="text-[10px] opacity-80">{day.date.slice(5)}</div>
                         <div className="tnum mt-0.5 text-[12.5px] font-bold">
-                          {pos ? "+" : ""}${day.pnl_usd.toFixed(0)}
+                          {`${pos ? "+" : ""}${formatAmount(day.pnl_usd, "$", 0)}`}
                         </div>
                         <div className="text-[10px] opacity-75">
                           {day.wins}/{day.trades} 胜
@@ -545,7 +708,7 @@ export function TradeReviewPanel({
               </div>
               <Link
                 to="/research?tab=signals"
-                className="inline-flex items-center gap-1 font-mono text-[11.5px] text-accent-text hover:underline"
+                className="inline-flex min-h-[24px] items-center gap-1 font-mono text-[11.5px] text-accent-text hover:underline"
               >
                 前往深度投研 · 信号池 <ArrowUpRight className="size-3.5" />
               </Link>
@@ -556,8 +719,8 @@ export function TradeReviewPanel({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left font-mono text-[11.5px]">
-                  <thead className="border-b border-border text-[10.5px] uppercase text-text-3">
+                <table className="w-full min-w-[620px] text-left font-mono text-[11.5px]">
+                  <thead className="whitespace-nowrap border-b border-border text-[10.5px] uppercase text-text-3">
                     <tr>
                       <th className="py-2 pr-2">来源</th>
                       <th className="px-2 py-2 text-right">笔数</th>
@@ -574,24 +737,39 @@ export function TradeReviewPanel({
                         <td className="tnum px-2 py-2 text-right text-text-2">{s.trades}</td>
                         <td className="tnum px-2 py-2 text-right text-text">{s.win_rate_pct.toFixed(1)}%</td>
                         <td className="tnum px-2 py-2 text-right text-text-3">
-                          <span className="text-bull">+${s.avg_win_usd.toFixed(0)}</span> /{" "}
-                          <span className="text-bear">-${Math.abs(s.avg_loss_usd).toFixed(0)}</span>
+                          <span className="text-bull">
+                            {s.avg_win_known === false ? "—" : `+$${formatAmount(s.avg_win_usd, "", 0)}`}
+                          </span>{" "}
+                          /{" "}
+                          <span className="text-bear">
+                            {s.avg_loss_known === false
+                              ? "—"
+                              : `-$${formatAmount(Math.abs(s.avg_loss_usd), "", 0)}`}
+                          </span>
                         </td>
                         <td
                           className={cn(
                             "tnum px-2 py-2 text-right font-semibold",
-                            s.expectancy_usd >= 0 ? "text-bull" : "text-bear"
+                            signedTone(s.expectancy_usd) === "bull"
+                              ? "text-bull"
+                              : signedTone(s.expectancy_usd) === "bear"
+                                ? "text-bear"
+                                : "text-text-2"
                           )}
                         >
-                          {s.expectancy_usd >= 0 ? "+" : ""}${s.expectancy_usd.toFixed(2)}
+                          {formatSignedCurrency(s.expectancy_usd)}
                         </td>
                         <td
                           className={cn(
                             "tnum py-2 pl-2 text-right font-bold",
-                            s.total_pnl_usd >= 0 ? "text-bull" : "text-bear"
+                            signedTone(s.total_pnl_usd) === "bull"
+                              ? "text-bull"
+                              : signedTone(s.total_pnl_usd) === "bear"
+                                ? "text-bear"
+                                : "text-text-2"
                           )}
                         >
-                          {s.total_pnl_usd >= 0 ? "+" : ""}${s.total_pnl_usd.toFixed(2)}
+                          {formatSignedCurrency(s.total_pnl_usd)}
                         </td>
                       </tr>
                     ))}
@@ -609,9 +787,19 @@ export function TradeReviewPanel({
               </div>
               <span className="font-mono text-[11px] text-text-3">
                 已实现累计{" "}
-                <strong className={cn("tnum", (sum?.total_realized_pnl_usd ?? 0) >= 0 ? "text-bull" : "text-bear")}>
-                  {(sum?.total_realized_pnl_usd ?? 0) >= 0 ? "+" : ""}$
-                  {(sum?.total_realized_pnl_usd ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                <strong
+                  className={cn(
+                    "tnum",
+                    sumRealizedPnl == null
+                      ? "text-text-3"
+                      : signedTone(sumRealizedPnl) === "bull"
+                        ? "text-bull"
+                        : signedTone(sumRealizedPnl) === "bear"
+                          ? "text-bear"
+                          : "text-text-2"
+                  )}
+                >
+                  {sumRealizedPnl == null ? "—" : formatSignedCurrency(sumRealizedPnl)}
                 </strong>
               </span>
             </div>
@@ -626,8 +814,8 @@ export function TradeReviewPanel({
               />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-[12px]">
-                  <thead className="border-b border-border bg-surface/50 font-mono text-[10.5px] uppercase text-text-3">
+                <table className="w-full min-w-[820px] text-left text-[12px]">
+                  <thead className="whitespace-nowrap border-b border-border bg-surface/50 font-mono text-[10.5px] uppercase text-text-3">
                     <tr>
                       <th className="px-4 py-2.5">标的</th>
                       <th className="px-2 py-2.5">账户 / 方向</th>
@@ -657,9 +845,17 @@ export function TradeReviewPanel({
                           {t.exit_price != null ? formatPrice(t.exit_price, t.symbol) : "—"}
                         </td>
                         <td className="tnum px-2 py-2.5 text-right font-mono">
-                          <div className={cn("font-bold", t.pnl_usd >= 0 ? "text-bull" : "text-bear")}>
-                            {t.pnl_usd >= 0 ? "+" : ""}${t.pnl_usd.toFixed(2)} ({t.pnl_pct >= 0 ? "+" : ""}
-                            {t.pnl_pct.toFixed(2)}%)
+                          <div
+                            className={cn(
+                              "font-bold",
+                              signedTone(t.pnl_usd) === "bull"
+                                ? "text-bull"
+                                : signedTone(t.pnl_usd) === "bear"
+                                  ? "text-bear"
+                                  : "text-text-2"
+                            )}
+                          >
+                            {formatSignedCurrency(t.pnl_usd)} ({formatSignedPct(t.pnl_pct)})
                           </div>
                           {t.r_multiple != null && (
                             <div className="text-[10.5px] text-text-3">{t.r_multiple.toFixed(2)}R</div>

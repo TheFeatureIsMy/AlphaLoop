@@ -75,11 +75,42 @@ class TestFailureClusteringReal:
         assert result["total_loss_trades"] == 0
         assert result["clusters"] == []
 
+    @pytest.mark.asyncio
+    async def test_summary_reports_leveraged_loss_in_percent(self, session: Session):
+        """ExecutionTrade.profit_pct stores freqtrade's profit_ratio, so a -135% leveraged loss
+        must be reported as -135.0. A magnitude test left it in ratio units and reported -1.35."""
+        now = _utcnow()
+        session.add(ExecutionTrade(
+            latest_ledger_event_id=uuid.uuid4(),
+            source_system="freqtrade",
+            source_trade_id="ft-leveraged",
+            exchange="binance", symbol="BTC/USDT", side="long",
+            profit_abs=-135.0, profit_pct=-1.35,
+            status="closed",
+            opened_at=now - timedelta(hours=2),
+            closed_at=now - timedelta(hours=1),
+            last_synced_at=now,
+        ))
+        session.commit()
+
+        svc = FailureClusteringService()
+        result = await svc.get_summary()
+
+        assert result["state"] == "healthy"
+        assert any(
+            c["avg_loss_pct"] == pytest.approx(-135.0, abs=1e-6)
+            for c in result["clusters"]
+        ), result["clusters"]
+        assert not any(
+            c["avg_loss_pct"] == pytest.approx(-1.35, abs=1e-6)
+            for c in result["clusters"]
+        ), result["clusters"]
+
     def test_cluster_failures_labels_correctly(self):
         trades = [
-            {"trade_id": "t1", "profit_pct": -0.04},
-            {"trade_id": "t2", "profit_pct": -0.02},
-            {"trade_id": "t3", "profit_pct": -0.06},
+            {"trade_id": "t1", "profit_pct": -0.04, "profit_abs": -40.0},
+            {"trade_id": "t2", "profit_pct": -0.02, "profit_abs": -20.0},
+            {"trade_id": "t3", "profit_pct": -0.06, "profit_abs": -60.0},
         ]
         labels = {
             "t1": ["stop_too_close_to_liquidity_pool"],
@@ -91,6 +122,10 @@ class TestFailureClusteringReal:
         names = {c.cluster_name for c in clusters}
         assert "stop_too_close_to_liquidity_pool" in names
         assert "failed_due_to_news_shock" in names
+        by_name = {c.cluster_name: c for c in clusters}
+        # C1: total_loss is dollars, not the summed percentages (-0.06 / -0.06).
+        assert by_name["stop_too_close_to_liquidity_pool"].total_loss == pytest.approx(-60.0, abs=1e-6)
+        assert by_name["failed_due_to_news_shock"].total_loss == pytest.approx(-60.0, abs=1e-6)
 
     @pytest.mark.asyncio
     async def test_summary_reads_v3_paper_positions_and_isolates_tenant(self, session: Session):

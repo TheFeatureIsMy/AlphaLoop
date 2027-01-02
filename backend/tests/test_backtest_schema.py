@@ -46,3 +46,27 @@ def test_backtest_run_response_extracts_equity_and_trades_from_result():
     assert run.equity_curve[0].equity == 10000
     assert len(run.trades) == 1
     assert run.trades[0].profit == 50.0
+
+
+def test_backtest_run_response_exposes_sharpe_state_from_metrics():
+    run = BacktestRunResponse(
+        id=1, strategy_id=1, status="completed",
+        start_date="20240101", end_date="20240601", initial_capital=10000,
+        sharpe_ratio=0.0,
+        result={"metrics": {"sharpe_ratio": 0.0, "sharpe_state": "undefined_zero_variance"}},
+    )
+    assert run.sharpe_state == "undefined_zero_variance"
+    # The numeric key keeps its type: a native client decoding `sharpe_ratio` must not break.
+    assert run.sharpe_ratio == 0.0
+    assert isinstance(run.sharpe_ratio, float)
+
+
+def test_backtest_run_response_leaves_sharpe_state_absent_for_older_runs():
+    run = BacktestRunResponse(
+        id=1, strategy_id=1, status="completed",
+        start_date="20240101", end_date="20240601", initial_capital=10000,
+        sharpe_ratio=1.2,
+        result={"metrics": {"sharpe_ratio": 1.2}},
+    )
+    assert run.sharpe_state is None
+    assert run.sharpe_ratio == 1.2

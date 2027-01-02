@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
+from statistics import pstdev
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -19,6 +21,9 @@ from app.services.backtest_runner import (
     FreqtradeBacktestRunner,
     BacktestResult,
     MTFGuardReplayEngine,
+    PROFIT_FACTOR_MEASURED,
+    PROFIT_FACTOR_UNDEFINED_NO_LOSSES,
+    PROFIT_FACTOR_UNREPORTED,
 )
 from app.services.strategy_transition import apply_backtest_success_status
 from app.workers.handlers import CommandHandler
@@ -28,6 +33,73 @@ logger = logging.getLogger(__name__)
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# Persisted convention for BacktestRun.win_rate / result.metrics.win_rate: PERCENT (0–100).
+WIN_RATE_UNIT = "percent"
+
+# Persisted convention for BacktestRun.result.metrics.sharpe_state, mirroring profit_factor_state:
+# the numeric sharpe_ratio stays in place, this says whether it is a measurement.
+SHARPE_MEASURED = "measured"
+SHARPE_UNDEFINED_INSUFFICIENT_SAMPLES = "undefined_insufficient_samples"
+SHARPE_UNDEFINED_ZERO_VARIANCE = "undefined_zero_variance"
+SHARPE_UNREPORTED = "unreported"
+
+
+def _is_finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _universe_sharpe_state(raw_value: Any, equity_curve: list[dict[str, Any]]) -> str:
+    """Universe engine branches: fewer than 3 equity points or zero return dispersion leave the ratio undefined."""
+    if not _is_finite_number(raw_value):
+        return SHARPE_UNREPORTED
+    eq = [float(p.get("equity") or 0.0) for p in equity_curve]
+    if len(eq) < 3:
+        return SHARPE_UNDEFINED_INSUFFICIENT_SAMPLES
+    rets = [(b - a) / max(a, 1e-6) for a, b in zip(eq, eq[1:])]
+    if pstdev(rets) <= 1e-9:
+        return SHARPE_UNDEFINED_ZERO_VARIANCE
+    return SHARPE_MEASURED
+
+
+def _freqtrade_sharpe_state(result: BacktestResult) -> str:
+    """Classify from the engine document: the runner coerces an absent ratio to 0.0, which would
+    otherwise be indistinguishable from a measured zero."""
+    raw = result.raw_result if isinstance(result.raw_result, dict) else {}
+    strategy = raw.get("strategy")
+    summary: dict[str, Any] | None = None
+    if isinstance(strategy, dict) and strategy:
+        first = strategy[next(iter(strategy))]
+        if isinstance(first, dict):
+            summary = first
+    if summary is None:
+        comparison = raw.get("strategy_comparison")
+        if isinstance(comparison, list) and comparison and isinstance(comparison[0], dict):
+            summary = comparison[0]
+    if not _is_finite_number(summary.get("sharpe") if summary else None):
+        return SHARPE_UNREPORTED
+    if int(result.metrics.total_trades or 0) <= 0 and not result.trades:
+        return SHARPE_UNDEFINED_INSUFFICIENT_SAMPLES
+    return SHARPE_MEASURED
+
+
+def normalize_win_rate_pct(raw: object) -> float:
+    """Coerce an engine-reported win rate to the persisted PERCENT convention.
+
+    Documented rule: values are NEVER rescaled. A fraction cannot be told apart
+    from a genuine 0.5% / 1.0% win rate, so ambiguous values prefer the new
+    percent convention (both engines now emit percent). Legacy rows written by
+    FreqtradeBacktestRunner before this change hold a fraction and need a
+    one-off x100 backfill.
+    """
+    try:
+        val = float(raw or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if val != val:  # NaN
+        return 0.0
+    return round(min(max(val, 0.0), 100.0), 4)
 
 
 class StartBacktestHandler(CommandHandler):
@@ -109,6 +181,7 @@ class StartBacktestHandler(CommandHandler):
             else None
         )
         if univ_mode in ("dynamic_screener", "scanner_replay") or "__ALL__" in symbols:
+            sharpe_state = SHARPE_UNREPORTED
             from app.services.backtest_runner import BacktestMetrics
             from app.services.universe_backtest_service import UniverseBacktestService
 
@@ -140,6 +213,24 @@ class StartBacktestHandler(CommandHandler):
                     backtest_run.start_date = str(outcome.equity_curve[0]["timestamp"])[:10]
                     backtest_run.end_date = str(outcome.equity_curve[-1]["timestamp"])[:10]
                 m_dict = outcome.metrics
+                # The universe engine reports None only when wins exist without a losing
+                # trade, so the ratio is undefined rather than zero.
+                pf_raw = m_dict.get("profit_factor")
+                pf_value = (
+                    float(pf_raw)
+                    if isinstance(pf_raw, (int, float)) and not isinstance(pf_raw, bool)
+                    else None
+                )
+                pf_state = (
+                    PROFIT_FACTOR_MEASURED
+                    if pf_value is not None
+                    else (
+                        PROFIT_FACTOR_UNDEFINED_NO_LOSSES
+                        if int(m_dict.get("total_trades") or 0) > 0
+                        else PROFIT_FACTOR_UNREPORTED
+                    )
+                )
+                sharpe_state = _universe_sharpe_state(m_dict.get("sharpe_ratio"), outcome.equity_curve)
                 result = BacktestResult(
                     success=True,
                     metrics=BacktestMetrics(
@@ -147,12 +238,21 @@ class StartBacktestHandler(CommandHandler):
                         sharpe_ratio=float(m_dict.get("sharpe_ratio", 0.0)),
                         max_drawdown_pct=float(m_dict.get("max_drawdown", 0.0)),
                         win_rate=float(m_dict.get("win_rate", 0.0)),
-                        profit_factor=float(m_dict["profit_factor"]) if m_dict.get("profit_factor") is not None else 0.0,
+                        profit_factor=pf_value,
+                        profit_factor_state=pf_state,
                         total_trades=int(m_dict.get("total_trades", 0)),
-                        absolute_profit=float(m_dict.get("absolute_profit", 0.0)),
-                        avg_trade_duration=str(m_dict.get("avg_trade_duration", "")),
-                        best_trade_pct=float(m_dict.get("best_trade", 0.0)),
-                        worst_trade_pct=float(m_dict.get("worst_trade", 0.0)),
+                        absolute_profit=(
+                            float(m_dict["absolute_profit"])
+                            if m_dict.get("absolute_profit") is not None
+                            else None
+                        ),
+                        avg_trade_duration=str(m_dict.get("avg_trade_duration") or ""),
+                        best_trade_pct=(
+                            float(m_dict["best_trade"]) if m_dict.get("best_trade") is not None else None
+                        ),
+                        worst_trade_pct=(
+                            float(m_dict["worst_trade"]) if m_dict.get("worst_trade") is not None else None
+                        ),
                     ),
                     trades=outcome.trades,
                     equity_curve=outcome.equity_curve,
@@ -174,9 +274,10 @@ class StartBacktestHandler(CommandHandler):
                 timeout_sec=timeout_sec,
                 run_id=run_id,
             )
+            sharpe_state = _freqtrade_sharpe_state(result)
 
         if result.success:
-            self._handle_success(session, ledger, command, backtest_run, result)
+            self._handle_success(session, ledger, command, backtest_run, result, sharpe_state=sharpe_state)
             if outcome is not None and outcome.success:
                 res_obj = dict(backtest_run.result or {})
                 res_obj["universe_mode"] = outcome.mode
@@ -200,8 +301,9 @@ class StartBacktestHandler(CommandHandler):
             "total_trades": result.metrics.total_trades,
             "total_return_pct": result.metrics.total_return_pct,
             "sharpe_ratio": result.metrics.sharpe_ratio,
+            "sharpe_state": sharpe_state,
             "max_drawdown_pct": result.metrics.max_drawdown_pct,
-            "win_rate": result.metrics.win_rate,
+            "win_rate": normalize_win_rate_pct(result.metrics.win_rate),
         }
 
         # ── MTF Guard Replay ──
@@ -254,6 +356,14 @@ class StartBacktestHandler(CommandHandler):
             guard_config=mtf_guard_config.get("guard_config"),
         )
 
+        if replay.measured_trades == 0:
+            return self._record_mtf_guard_unavailable(
+                session,
+                backtest_run,
+                reason="no_historical_bars_for_trades",
+                trades=replay.unmeasured_trades,
+            )
+
         # Convert backtest_run.id (int) to a deterministic UUID for the FK
         backtest_uuid = uuid.uuid5(
             uuid.NAMESPACE_URL,
@@ -282,9 +392,12 @@ class StartBacktestHandler(CommandHandler):
         session.flush()
 
         # Store replay events in the backtest result JSON for retrieval
-        existing_result = backtest_run.result or {}
+        existing_result = dict(backtest_run.result or {})
         existing_result["mtf_guard_replay"] = {
+            "state": "measured",
             "stats_id": str(stats_row.id),
+            "measured_trades": replay.measured_trades,
+            "unmeasured_trades": replay.unmeasured_trades,
             "events": replay.replay_events,
             "summary": {
                 "total_candles_evaluated": len(replay.replay_events),
@@ -310,7 +423,10 @@ class StartBacktestHandler(CommandHandler):
         )
 
         return {
+            "state": "measured",
             "stats_id": str(stats_row.id),
+            "measured_trades": replay.measured_trades,
+            "unmeasured_trades": replay.unmeasured_trades,
             "blocked_entries": replay.blocked_entries,
             "reduced_size": replay.reduced_size,
             "temporary_violation_count": replay.temporary_violation_count,
@@ -321,6 +437,27 @@ class StartBacktestHandler(CommandHandler):
             "max_drawdown_delta": replay.max_drawdown_delta,
         }
 
+    def _record_mtf_guard_unavailable(
+        self,
+        session: Session,
+        backtest_run: BacktestRun,
+        *,
+        reason: str,
+        trades: int,
+    ) -> dict[str, Any]:
+        """Persist an explicit 'requested but unmeasured' marker instead of no replay at all."""
+        existing_result = dict(backtest_run.result or {})
+        marker = {
+            "state": "unavailable",
+            "reason": reason,
+            "measured_trades": 0,
+            "unmeasured_trades": trades,
+        }
+        existing_result["mtf_guard_replay"] = marker
+        backtest_run.result = existing_result
+        session.flush()
+        return marker
+
     def _handle_success(
         self,
         session: Session,
@@ -328,12 +465,15 @@ class StartBacktestHandler(CommandHandler):
         command: CommandBusCommand,
         backtest_run: BacktestRun,
         result: BacktestResult,
+        *,
+        sharpe_state: str,
     ) -> None:
         m = result.metrics
+        win_rate_pct = normalize_win_rate_pct(m.win_rate)
         backtest_run.status = "completed"
         backtest_run.sharpe_ratio = m.sharpe_ratio
         backtest_run.max_drawdown = m.max_drawdown_pct
-        backtest_run.win_rate = m.win_rate
+        backtest_run.win_rate = win_rate_pct
         backtest_run.total_return = m.total_return_pct
         backtest_run.profit_factor = m.profit_factor
         backtest_run.total_trades = m.total_trades
@@ -341,9 +481,11 @@ class StartBacktestHandler(CommandHandler):
             "metrics": {
                 "total_return": m.total_return_pct,
                 "sharpe_ratio": m.sharpe_ratio,
+                "sharpe_state": sharpe_state,
                 "max_drawdown": m.max_drawdown_pct,
-                "win_rate": m.win_rate,
+                "win_rate": win_rate_pct,
                 "profit_factor": m.profit_factor,
+                "profit_factor_state": m.profit_factor_state,
                 "total_trades": m.total_trades,
                 "absolute_profit": m.absolute_profit,
                 "avg_trade_duration": m.avg_trade_duration,
@@ -369,7 +511,11 @@ class StartBacktestHandler(CommandHandler):
                     "close_price": t.get("close_price", 0.0),
                     "quantity": t.get("quantity", 0.0),
                     "profit": t.get("profit", 0.0),
+                    "profit_pct": t.get("profit_pct"),
                     "duration": t.get("duration", ""),
+                    "exit_reason": t.get("exit_reason"),
+                    "mfe_pct": t.get("mfe_pct"),
+                    "mae_pct": t.get("mae_pct"),
                     "mtf_state": t.get("mtf_state"),
                 }
                 for t in result.trades

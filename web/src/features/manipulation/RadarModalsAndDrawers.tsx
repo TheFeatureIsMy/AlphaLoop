@@ -19,6 +19,7 @@ import { inferMarketFromSymbol, useMarketScope } from "@/lib/market";
 import { useToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  componentScorePct,
   formatActionCn,
   formatDirectionCn,
   formatManipulationTypeCn,
@@ -180,9 +181,11 @@ export function RadarCreateModal({
         { symbol: cleanSym, timeframe: "1h" },
         {
           onSuccess: (res) => {
+            // Persisted scan score is already 0..100 — never rescale; absent or unassessed → "—", not 0.
+            const riskPct = componentScorePct(res.manipulation_score, res.data_quality, "assessed");
             notify(
               "实时 5 层体检完成",
-              `${res.symbol} 当前风险 ${normalizePct(res.manipulation_score).toFixed(0)} · ${formatRiskLevelCn(res.risk_level)}`,
+              `${res.symbol} 当前风险 ${riskPct == null ? "—" : riskPct.toFixed(0)} · ${formatRiskLevelCn(res.risk_level)}`,
               "bull"
             );
             onClose();
@@ -440,7 +443,7 @@ export function RadarCaseDrawer({ caseId, onClose }: { caseId: string; onClose: 
             <div className="rounded-xl border border-border bg-surface p-3">
               <div className="text-[11px] text-text-2">受保护策略</div>
               <div className="tnum mt-1 font-display text-[22px] font-bold text-text">
-                {impact?.total_protected ?? 0} / {impact?.total_affected ?? 0}
+                {impact ? `${impact.total_protected ?? 0} / ${impact.total_affected ?? 0}` : "—"}
               </div>
             </div>
           </div>
@@ -559,7 +562,9 @@ export function RadarCaseDrawer({ caseId, onClose }: { caseId: string; onClose: 
               {Object.entries(LAYER_LABELS).map(([k, label]) => {
                 const layer = layers[k];
                 const avail = Boolean(layer?.available);
-                const val = layer?.score != null ? normalizePct(layer.score).toFixed(0) : "—";
+                // An unavailable layer persists `score: 0`; rendering it would show a measured
+                // zero beside the 缺口 badge.
+                const val = avail && layer?.score != null ? normalizePct(layer.score).toFixed(0) : "—";
                 return (
                   <div key={k} className="rounded-lg border border-border bg-card px-3 py-2">
                     <div className="flex items-center justify-between text-[11px]">

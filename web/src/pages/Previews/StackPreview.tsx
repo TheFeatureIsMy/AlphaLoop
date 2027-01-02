@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DeskChart } from "@/components/desk/DeskChart";
+import { formatSignedNumber, signedTone } from "@/lib/format";
 import { money, useDeskFacts } from "./useDeskFacts";
 
 const TOOLS = [
@@ -24,8 +25,8 @@ export function StackPreview() {
       <div className="hud-read">
         <b>{facts.price == null ? "—" : money(facts.price)}</b>
         <span>BTC/USDT 15 分钟 </span>
-        <span className={chg == null ? "" : chg >= 0 ? "up" : "down"}>
-          {chg == null ? "" : `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}`}
+        <span className={chg == null ? "" : signedTone(chg, 2) === "bull" ? "up" : signedTone(chg, 2) === "bear" ? "down" : ""}>
+          {chg == null ? "" : formatSignedNumber(chg, 2)}
         </span>
       </div>
       {tool !== "none" && (

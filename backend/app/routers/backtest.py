@@ -202,18 +202,43 @@ def get_backtest(
 # ── MTF Guard Replay Endpoints ───────────────────────────────────────
 
 
+def _mtf_guard_absent_detail(run: BacktestRun, noun: str) -> str:
+    if (run.config or {}).get("include_mtf_guard"):
+        return (
+            f"MTF Guard {noun} not available — the replay was requested for this backtest "
+            "but produced no statistics"
+        )
+    return f"MTF Guard {noun} not available — backtest was not run with include_mtf_guard=true"
+
+
+def _mtf_guard_unmeasured_detail(replay_data: dict) -> str:
+    return (
+        "MTF Guard replay was requested but not measured: "
+        f"{replay_data.get('reason') or 'unknown'} "
+        f"({replay_data.get('unmeasured_trades', 0)} trades without pre-entry bars)"
+    )
+
+
 @router.get(
     "/{backtest_id}/mtf-guard-replay",
     response_model=MTFGuardReplayResponse,
 )
-def get_mtf_guard_replay(backtest_id: int, db: Session = Depends(get_db)):
+def get_mtf_guard_replay(
+    backtest_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     """Return the full list of MTF Guard replay events for a backtest run.
 
     Events are stored in the backtest result JSON under the key
     ``mtf_guard_replay.events`` by the handler when ``include_mtf_guard``
     is enabled.
     """
-    run = db.query(BacktestRun).filter(BacktestRun.id == backtest_id).first()
+    query = db.query(BacktestRun).filter(BacktestRun.id == backtest_id)
+    tenant_id = _tenant_int(tenant_raw)
+    if tenant_id is not None:
+        query = query.filter(BacktestRun.tenant_id == tenant_id)
+    run = query.first()
     if not run:
         raise HTTPException(status_code=404, detail="Backtest not found")
 
@@ -221,10 +246,9 @@ def get_mtf_guard_replay(backtest_id: int, db: Session = Depends(get_db)):
     replay_data = result_data.get("mtf_guard_replay")
 
     if replay_data is None:
-        raise HTTPException(
-            status_code=404,
-            detail="MTF Guard replay not available — backtest was not run with include_mtf_guard=true",
-        )
+        raise HTTPException(status_code=404, detail=_mtf_guard_absent_detail(run, "replay"))
+    if replay_data.get("state") == "unavailable":
+        raise HTTPException(status_code=404, detail=_mtf_guard_unmeasured_detail(replay_data))
 
     raw_events = replay_data.get("events", [])
     events = [MTFGuardReplayEvent(**evt) for evt in raw_events]
@@ -244,13 +268,21 @@ def get_mtf_guard_replay(backtest_id: int, db: Session = Depends(get_db)):
     "/{backtest_id}/mtf-guard-stats",
     response_model=MTFGuardBacktestStatsResponse,
 )
-def get_mtf_guard_stats(backtest_id: int, db: Session = Depends(get_db)):
+def get_mtf_guard_stats(
+    backtest_id: int,
+    db: Session = Depends(get_db),
+    tenant_raw: str | None = Depends(get_current_tenant_id),
+):
     """Return the persisted MTFGuardBacktestStats for a backtest run.
 
     The stats row is created during backtest execution when
     ``include_mtf_guard`` is enabled.
     """
-    run = db.query(BacktestRun).filter(BacktestRun.id == backtest_id).first()
+    query = db.query(BacktestRun).filter(BacktestRun.id == backtest_id)
+    tenant_id = _tenant_int(tenant_raw)
+    if tenant_id is not None:
+        query = query.filter(BacktestRun.tenant_id == tenant_id)
+    run = query.first()
     if not run:
         raise HTTPException(status_code=404, detail="Backtest not found")
 
@@ -258,10 +290,9 @@ def get_mtf_guard_stats(backtest_id: int, db: Session = Depends(get_db)):
     result_data = run.result or {}
     replay_data = result_data.get("mtf_guard_replay")
     if replay_data is None:
-        raise HTTPException(
-            status_code=404,
-            detail="MTF Guard stats not available — backtest was not run with include_mtf_guard=true",
-        )
+        raise HTTPException(status_code=404, detail=_mtf_guard_absent_detail(run, "stats"))
+    if replay_data.get("state") == "unavailable":
+        raise HTTPException(status_code=404, detail=_mtf_guard_unmeasured_detail(replay_data))
 
     stats_id = replay_data.get("stats_id")
     if not stats_id:

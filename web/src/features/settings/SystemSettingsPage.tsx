@@ -38,6 +38,7 @@ import { type MarketScopeId, useMarketScope } from "@/lib/market";
 import { useZenMode } from "@/lib/zen";
 import { THEME_PALETTE_META, useTheme } from "@/theme/ThemeProvider";
 import { api, getAuthToken } from "@/lib/api";
+import { formatStatusCn } from "@/lib/format";
 import { apiUrl } from "@/shared/config";
 import { cn } from "@/lib/utils";
 import { AlertRulesSection } from "./AlertRulesSection";
@@ -56,6 +57,24 @@ const GROUPS = [
 ] as const;
 
 type GroupId = (typeof GROUPS)[number]["id"];
+
+const SUBSCRIPTION_STATUS_CN: Record<string, string> = {
+  active: "生效中",
+  trialing: "试用中",
+  past_due: "已逾期",
+  unpaid: "未支付",
+  canceled: "已取消",
+  cancelled: "已取消",
+  expired: "已过期",
+  incomplete: "未完成",
+  none: "无订阅",
+};
+
+function subscriptionLabel(state: "loading" | "ok" | "failed", status: string | undefined): string {
+  if (state === "failed") return "读取失败";
+  if (state === "loading") return "—";
+  return SUBSCRIPTION_STATUS_CN[status ?? "none"] ?? formatStatusCn(status);
+}
 
 /* ---------------- 外观与工作站偏好 ---------------- */
 
@@ -326,6 +345,7 @@ function TenantSection() {
   const [planMessage, setPlanMessage] = useState("");
   const [usage, setUsage] = useState<UsageInfo | null>(null);
   const [subscription, setSubscription] = useState<SubscriptionInfo | null>(null);
+  const [subscriptionState, setSubscriptionState] = useState<"loading" | "ok" | "failed">("loading");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -340,7 +360,13 @@ function TenantSection() {
       });
     api.get<MeInfo>("/auth/me").then((me) => setIsSuperuser(me.is_superuser)).catch(() => {});
     api.get<UsageInfo>("/api/admin/tenant-usage").then(setUsage).catch(() => {});
-    api.get<SubscriptionInfo>("/api/admin/tenant-subscription").then(setSubscription).catch(() => {});
+    api
+      .get<SubscriptionInfo>("/api/admin/tenant-subscription")
+      .then((value) => {
+        setSubscription(value);
+        setSubscriptionState("ok");
+      })
+      .catch(() => setSubscriptionState("failed"));
   }, []);
 
   async function updatePlan() {
@@ -390,7 +416,7 @@ function TenantSection() {
             <div className="rounded-xl border border-border bg-surface p-3.5">
               <dt className="text-[11px] text-text-3">订阅状态</dt>
               <dd className="mt-1 font-mono text-[12px] text-text">
-                {subscription?.status ?? "none"}
+                {subscriptionLabel(subscriptionState, subscription?.status)}
                 {subscription?.current_period_end ? ` · 至 ${subscription.current_period_end.slice(0, 10)}` : ""}
               </dd>
             </div>

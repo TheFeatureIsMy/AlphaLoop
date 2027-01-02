@@ -43,6 +43,7 @@ def _passing_stats() -> RunHistoryStats:
         has_risk_policy_binding=True,
         capital_pool_requires_human_confirm=True,
         active_live_small_run_exists=False,
+        overfitting_gate_passed=True,
     )
 
 
@@ -168,8 +169,17 @@ class TestPreconditionChecker:
     def test_all_passing(self):
         report = check_preconditions(_passing_stats())
         assert report.all_passed is True
-        assert len(report.items) == 7
+        assert len(report.items) == 8
         assert all(i.passed for i in report.items)
+
+    def test_overfitting_gate_missing_fails(self):
+        stats = _passing_stats()
+        stats.overfitting_gate_passed = False
+        stats.overfitting_gate_reason = "overfitting_gate_missing"
+        report = check_preconditions(stats)
+        assert report.all_passed is False
+        failed = [i for i in report.items if not i.passed]
+        assert any(i.name == "overfitting_gate" for i in failed)
 
     def test_wrong_status_fails(self):
         stats = _passing_stats()
@@ -670,6 +680,153 @@ class TestLiveReadinessService:
         assert isinstance(d["checks"], list)
         for c in d["checks"]:
             assert {"key", "label", "status", "value", "threshold", "detail", "group"} <= c.keys()
+
+
+class _StubRuntimeStore:
+    """Minimal RuntimeRedisStore stand-in for readiness cache / risk-state reads."""
+
+    def __init__(self, risk_state=None, readiness=None):
+        self._risk_state = risk_state
+        self._readiness = readiness or {}
+        self.written: dict[str, dict] = {}
+
+    async def read_live_readiness(self, key):
+        return self._readiness.get(key)
+
+    async def write_live_readiness(self, key, data, ttl=30):
+        self.written[key] = data
+
+    async def read_account_risk_state(self, key):
+        return self._risk_state
+
+
+def _stubbed_service(store):
+    from app.services.live_readiness_service import LiveReadinessService
+
+    s = LiveReadinessService(redis_store=store, freqtrade_client=None)
+    s._check_redis = _async_result("healthy", "1ms")
+    s._check_freqtrade = _async_result("healthy", "running")
+    s._check_database = lambda: _sync_result("healthy", "ok")
+    s._check_risk_state = _async_result("healthy", "normal")
+    return s
+
+
+class TestLiveReadinessEmergencyStop:
+    """The emergency-stop gate must be read, never assumed healthy."""
+
+    @pytest.fixture
+    def svc(self):
+        return _stubbed_service(None)
+
+    @staticmethod
+    def _check(result):
+        return next(c for c in result.checks if c.key == "emergency_stop")
+
+    def test_unverified_without_a_runtime_store(self, svc):
+        import asyncio
+
+        r = asyncio.run(svc.evaluate(
+            selected_mode="live_small", selected_strategy_id="s1",
+            selected_capital_pool_id="cp1", selected_exchange="binance",
+        ))
+        assert self._check(r).status == "unknown"
+        assert "emergency_stop_unverified" in r.reason_codes
+        # Unverified is surfaced, not turned into a live-trading blocker.
+        assert "emergency_stop_unavailable" not in r.reason_codes
+
+    def test_healthy_when_the_state_is_recorded(self):
+        import asyncio
+
+        s = _stubbed_service(_StubRuntimeStore(risk_state={"kill_switch": False}))
+        r = asyncio.run(s.evaluate(
+            selected_mode="live_small", selected_strategy_id="s1",
+            selected_capital_pool_id="cp1", selected_exchange="binance",
+        ))
+        assert self._check(r).status == "healthy"
+        assert "emergency_stop_unverified" not in r.reason_codes
+
+    def test_failed_when_the_kill_switch_is_active(self):
+        import asyncio
+
+        s = _stubbed_service(_StubRuntimeStore(risk_state={"kill_switch": True}))
+        r = asyncio.run(s.evaluate(
+            selected_mode="live_small", selected_strategy_id="s1",
+            selected_capital_pool_id="cp1", selected_exchange="binance",
+        ))
+        assert self._check(r).status == "failed"
+        assert "emergency_stop_unavailable" in r.reason_codes
+        assert r.can_start_live_small is False
+
+    def test_failed_when_the_entry_block_is_engaged(self, svc, session):
+        import asyncio
+
+        from app.services.account_risk_firewall import AccountRiskFirewall
+
+        AccountRiskFirewall.activate_manual_block(reason="drill", db=session)
+        r = asyncio.run(svc.evaluate(
+            selected_mode="live_small", selected_strategy_id="s1",
+            selected_capital_pool_id="cp1", selected_exchange="binance",
+        ))
+        assert self._check(r).status == "failed"
+        assert "emergency_stop_unavailable" in r.reason_codes
+        assert r.can_start_live_small is False
+
+
+class TestLiveReadinessCacheScope:
+    def test_cache_key_is_tenant_scoped(self):
+        import asyncio
+
+        store = _StubRuntimeStore(risk_state={"kill_switch": False})
+        s = _stubbed_service(store)
+        asyncio.run(s.evaluate(
+            account_id="default", tenant_id=7,
+            selected_mode="live_small", selected_strategy_id="s1",
+            selected_capital_pool_id="cp1", selected_exchange="binance",
+        ))
+        assert set(store.written) == {"tenant:7"}
+
+    def test_another_selections_gates_are_never_relabelled(self):
+        import asyncio
+
+        from app.services.live_readiness_service import LiveReadinessService
+
+        cached = {
+            "score": 42, "state": "LIVE_READY", "grand_status": "ready_for_live",
+            "can_start_paper": True, "can_start_live_small": True,
+            "can_start_full_live": False,
+            "blocking_reasons": [], "warnings": [], "checks": [], "reason_codes": [],
+            "selected_mode": "live_small", "selected_strategy_id": "other-strategy",
+            "selected_capital_pool_id": "cp1", "selected_exchange": "binance",
+        }
+        store = _StubRuntimeStore(
+            risk_state={"kill_switch": False}, readiness={"tenant:7": cached},
+        )
+        s = _stubbed_service(store)
+
+        other = asyncio.run(s.evaluate(
+            tenant_id=7, selected_mode="live_small", selected_strategy_id="s1",
+            selected_capital_pool_id="cp1", selected_exchange="binance",
+        ))
+        assert other.score != 42  # recomputed, not the cached gates of another selection
+        assert other.selected_strategy_id == "s1"
+
+        same = asyncio.run(s.evaluate(
+            tenant_id=7, selected_mode="live_small", selected_strategy_id="other-strategy",
+            selected_capital_pool_id="cp1", selected_exchange="binance",
+        ))
+        assert same.score == 42  # an exact match is still served from cache
+
+
+class TestLiveReadinessRiskConfigScope:
+    def test_tenants_own_block_is_visible(self, session):
+        from app.services.account_risk_firewall import AccountRiskFirewall
+        from app.services.live_readiness_service import LiveReadinessService
+
+        AccountRiskFirewall.activate_manual_block(reason="drill", db=session, tenant_id=11)
+
+        assert LiveReadinessService._check_risk_config().status == "healthy"
+        assert LiveReadinessService._check_risk_config(tenant_id=12).status == "healthy"
+        assert LiveReadinessService._check_risk_config(tenant_id=11).status == "failed"
 
 
 def _sync_result(status, value):

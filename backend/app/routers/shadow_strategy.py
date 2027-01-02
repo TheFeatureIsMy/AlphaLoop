@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.strategy import BacktestRun
 from app.services.shadow_strategy_generator import ShadowStrategyGeneratorService
 from app.services.shadow_strategy_validation import ShadowStrategyValidationService
 from app.services.strategy_upgrade import StrategyUpgradeService
@@ -224,9 +225,20 @@ def compare_shadow_strategy(
 ):
     """Return baseline vs shadow backtest comparison metrics and deltas."""
     try:
-        return _validation.get_comparison(db, shadow_strategy_id)
+        comparison = _validation.get_comparison(db, shadow_strategy_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    # A stored win rate in (0, 1] is either a genuine sub-1% reading or a legacy fraction the
+    # run's own trades cannot decide between; the flag keeps such a value off the screen.
+    for side in ("baseline", "shadow"):
+        metrics = comparison.get(side)
+        if not isinstance(metrics, dict) or metrics.get("id") is None:
+            continue
+        run = db.get(BacktestRun, metrics["id"])
+        metrics["win_rate_unit_ambiguous"] = bool(
+            run is not None and run.win_rate_unit_ambiguous
+        )
+    return comparison
 
 
 @router.post(

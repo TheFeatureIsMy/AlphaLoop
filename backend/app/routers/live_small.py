@@ -149,27 +149,33 @@ def circuit_breaker_check(body: CircuitBreakerCheckRequest, db: Session = Depend
     )
     binding = db.scalar(binding_stmt)
 
-    total_budget = 10000.0
-    max_daily_loss_pct = 0.03
-    max_consecutive_losses = 3
-
-    if binding:
+    # The run's own pool is authoritative (same source as the sync loop's breaker); the
+    # version binding is only a fallback. No pool means no measurable loss share of equity —
+    # a fabricated budget would report a wrong daily_loss_pct and trip at the wrong loss.
+    pool = db.get(CapitalPool, run.capital_pool_id) if run.capital_pool_id else None
+    if pool is None and binding:
         pool = db.get(CapitalPool, binding.capital_pool_id)
-        if pool:
-            total_budget = float(pool.total_budget)
-            max_daily_loss_pct = float(pool.max_daily_loss_pct)
 
-    result = check_circuit_breaker(
-        trades_today=trade_results,
-        total_budget=total_budget,
-        max_daily_loss_pct=max_daily_loss_pct,
-        max_consecutive_losses=max_consecutive_losses,
-    )
+    total_budget = float(pool.total_budget or 0.0) if pool is not None else 0.0
+    max_daily_loss_pct = float(pool.max_daily_loss_pct or 0.0) if pool is not None else 0.0
+    max_consecutive_losses = 3
+    budget_known = total_budget > 0 and max_daily_loss_pct > 0
+
+    if budget_known:
+        result = check_circuit_breaker(
+            trades_today=trade_results,
+            total_budget=total_budget,
+            max_daily_loss_pct=max_daily_loss_pct,
+            max_consecutive_losses=max_consecutive_losses,
+        )
+    else:
+        result = check_circuit_breaker(trades_today=trade_results, total_budget=0.0)
 
     return CircuitBreakerResult(
         should_stop=result["should_stop"],
         reasons=result["reasons"],
         daily_loss_pct=result["daily_loss_pct"],
+        daily_loss_pct_known=budget_known,
         consecutive_losses=result["consecutive_losses"],
         total_trades_today=result["total_trades_today"],
     )

@@ -2,6 +2,10 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api, getAuthToken } from "./api";
 import { apiUrl } from "@/shared/config";
 
+// `placeholderData: keepPreviousData` is only allowed on a static query key. On a
+// parameterized key it renders the previous entity's payload under the new entity's
+// label — another symbol's candles, another signal's detail, another filter's rows.
+
 /** 列表响应解包:兼容裸数组与包装对象({items}/{results}/{data}/{documents}/自定义键),杜绝 xxx.map is not a function */
 function unwrapList<T>(data: unknown): T[] {
   if (Array.isArray(data)) return data as T[];
@@ -20,6 +24,8 @@ import type {
   ReconciliationBusResponse,
   RiskOverviewResponse,
   StopProtectionResponse,
+  VolatilityLocksResponse,
+  ExchangeStopsResponse,
   CircuitBreakersResponse,
   MarketStructureResponse,
   StructureMatrixResponse,
@@ -141,7 +147,6 @@ export function useLiveReadiness(params?: {
   const capitalPoolId = params?.capital_pool_id || "";
   const exchange = params?.exchange || "";
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["overview", "live-readiness", mode, strategyId, capitalPoolId, exchange],
     queryFn: () => {
       const sp = new URLSearchParams();
@@ -156,8 +161,9 @@ export function useLiveReadiness(params?: {
   });
 }
 
-export function useDashboardKPIs() {
+export function useDashboardKPIs(enabled = true) {
   return useQuery({
+    enabled,
     placeholderData: keepPreviousData,
     queryKey: ["dashboard", "kpis"],
     queryFn: () => api.get<DashboardKPIs>("/api/dashboard/kpis"),
@@ -188,7 +194,6 @@ export function useSignals() {
 
 export function useHotspotsFeed(symbol?: string, source?: string) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["hotspots", "feed", symbol ?? "", source ?? ""],
     queryFn: () => {
       const sp = new URLSearchParams();
@@ -204,7 +209,6 @@ export function useHotspotsFeed(symbol?: string, source?: string) {
 export function usePaperSignalPositions(status?: string, refresh = false, enabled = true) {
   return useQuery({
     enabled,
-    placeholderData: keepPreviousData,
     queryKey: ["signals", "paper-positions", status ?? "all", refresh],
     queryFn: () => {
       const sp = new URLSearchParams();
@@ -310,7 +314,6 @@ export function useCircuitBreakers() {
 
 export function useMarketStructure(symbol = "BTC/USDT", timeframe = "5m") {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["structure", "market-view", symbol, timeframe],
     queryFn: () =>
       api.get<MarketStructureResponse>(
@@ -323,7 +326,6 @@ export function useMarketStructure(symbol = "BTC/USDT", timeframe = "5m") {
 
 export function useStructureMatrix(symbol = "BTC/USDT") {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["structure", "matrix", symbol],
     queryFn: () =>
       api.get<StructureMatrixResponse>(`/api/structure/matrix?symbol=${encodeURIComponent(symbol)}`),
@@ -345,7 +347,6 @@ export function useManipulationScores() {
 
 export function useManipulationCases(activeOnly = true) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["manipulation", "cases", activeOnly],
     queryFn: () =>
       api.get<ManipulationCaseSummary[]>(`/api/v2/manipulation/cases?active_only=${activeOnly}`),
@@ -489,7 +490,6 @@ export function useBacktestShadowStrategy() {
 
 export function useShadowComparison(id: string, enabled = true) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["growth", "shadow-comparison", id],
     queryFn: () => api.get<ShadowBacktestComparison>(`/api/shadow-strategies/${id}/comparison`),
     enabled: Boolean(id) && enabled,
@@ -511,7 +511,6 @@ export function useRequestShadowUpgrade() {
 
 export function useUpgradeRequests(strategyId: string | undefined) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["growth", "upgrade-requests", strategyId],
     queryFn: () =>
       api.get<StrategyUpgradeRequest[]>(`/api/v2/strategies/${strategyId}/upgrade-requests`),
@@ -628,8 +627,7 @@ export function useMarketSnapshot(
 ) {
   const limit = opts?.limit ?? 100;
   return useQuery({
-    placeholderData: keepPreviousData,
-    queryKey: ["market-snapshot", market, sector, demoMode],
+    queryKey: ["market-snapshot", market, sector, demoMode, limit],
     queryFn: () => {
       const qs = new URLSearchParams({
         market_id: market,
@@ -1199,7 +1197,6 @@ export function useEmergencyResume() {
 
 export function useSignalDetail(id: string | null) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["signals", "detail", id],
     queryFn: () => api.get<Record<string, unknown>>(`/api/v2/signals/${id}`),
     enabled: !!id,
@@ -1208,7 +1205,6 @@ export function useSignalDetail(id: string | null) {
 
 export function useSignalNextActions(id: string | null) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["signals", "next-actions", id],
     queryFn: () => api.get<{ signal_id: string; status: string; next_actions: { type: string; enabled: boolean; label: string }[] }>(`/api/v2/signals/${id}/next-actions`),
     enabled: !!id,
@@ -1300,7 +1296,6 @@ export function useExecuteResearchRun() {
 
 export function useStrategyWorkspace(strategyId: string | null) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["strategies", strategyId, "workspace"],
     queryFn: () => api.get<Record<string, unknown>>(`/api/v2/strategies/${strategyId}/workspace`),
     enabled: !!strategyId,
@@ -1320,7 +1315,6 @@ export function useValidateDSL() {
 
 export function useBacktestDetail(backtestId: number | null) {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["backtest", "detail", backtestId],
     queryFn: () => api.get<Record<string, unknown>>(`/api/v2/backtest/${backtestId}`),
     enabled: backtestId != null,
@@ -1802,7 +1796,6 @@ export function useManipulationAlerts() {
 
 export function useManipulationSignals(profile: "conservative" | "aggressive" = "conservative") {
   return useQuery({
-    placeholderData: keepPreviousData,
     queryKey: ["manipulation", "signals", profile],
     queryFn: () => api.get<{ signals: ManipulationSignalItem[]; total: number; state?: string }>(`/api/v2/manipulation/signals?user_profile=${profile}`),
     staleTime: 12_000,
@@ -2397,10 +2390,15 @@ export function useStopAction() {
 export function useVolatilityLocks() {
   return useQuery({
     queryKey: ["risk", "volatility-locks"],
-    queryFn: async () => {
+    queryFn: async (): Promise<VolatilityLocksResponse> => {
       const res = await api.get<Record<string, unknown>>("/api/risk/volatility-locks");
-      if (Array.isArray(res?.locks)) return res.locks as Record<string, unknown>[];
-      return unwrapList<Record<string, unknown>>(res);
+      return {
+        state: typeof res?.state === "string" ? res.state : "unknown",
+        reason_codes: Array.isArray(res?.reason_codes) ? res.reason_codes.map(String) : [],
+        locks: Array.isArray(res?.locks)
+          ? (res.locks as Record<string, unknown>[])
+          : unwrapList<Record<string, unknown>>(res),
+      };
     },
   });
 }
@@ -2408,10 +2406,15 @@ export function useVolatilityLocks() {
 export function useExchangeStops() {
   return useQuery({
     queryKey: ["risk", "exchange-stops"],
-    queryFn: async () => {
+    queryFn: async (): Promise<ExchangeStopsResponse> => {
       const res = await api.get<Record<string, unknown>>("/api/risk/exchange-protective-stops");
-      if (Array.isArray(res?.stops)) return res.stops as Record<string, unknown>[];
-      return unwrapList<Record<string, unknown>>(res);
+      return {
+        state: typeof res?.state === "string" ? res.state : "unknown",
+        reason_codes: Array.isArray(res?.reason_codes) ? res.reason_codes.map(String) : [],
+        stops: Array.isArray(res?.stops)
+          ? (res.stops as Record<string, unknown>[])
+          : unwrapList<Record<string, unknown>>(res),
+      };
     },
   });
 }
@@ -2508,8 +2511,13 @@ export function useShadowWindows(symbol = "BTC/USDT") {
   return useQuery({
     queryKey: ["structure", "shadow-windows", symbol],
     queryFn: async () => {
-      const res = await api.get<{ windows?: ShadowWindowRow[] }>(`/api/structure/shadow-windows?symbol=${encodeURIComponent(symbol)}`);
-      return Array.isArray(res?.windows) ? res.windows : [];
+      const res = await api.get<{ windows?: ShadowWindowRow[]; tracked?: boolean }>(
+        `/api/structure/shadow-windows?symbol=${encodeURIComponent(symbol)}`,
+      );
+      return {
+        windows: Array.isArray(res?.windows) ? res.windows : [],
+        tracked: res?.tracked === true,
+      };
     },
     enabled: Boolean(symbol),
   });
