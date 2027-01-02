@@ -128,7 +128,7 @@ struct IOSAlertEditorSheet: View {
     private var thresholdAndCooldownCard: some View {
         VStack(alignment: .leading, spacing: IOSSpacing.sm) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(condition.unit.isEmpty ? L10n.IOS.alertThreshold : "\(L10n.IOS.alertThreshold) (\(condition.unit))")
+                Text(condition.unit.isEmpty ? L10n.IOS.threshold : "\(L10n.IOS.threshold) (\(condition.unit))")
                     .font(IOSTheme.captionText)
                     .foregroundStyle(IOSTheme.textSecondary)
                 TextField("0", text: $thresholdText)
