@@ -423,7 +423,11 @@ class HF3EngineBanditEngine:
                             deployment.realized_pnl = round(
                                 float(deployment.realized_pnl or 0.0) + float(row_c.pnl_usdt), 4,
                             )
-                        cpx = float(row_c.close_price or row_c.current_price or entry_px_old)
+                        cpx = float(
+                            getattr(row_c, "exit_price", None)
+                            or getattr(row_c, "current_price", None)
+                            or entry_px_old
+                        )
                         if entry_px_old > 0 and cpx > 0:
                             raw_ret_est = ((cpx - entry_px_old) / entry_px_old * 100.0) if side_old == "LONG" else ((entry_px_old - cpx) / entry_px_old * 100.0)
                         close_reason = "TP" if raw_ret_est > 0 else "SL"

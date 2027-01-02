@@ -174,3 +174,83 @@ def test_engine_dry_evaluate_executes_cleanly() -> None:
     assert res["scanned_count"] == 1
     assert res["candidates_found"] >= 1
     assert any(a["symbol"] == "SOL/USDT" and a["side"] == "LONG" for a in res["actions"])
+
+
+def test_hf3e_reconciles_intrabar_closed_paper_position_without_close_price_attr():
+    """Regression: PaperSignalPosition exposes exit_price (not close_price); reconciling closed trades must not crash."""
+    from types import SimpleNamespace
+
+    dep = MagicMock()
+    dep.id = 9
+    dep.tenant_id = 1
+    dep.status = "active"
+    dep.execution_mode = "paper"
+    dep.capital_budget = 1000.0
+    dep.realized_pnl = 0.0
+    dep.total_orders = 1
+    dep.max_open_positions = 10
+    dep.dsl_snapshot = CRYPTO_HF_3E_BANDIT_15M_DSL
+    dep.sidecar_metadata = {
+        "leverage": 3.0,
+        "margin_mode": "isolated",
+        "hf3e_state": {
+            "positions": {
+                "SOL/USDT": {
+                    "symbol": "SOL/USDT",
+                    "engine": "S1_PB21_15M",
+                    "side": "LONG",
+                    "entry_price": 100.0,
+                }
+            }
+        },
+    }
+    dep.last_error = None
+
+    runner = MagicMock()
+    runner._load_open_positions.return_value = {}
+    runner._resolve_leverage.return_value = (3.0, "isolated")
+    runner._is_paper_mode.return_value = True
+
+    closed_row = SimpleNamespace(pnl_usdt=4.27, exit_price=104.0, current_price=104.0)
+    db = MagicMock()
+    q = db.query.return_value
+    q.filter.return_value = q
+    q.order_by.return_value = q
+    q.first.return_value = closed_row
+
+    batch_mock = {"all_crypto_tickers": {"BTCUSDT": {"last": 50000.0, "qv_24h": 5e9}}, "funding": {}}
+    with (
+        patch("app.services.hf_3e_bandit_engine._fetch_binance_fapi_batch_sync", return_value=batch_mock),
+        patch("app.services.hf_3e_bandit_engine._fetch_binance_15m_df_sync", return_value=None),
+    ):
+        res = asyncio.run(HF3EngineBanditEngine().evaluate(db, dep, runner=runner, dry_evaluate=False))
+
+    assert res["engine_profile"] == "hf_3e_bandit_15m"
+    assert dep.realized_pnl == 4.27
+    assert "SOL/USDT" not in dep.sidecar_metadata["hf3e_state"]["positions"]
+
+
+def test_paper_signal_service_exempts_hf3e_and_micro_oi_from_global_trailing():
+    """Regression: hf_3e_bandit_15m and micro_oi_spot_15m manage their own trailing stops and must not be overridden."""
+    from types import SimpleNamespace
+    from app.services.paper_signal_service import PaperSignalService
+
+    fake_deps = [
+        SimpleNamespace(id=9, dsl_snapshot={"engine_profile": "hf_3e_bandit_15m", "risk": {"trailing_stop": True}}),
+        SimpleNamespace(id=12, dsl_snapshot={"engine_profile": "micro_oi_spot_15m", "risk": {"trailing_stop": True}}),
+        SimpleNamespace(id=1, dsl_snapshot={"engine_profile": "", "risk": {"trailing_stop": True, "trailing_stop_positive": 0.03}}),
+    ]
+    db = MagicMock()
+    q = db.query.return_value
+    q.filter.return_value = q
+    q.all.return_value = fake_deps
+
+    rows = [
+        SimpleNamespace(id="p9", source_type="deployment:9"),
+        SimpleNamespace(id="p12", source_type="deployment:12"),
+        SimpleNamespace(id="p1", source_type="deployment:1"),
+    ]
+    cfgs = PaperSignalService(db)._load_deployment_trailing_configs(rows)
+    assert "p9" not in cfgs
+    assert "p12" not in cfgs
+    assert "p1" in cfgs and cfgs["p1"]["distance"] == 0.03
