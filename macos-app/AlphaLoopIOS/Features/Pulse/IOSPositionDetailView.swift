@@ -51,6 +51,25 @@ struct IOSPositionDetailView: View {
         }
         .navigationTitle(target.canCancelOrder ? L10n.IOS.pendingOrders : L10n.IOS.positionDetail)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    IOSHaptics.selection()
+                    env.inspectSymbol(
+                        target.symbol,
+                        entryPrice: target.entryPrice,
+                        stopLoss: target.stopLoss,
+                        takeProfit: target.takeProfit
+                    )
+                } label: {
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
+                }
+                .accessibilityIdentifier("open-symbol-chart")
+                .accessibilityLabel(L10n.IOS.klineTitle)
+            }
+        }
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
             await vm.runLifecycle(client: env.client, accountMode: env.accountMode)
         }

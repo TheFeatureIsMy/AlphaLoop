@@ -19,6 +19,10 @@ settings:
     Release:
       API_BASE_URL: "https://api.novspaceai.xyz"
 
+packages:
+  CandleKit:
+    path: Vendor/CandleKit
+
 targets:
   AlphaLoopIOS:
     type: application
@@ -40,6 +44,8 @@ targets:
     dependencies:
       - target: AlphaLoopLiveActivity
         embed: true
+      - package: CandleKit
+        product: CandleKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.alphaloop.ios

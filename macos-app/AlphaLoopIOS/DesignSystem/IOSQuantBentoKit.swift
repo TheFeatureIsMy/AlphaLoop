@@ -1,49 +1,66 @@
 import SwiftUI
 
-// MARK: - Clean Achromatic Circular Asset Monogram (Apple Wallet / Robinhood Style)
+// MARK: - Verified Crypto SVG Asset Badge + Brand-Color Equity Monogram
 
 struct IOSAssetGlyph: View {
     let symbol: String
     var size: CGFloat = 36
 
+    private static let cryptoAssetSet: Set<String> = [
+        "BTC", "ETH", "SOL", "USDT", "USDC", "BNB", "XRP", "DOGE",
+        "LINK", "AVAX", "ADA", "MATIC", "DOT", "LTC", "TRX", "UNI",
+        "AAVE", "ARB", "OP", "SUI",
+    ]
+
+    private static let equityBrandColors: [String: Color] = [
+        "NVDA": Color(red: 0.46, green: 0.72, blue: 0.0),
+        "AAPL": Color(red: 0.24, green: 0.26, blue: 0.30),
+        "TSLA": Color(red: 0.89, green: 0.10, blue: 0.15),
+        "MSFT": Color(red: 0.0, green: 0.47, blue: 0.84),
+        "GOOG": Color(red: 0.26, green: 0.52, blue: 0.96),
+        "GOOGL": Color(red: 0.26, green: 0.52, blue: 0.96),
+        "META": Color(red: 0.02, green: 0.41, blue: 0.89),
+        "AMZN": Color(red: 1.0, green: 0.60, blue: 0.0),
+        "SPY": Color(red: 0.18, green: 0.34, blue: 0.65),
+        "QQQ": Color(red: 0.25, green: 0.29, blue: 0.72),
+    ]
+
     private var base: String {
-        let upper = symbol.uppercased()
+        let upper = symbol.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
         if let slash = upper.firstIndex(of: "/") { return String(upper[..<slash]) }
-        if upper.hasSuffix("USDT") { return String(upper.dropLast(4)) }
+        if upper.hasSuffix("USDT") && upper.count > 4 { return String(upper.dropLast(4)) }
+        if upper.hasSuffix("USD") && upper.count > 3 && !Self.equityBrandColors.keys.contains(upper) {
+            return String(upper.dropLast(3))
+        }
         if let dot = upper.firstIndex(of: ".") { return String(upper[..<dot]) }
-        return String(upper.prefix(4))
+        return String(upper.prefix(5))
     }
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(IOSTheme.surface)
-            glyphContent
-                .foregroundStyle(IOSTheme.text)
+        Group {
+            if Self.cryptoAssetSet.contains(base) {
+                Image("crypto_\(base.lowercased())")
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(IOSTheme.hairline, lineWidth: 0.5))
+            } else {
+                let bg = Self.equityBrandColors[base] ?? IOSTheme.surfaceElevated
+                let fg: Color = Self.equityBrandColors[base] != nil ? .white : IOSTheme.text
+                ZStack {
+                    Circle().fill(bg)
+                    Text(String(base.prefix(base.count <= 3 ? base.count : 2)))
+                        .font(.system(size: size * (base.count <= 2 ? 0.36 : 0.29), weight: .bold, design: .rounded))
+                        .foregroundStyle(fg)
+                        .minimumScaleFactor(0.7)
+                }
+                .frame(width: size, height: size)
+                .overlay(Circle().stroke(IOSTheme.hairline, lineWidth: 0.5))
+            }
         }
-        .frame(width: size, height: size)
         .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private var glyphContent: some View {
-        switch base {
-        case "BTC":
-            Image(systemName: "bitcoinsign")
-                .font(.system(size: size * 0.42, weight: .bold))
-        case "ETH":
-            Image(systemName: "diamond.fill")
-                .font(.system(size: size * 0.36, weight: .semibold))
-        case "SOL":
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: size * 0.40, weight: .bold))
-        case "LINK":
-            Image(systemName: "hexagon")
-                .font(.system(size: size * 0.40, weight: .bold))
-        default:
-            Text(String(base.prefix(2)))
-                .font(.system(size: size * 0.33, weight: .bold))
-        }
     }
 }
 

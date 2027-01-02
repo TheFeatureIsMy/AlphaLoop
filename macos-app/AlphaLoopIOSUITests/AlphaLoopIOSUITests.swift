@@ -219,5 +219,19 @@ final class AlphaLoopIOSUITests: XCTestCase {
         app.tabBars.buttons["风控"].tap()
         XCTAssertTrue(app.navigationBars["风控"].waitForExistence(timeout: 15))
         capture("06_shield")
+
+        // 7. Native CandleKit Symbol Terminal (Real Crypto SVG + Candlesticks + Indicators + Order Lines)
+        app.tabBars.buttons["态势"].tap()
+        XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
+        let posRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'position-link-'")).firstMatch
+        if scrollUntilHittable(app, posRow) {
+            posRow.tap()
+            let chartBtn = elementById(app, "open-symbol-chart")
+            if chartBtn.waitForExistence(timeout: 8) {
+                chartBtn.tap()
+                Thread.sleep(forTimeInterval: 1.4)
+                capture("07_symbol_detail")
+            }
+        }
     }
 }

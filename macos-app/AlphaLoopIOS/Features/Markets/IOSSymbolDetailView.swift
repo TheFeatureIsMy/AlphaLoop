@@ -1,12 +1,27 @@
+import CandleKit
 import SwiftUI
 
 struct IOSSymbolDetailView: View {
     @Bindable var env: IOSAppEnvironment
     @State private var vm: SymbolDetailViewModel
     @State private var debouncer = IOSDebouncer()
+    @State private var chartState = CandleChartState(candleSpacing: 9)
+    @State private var inspectedCandle: Candle?
+    @State private var seriesType: ChartSeriesType = .candles
+    @State private var enabledIndicators: Set<IndicatorChoice> = [.ma7, .ema25]
+    @State private var selectedEventTitle: String?
     @Namespace private var tfNamespace
 
     private let timeframes = ["15m", "1h", "4h", "1d"]
+
+    private enum IndicatorChoice: String, CaseIterable, Identifiable {
+        case ma7 = "MA7"
+        case ema25 = "EMA25"
+        case boll = "BOLL"
+        case vwap = "VWAP"
+
+        var id: String { rawValue }
+    }
 
     init(env: IOSAppEnvironment, inspection: IOSSymbolInspection) {
         self.env = env
@@ -15,20 +30,181 @@ struct IOSSymbolDetailView: View {
 
     private var sl: Double? { vm.inspection.stopLoss ?? vm.latestSignal?.stopLoss }
     private var tp: Double? { vm.inspection.takeProfit ?? vm.latestSignal?.takeProfit }
+    private var entry: Double? { vm.inspection.entryPrice ?? vm.latestSignal?.entryPrice }
+
+    private var isFavorite: Bool {
+        env.favoriteSymbols.contains(vm.symbol)
+    }
+
+    /// Sorted ascending and deduplicated by timestamp as required by CandleKit.
+    private var chartCandles: [Candle] {
+        var seen = Set<Date>()
+        var result: [Candle] = []
+        result.reserveCapacity(vm.candles.count)
+        for bar in vm.candles.sorted(by: { $0.time < $1.time }) {
+            let date = bar.date
+            guard seen.insert(date).inserted else { continue }
+            result.append(Candle(
+                time: date,
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                volume: bar.volume
+            ))
+        }
+        return result
+    }
+
+    private var activeIndicators: [ChartIndicator] {
+        var items: [ChartIndicator] = []
+        if enabledIndicators.contains(.ma7) {
+            items.append(.sma(7, color: Color(red: 0.96, green: 0.65, blue: 0.14), lineWidth: 1.25))
+        }
+        if enabledIndicators.contains(.ema25) {
+            items.append(.ema(25, color: Color(red: 0.44, green: 0.56, blue: 1.0), lineWidth: 1.25))
+        }
+        if enabledIndicators.contains(.boll) {
+            items.append(.bollingerBands(period: 20, multiplier: 2))
+        }
+        if enabledIndicators.contains(.vwap) {
+            items.append(.vwap())
+        }
+        return items
+    }
+
+    private var chartOrderLines: [ChartOrderLine] {
+        var lines: [ChartOrderLine] = []
+        if let entry, entry > 0 {
+            lines.append(ChartOrderLine(
+                id: "entry",
+                price: entry,
+                kind: .position,
+                label: L10n.zh("入场", en: "Entry")
+            ))
+        }
+        if let sl, sl > 0 {
+            lines.append(ChartOrderLine(
+                id: "sl",
+                price: sl,
+                kind: .stopLoss,
+                label: L10n.zh("止损", en: "SL")
+            ))
+        }
+        if let tp, tp > 0 {
+            lines.append(ChartOrderLine(
+                id: "tp",
+                price: tp,
+                kind: .takeProfit,
+                label: L10n.zh("止盈", en: "TP")
+            ))
+        }
+        return lines
+    }
+
+    private var chartEvents: [ChartEvent] {
+        guard !chartCandles.isEmpty else { return [] }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoBasic = ISO8601DateFormatter()
+        let firstTime = chartCandles.first!.time
+        let lastTime = chartCandles.last!.time
+
+        return vm.signals.prefix(6).compactMap { signal in
+            guard let raw = signal.createdAt else { return nil }
+            guard let dt = iso.date(from: raw) ?? isoBasic.date(from: raw) else { return nil }
+            guard dt >= firstTime && dt <= lastTime else { return nil }
+            let dir = signal.isShort ? L10n.IOS.short : L10n.IOS.long
+            return ChartEvent(
+                time: dt,
+                kind: .custom,
+                title: "\(dir) · \(signal.confidencePct)%",
+                detail: signal.displayThesis
+            )
+        }
+    }
+
+    private var candleStyle: CandleChartStyle {
+        CandleChartStyle(
+            upColor: env.gainUpColor,
+            downColor: env.gainDownColor,
+            bodyWidthRatio: 0.68,
+            volumeOpacity: 0.28,
+            gridColor: IOSTheme.hairline,
+            axisLabelColor: IOSTheme.textMuted,
+            crosshairColor: IOSTheme.textSecondary,
+            indicatorPalette: [
+                Color(red: 0.96, green: 0.65, blue: 0.14),
+                Color(red: 0.44, green: 0.56, blue: 1.0),
+                IOSTheme.info,
+                IOSTheme.textSecondary,
+            ],
+            priceAxisMaterial: .ultraThinMaterial,
+            crosshairDimOpacity: 0.30,
+            seriesType: seriesType
+        )
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: IOSSpacing.lg) {
+            VStack(alignment: .leading, spacing: IOSSpacing.md) {
                 banners
+                    .padding(.horizontal, IOSSpacing.md)
+
                 heroPriceHeader
-                klineCard
+                    .padding(.horizontal, IOSSpacing.md)
+
+                ohlcReadoutBar
+                    .padding(.horizontal, IOSSpacing.md)
+
+                timeframeBar
+                    .padding(.horizontal, IOSSpacing.md)
+
+                // Edge-to-edge native CandleKit canvas (zero card-in-card chrome)
+                chartSection
+
+                indicatorToolbar
+                    .padding(.horizontal, IOSSpacing.md)
+
+                if let selectedEventTitle {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(IOSTheme.info)
+                        Text(selectedEventTitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(IOSTheme.text)
+                            .lineLimit(2)
+                        Spacer()
+                        Button {
+                            withAnimation(.snappy(duration: 0.22)) {
+                                self.selectedEventTitle = nil
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(IOSTheme.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+                    .padding(.horizontal, IOSSpacing.md)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if entry != nil || sl != nil || tp != nil {
+                    protectionSummaryBand
+                        .padding(.horizontal, IOSSpacing.md)
+                }
 
                 if !vm.signals.isEmpty {
                     relatedSignalsSection
+                        .padding(.horizontal, IOSSpacing.md)
                 }
             }
-            .padding(.horizontal, IOSSpacing.md)
-            .padding(.top, IOSSpacing.sm)
+            .padding(.top, IOSSpacing.xs)
             .padding(.bottom, IOSSpacing.xl)
         }
         .iosPageBackground()
@@ -40,13 +216,45 @@ struct IOSSymbolDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker(L10n.zh("图表样式", en: "Chart Style"), selection: $seriesType) {
+                        Label(L10n.zh("蜡烛图", en: "Candles"), systemImage: "chart.bar.xaxis").tag(ChartSeriesType.candles)
+                        Label(L10n.zh("面积图", en: "Area"), systemImage: "chart.line.uptrend.xyaxis").tag(ChartSeriesType.area)
+                        Label(L10n.zh("折线图", en: "Line"), systemImage: "waveform.path.ecg").tag(ChartSeriesType.line)
+                        Label("Heikin-Ashi", systemImage: "chart.bar.fill").tag(ChartSeriesType.heikinAshi)
+                    }
+                    if !chartState.isFollowingLatest {
+                        Button {
+                            chartState.scrollToLatest()
+                            IOSHaptics.selection()
+                        } label: {
+                            Label(L10n.zh("回到最新 K 线", en: "Jump to Latest"), systemImage: "arrow.right.to.line")
+                        }
+                    }
+                    Button {
+                        chartState.resetZoom()
+                        chartState.resetPriceScale()
+                        IOSHaptics.selection()
+                    } label: {
+                        Label(L10n.zh("重置缩放", en: "Reset Zoom"), systemImage: "arrow.counterclockwise")
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
+                }
+                .accessibilityLabel(L10n.zh("图表选项", en: "Chart Options"))
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     env.toggleFavorite(vm.symbol)
                     IOSHaptics.selection()
                 } label: {
-                    Image(systemName: env.favoriteSymbols.contains(vm.symbol) ? "heart.fill" : "heart")
+                    Image(systemName: isFavorite ? "star.fill" : "star")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(env.favoriteSymbols.contains(vm.symbol) ? IOSTheme.accent : IOSTheme.textSecondary)
+                        .foregroundStyle(isFavorite ? IOSTheme.warning : IOSTheme.textSecondary)
+                        .symbolEffect(.bounce, value: isFavorite)
                 }
                 .accessibilityLabel(L10n.zh("自选收藏", en: "Toggle Favorite"))
             }
@@ -64,95 +272,126 @@ struct IOSSymbolDetailView: View {
         }
     }
 
-    // MARK: - Borderless Price Hero
+    // MARK: - Borderless Price Hero (Real Crypto SVG + Numeric Roll)
 
     private var heroPriceHeader: some View {
+        let displayedPrice = inspectedCandle?.close ?? vm.lastPrice
         let changeColor = env.gainColor(for: vm.changePct)
 
-        return VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-            HStack(spacing: IOSSpacing.sm) {
-                IOSAssetGlyph(symbol: vm.symbol, size: 36)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                IOSAssetGlyph(symbol: vm.symbol, size: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(vm.symbol)
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(IOSTheme.text)
-                    Text("\(L10n.IOS.market) · \(IOSMarketInference.market(for: vm.symbol).uppercased())")
-                        .font(IOSTheme.monoLabel)
-                        .foregroundStyle(IOSTheme.textMuted)
+                    Text("\(L10n.IOS.market) · \(IOSMarketInference.market(for: vm.symbol).uppercased()) · \(vm.timeframe.uppercased())")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
                 Spacer()
-                if sl != nil || tp != nil {
-                    IOSBadge(text: "SL/TP", color: IOSTheme.info)
+                if !chartState.isFollowingLatest {
+                    Button {
+                        chartState.scrollToLatest()
+                        IOSHaptics.selection()
+                    } label: {
+                        Image(systemName: "arrow.right.to.line")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(IOSTheme.text)
+                            .frame(width: 30, height: 30)
+                            .background(IOSTheme.surface, in: Circle())
+                    }
+                    .buttonStyle(.iosCardPress)
+                    .transition(.scale.combined(with: .opacity))
                 }
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: IOSSpacing.sm) {
-                Text(vm.lastPrice > 0 ? IOSTheme.formatPrice(vm.lastPrice) : "—")
-                    .font(IOSTheme.heroNumber)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(displayedPrice > 0 ? IOSTheme.formatPrice(displayedPrice) : "—")
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                    .tracking(-0.8)
                     .monospacedDigit()
-                    .contentTransition(.numericText(value: vm.lastPrice))
+                    .contentTransition(.numericText(value: displayedPrice))
+                    .animation(.snappy(duration: 0.25), value: displayedPrice)
                     .foregroundStyle(IOSTheme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
                 Text(String(format: "%+.2f%%", vm.changePct))
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 13, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(changeColor)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(changeColor.opacity(0.14), in: Capsule())
+                    .padding(.vertical, 3.5)
+                    .background(changeColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .padding(.top, 2)
         }
     }
 
-    // MARK: - K-Line Chart Card
+    // MARK: - Live Crosshair OHLC Strip
 
-    private var klineCard: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-            HStack {
-                IOSSectionLabel(text: L10n.IOS.klineTitle)
-                Spacer()
-                if let lastBar = vm.candles.last {
-                    Text("H \(IOSTheme.formatPrice(lastBar.high))  L \(IOSTheme.formatPrice(lastBar.low))")
-                        .font(IOSTheme.monoLabel)
-                        .foregroundStyle(IOSTheme.textMuted)
-                }
-            }
+    private var ohlcReadoutBar: some View {
+        let bar = inspectedCandle ?? chartCandles.last
+        let oText = bar.map { IOSTheme.formatPrice($0.open) } ?? "—"
+        let hText = bar.map { IOSTheme.formatPrice($0.high) } ?? "—"
+        let lText = bar.map { IOSTheme.formatPrice($0.low) } ?? "—"
+        let cText = bar.map { IOSTheme.formatPrice($0.close) } ?? "—"
 
-            timeframeChips
-
-            if vm.isInitialLoading {
-                IOSSkeletonRows(count: 2)
-            } else if vm.shouldShowCandlesEmptyState {
-                IOSEmptyStateView(
-                    title: L10n.IOS.klineTitle,
-                    message: L10n.zh("当前周期暂无 K 线数据，可切换其他周期重试。", en: "No candles in this timeframe; try another interval."),
-                    systemImage: "chart.xyaxis.line"
-                )
-            } else if !vm.candles.isEmpty {
-                candleChart
-            }
+        return HStack(spacing: 0) {
+            ohlcCell(L10n.zh("开", en: "O"), value: oText, tint: IOSTheme.text)
+            ohlcCell(L10n.zh("高", en: "H"), value: hText, tint: env.gainUpColor)
+            ohlcCell(L10n.zh("低", en: "L"), value: lText, tint: env.gainDownColor)
+            ohlcCell(L10n.zh("收", en: "C"), value: cText, tint: IOSTheme.text, alignment: .trailing)
         }
-        .iosCard()
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
     }
 
-    private var timeframeChips: some View {
-        HStack(spacing: 4) {
+    private func ohlcCell(
+        _ label: String,
+        value: String,
+        tint: Color,
+        alignment: HorizontalAlignment = .leading
+    ) -> some View {
+        VStack(alignment: alignment, spacing: 1) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(IOSTheme.textMuted)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+        }
+        .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+    }
+
+    // MARK: - Adaptive Timeframe Selector (Matched Spring Capsule)
+
+    private var timeframeBar: some View {
+        HStack(spacing: 2) {
             ForEach(timeframes, id: \.self) { tf in
                 let active = vm.timeframe == tf
                 Button {
                     guard !active else { return }
                     IOSHaptics.selection()
-                    Task { await vm.changeTimeframe(tf) }
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                        Task { await vm.changeTimeframe(tf) }
+                    }
                 } label: {
-                    Text(tf)
-                        .font(.system(size: 12, weight: active ? .bold : .medium, design: .monospaced))
+                    Text(tf.uppercased())
+                        .font(.system(size: 12, weight: active ? .bold : .medium))
+                        .monospacedDigit()
                         .foregroundStyle(active ? IOSTheme.text : IOSTheme.textSecondary)
-                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .frame(maxWidth: .infinity, minHeight: 30)
                         .background {
                             if active {
-                                Capsule()
-                                    .fill(Color.white.opacity(0.13))
-                                    .matchedGeometryEffect(id: "tfPill", in: tfNamespace)
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(IOSTheme.surfaceElevated)
+                                    .shadow(color: Color.black.opacity(0.08), radius: 2, x: 0, y: 1)
+                                    .matchedGeometryEffect(id: "tfActiveThumb", in: tfNamespace)
                             }
                         }
                 }
@@ -161,108 +400,124 @@ struct IOSSymbolDetailView: View {
             }
         }
         .padding(3)
-        .background(Color.white.opacity(0.05), in: Capsule())
-        .overlay(Capsule().stroke(IOSTheme.hairline, lineWidth: 0.5))
+        .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private var candleChart: some View {
-        let bars = Array(vm.candles.suffix(80))
-        let highs = bars.map(\.high)
-        let lows = bars.map(\.low)
-        let rawMin = min(lows.min() ?? 0, sl ?? .infinity)
-        let rawMax = max(highs.max() ?? 1, tp ?? -.infinity)
-        let minV = rawMin.isFinite ? rawMin : 0
-        let maxV = rawMax.isFinite && rawMax > minV ? rawMax : minV * 1.01
-        let upColor = env.gainUpColor
-        let downColor = env.gainDownColor
-        let slValue = sl
-        let tpValue = tp
+    // MARK: - Full-Bleed Native CandleKit Chart
 
-        return ZStack(alignment: .topTrailing) {
-            Canvas { context, size in
-                let w = size.width
-                let h = size.height
-                func yOf(_ price: Double) -> CGFloat {
-                    guard maxV > minV else { return h / 2 }
-                    let ratio = (price - minV) / (maxV - minV)
-                    return h - CGFloat(ratio) * (h - 24) - 12
+    @ViewBuilder
+    private var chartSection: some View {
+        if vm.isInitialLoading {
+            IOSSkeletonRows(count: 3)
+                .padding(.horizontal, IOSSpacing.md)
+                .frame(height: 312)
+        } else if vm.shouldShowCandlesEmptyState {
+            IOSEmptyStateView(
+                title: L10n.IOS.klineTitle,
+                message: L10n.zh("当前周期暂无 K 线数据，可切换其他周期重试。", en: "No candles in this timeframe; try another interval."),
+                systemImage: "chart.xyaxis.line"
+            )
+            .padding(.horizontal, IOSSpacing.md)
+            .frame(height: 312)
+        } else if !chartCandles.isEmpty {
+            CandlestickChart(chartCandles, state: chartState)
+                .candleChartStyle(candleStyle)
+                .seriesType(seriesType)
+                .indicators(activeIndicators)
+                .orderLines(chartOrderLines)
+                .eventMarkers(chartEvents) { cluster in
+                    IOSHaptics.selection()
+                    withAnimation(.snappy(duration: 0.22)) {
+                        let primary = cluster.primary
+                        selectedEventTitle = primary.detail.map { "\(primary.title) · \($0)" } ?? primary.title
+                    }
                 }
-
-                // Subtle horizontal reference gridlines
-                for step in 1...3 {
-                    let y = h * CGFloat(step) / 4.0
-                    var grid = Path()
-                    grid.move(to: CGPoint(x: 0, y: y))
-                    grid.addLine(to: CGPoint(x: w, y: y))
-                    context.stroke(grid, with: .color(Color.white.opacity(0.05)), lineWidth: 0.5)
+                .volumeVisible(true)
+                .headerVisible(false)
+                .onCrosshairChange { candle in
+                    inspectedCandle = candle
                 }
-
-                let slot = w / CGFloat(max(1, bars.count))
-                let bodyWidth = max(2, slot * 0.62)
-
-                for (idx, bar) in bars.enumerated() {
-                    let cx = CGFloat(idx) * slot + slot / 2
-                    let color = bar.close >= bar.open ? upColor : downColor
-
-                    var wick = Path()
-                    wick.move(to: CGPoint(x: cx, y: yOf(bar.high)))
-                    wick.addLine(to: CGPoint(x: cx, y: yOf(bar.low)))
-                    context.stroke(wick, with: .color(color), lineWidth: 1)
-
-                    let top = min(yOf(bar.open), yOf(bar.close))
-                    let bottom = max(yOf(bar.open), yOf(bar.close))
-                    let rect = CGRect(x: cx - bodyWidth / 2, y: top, width: bodyWidth, height: max(1.5, bottom - top))
-                    context.fill(Path(roundedRect: rect, cornerRadius: 0.8), with: .color(color))
-                }
-
-                if let slVal = slValue, slVal >= minV * 0.98, slVal <= maxV * 1.02 {
-                    var line = Path()
-                    line.move(to: CGPoint(x: 0, y: yOf(slVal)))
-                    line.addLine(to: CGPoint(x: w, y: yOf(slVal)))
-                    context.stroke(line, with: .color(IOSTheme.riskDanger.opacity(0.85)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                }
-
-                if let tpVal = tpValue, tpVal >= minV * 0.98, tpVal <= maxV * 1.02 {
-                    var line = Path()
-                    line.move(to: CGPoint(x: 0, y: yOf(tpVal)))
-                    line.addLine(to: CGPoint(x: w, y: yOf(tpVal)))
-                    context.stroke(line, with: .color(upColor.opacity(0.85)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                }
-            }
-            .frame(height: 248)
-
-            // High / Low price tags
-            VStack {
-                Text(IOSTheme.formatPrice(maxV))
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(IOSTheme.textMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.55), in: Capsule())
-                Spacer()
-                Text(IOSTheme.formatPrice(minV))
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(IOSTheme.textMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.55), in: Capsule())
-            }
-            .padding(8)
+                .frame(height: 320)
+                .accessibilityIdentifier("candlekit-chart")
         }
-        .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-                .stroke(IOSTheme.hairline, lineWidth: 0.5)
-        )
+    }
+
+    // MARK: - Indicator Overlay Chips
+
+    private var indicatorToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(IndicatorChoice.allCases) { choice in
+                    let active = enabledIndicators.contains(choice)
+                    Button {
+                        IOSHaptics.selection()
+                        withAnimation(.snappy(duration: 0.2)) {
+                            if active {
+                                enabledIndicators.remove(choice)
+                            } else {
+                                enabledIndicators.insert(choice)
+                            }
+                        }
+                    } label: {
+                        Text(choice.rawValue)
+                            .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(active ? IOSTheme.primaryActionBg : IOSTheme.surface, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer(minLength: 4)
+
+                Text(L10n.zh("长按十字光标 · 双指缩放", en: "Hold crosshair · Pinch zoom"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(IOSTheme.textMuted)
+            }
+        }
+    }
+
+    // MARK: - Protection Summary Strip
+
+    private var protectionSummaryBand: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                protectionCell(L10n.IOS.entryPrice, value: entry, tint: IOSTheme.text, alignment: .leading)
+                protectionCell(L10n.IOS.stopLoss, value: sl, tint: IOSTheme.riskDanger, alignment: .center)
+                protectionCell(L10n.IOS.takeProfit, value: tp, tint: env.gainUpColor, alignment: .trailing)
+            }
+            .padding(.vertical, 10)
+            .padding(.horizontal, 12)
+        }
+        .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+    }
+
+    private func protectionCell(_ title: String, value: Double?, tint: Color, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(IOSTheme.textMuted)
+            Text(value.map { IOSTheme.formatPrice($0) } ?? "—")
+                .font(.system(size: 13.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(value != nil ? tint : IOSTheme.textMuted)
+        }
+        .frame(maxWidth: .infinity, alignment: alignment == .center ? .center : (alignment == .trailing ? .trailing : .leading))
     }
 
     // MARK: - Related Signals
 
     private var relatedSignalsSection: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-            IOSSectionLabel(text: "\(L10n.IOS.relatedSignals) (\(vm.signals.count))")
+        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
+            Text("\(L10n.IOS.relatedSignals) (\(vm.signals.count))")
+                .font(IOSTheme.sectionTitle)
+                .foregroundStyle(IOSTheme.text)
+                .padding(.top, 4)
+
             VStack(spacing: 0) {
-                let items = Array(vm.signals.prefix(10))
+                let items = Array(vm.signals.prefix(8))
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, signal in
                     NavigationLink(value: IOSRoute.signalDetail(signal.id)) {
                         HStack(spacing: IOSSpacing.sm) {
@@ -272,11 +527,12 @@ struct IOSSymbolDetailView: View {
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(signal.displayThesis)
-                                    .font(IOSTheme.bodyText)
+                                    .font(.system(size: 14))
                                     .foregroundStyle(IOSTheme.text)
                                     .lineLimit(2)
                                 Text("\(L10n.IOS.confidence) \(signal.confidencePct)%")
-                                    .font(IOSTheme.monoLabel)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .monospacedDigit()
                                     .foregroundStyle(IOSTheme.textMuted)
                             }
                             Spacer()
@@ -284,7 +540,7 @@ struct IOSSymbolDetailView: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(IOSTheme.textMuted)
                         }
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 11)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.iosCardPress)
@@ -294,48 +550,71 @@ struct IOSSymbolDetailView: View {
                     }
                 }
             }
-            .iosCard()
         }
     }
 
-    // MARK: - Sticky Frosted Action Dock
+    // MARK: - Sticky Trade Action Dock
 
     private var stickyActionDock: some View {
-        HStack(spacing: IOSSpacing.sm) {
+        HStack(spacing: IOSSpacing.xs) {
             Button {
                 IOSHaptics.selection()
                 env.present(.alertEditor(symbol: vm.symbol, referencePrice: vm.lastPrice > 0 ? vm.lastPrice : nil))
             } label: {
-                Text(L10n.IOS.priceAlert)
-                    .font(.system(size: 15, weight: .semibold))
+                Image(systemName: "bell")
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(IOSTheme.text)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(IOSTheme.surface, in: Capsule())
+                    .frame(width: 48, height: 46)
+                    .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.iosCardPress)
+            .accessibilityLabel(L10n.IOS.priceAlert)
+
+            Button {
+                IOSHaptics.selection()
+                let ref = vm.lastPrice
+                let buySL = sl.flatMap { (ref <= 0 || $0 < ref) ? $0 : nil }
+                let buyTP = tp.flatMap { (ref <= 0 || $0 > ref) ? $0 : nil }
+                env.openQuickFollow(
+                    symbol: vm.symbol,
+                    side: "buy",
+                    referencePrice: ref > 0 ? ref : nil,
+                    stopLoss: buySL,
+                    takeProfit: buyTP
+                )
+            } label: {
+                Text(L10n.zh("买入做多", en: "Buy / Long"))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(env.gainUpColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.iosCardPress)
 
             Button {
                 IOSHaptics.selection()
-                let side = vm.latestSignal.map { $0.isShort ? "sell" : "buy" } ?? "buy"
+                let ref = vm.lastPrice
+                let sellSL = sl.flatMap { (ref <= 0 || $0 > ref) ? $0 : nil }
+                let sellTP = tp.flatMap { (ref <= 0 || $0 < ref) ? $0 : nil }
                 env.openQuickFollow(
                     symbol: vm.symbol,
-                    side: side,
-                    referencePrice: vm.lastPrice > 0 ? vm.lastPrice : nil,
-                    stopLoss: sl,
-                    takeProfit: tp
+                    side: "sell",
+                    referencePrice: ref > 0 ? ref : nil,
+                    stopLoss: sellSL,
+                    takeProfit: sellTP
                 )
             } label: {
-                Text(L10n.IOS.quickFollow)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(IOSTheme.primaryActionFg)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(IOSTheme.primaryActionBg, in: Capsule())
+                Text(L10n.zh("卖出做空", en: "Sell / Short"))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(env.gainDownColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.iosCardPress)
         }
         .padding(.horizontal, IOSSpacing.md)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
         .background(.ultraThinMaterial)
         .overlay(alignment: .top) {
             IOSHairlineDivider()
