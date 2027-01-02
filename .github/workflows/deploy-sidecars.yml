@@ -365,8 +365,8 @@ jobs:
               docker compose -f docker-compose.cloud.yml ${PROFILES} up -d ${SERVICES}
             fi
             docker compose -f docker-compose.cloud.yml up -d api worker
-            curl -fsS --retry 15 --retry-delay 2 --retry-all-errors --retry-connrefused http://127.0.0.1:8000/readiness
+            curl -fsS --retry 35 --retry-delay 2 --retry-all-errors --retry-connrefused http://127.0.0.1:8000/readiness
             if [ '${DEPLOY_NAUTILUS}' = 'true' ]; then
-              docker compose -f docker-compose.cloud.yml --profile nautilus exec -T nautilus-sidecar curl -fsS http://127.0.0.1:8900/health
+              docker compose -f docker-compose.cloud.yml --profile nautilus exec -T nautilus-sidecar curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:8900/health
             fi
           "
