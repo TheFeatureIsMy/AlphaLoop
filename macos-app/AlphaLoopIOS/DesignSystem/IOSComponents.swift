@@ -36,6 +36,7 @@ struct PnLText: View {
         Text(formatted)
             .font(font)
             .monospacedDigit()
+            .contentTransition(.numericText(value: value))
             .foregroundStyle(color)
     }
 
@@ -253,25 +254,89 @@ struct IOSEmptyStateView: View {
     }
 }
 
+// MARK: - Animated Shimmer Skeleton (Replaces Flat Dead Grey Placeholders)
+
+struct IOSShimmerModifier: ViewModifier {
+    @State private var phase: CGFloat = -1.2
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(
+                GeometryReader { geo in
+                    LinearGradient(
+                        colors: [
+                            Color.clear,
+                            Color.white.opacity(0.08),
+                            Color.white.opacity(0.14),
+                            Color.white.opacity(0.08),
+                            Color.clear,
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: geo.size.width * 0.75)
+                    .offset(x: phase * geo.size.width)
+                }
+                .clipped()
+            )
+            .onAppear {
+                #if DEBUG
+                if UserDefaults.standard.bool(forKey: "uiTestMockMode") { return }
+                #endif
+                withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
+                    phase = 1.4
+                }
+            }
+    }
+}
+
 struct IOSSkeletonRows: View {
     var count: Int = 3
 
     var body: some View {
         VStack(spacing: IOSSpacing.sm) {
-            ForEach(0..<max(1, count), id: \.self) { _ in
-                VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-                    RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
-                        .fill(IOSTheme.surfaceElevated)
-                        .frame(height: 16)
-                        .frame(maxWidth: 220, alignment: .leading)
-                    RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+            ForEach(0..<max(1, count), id: \.self) { idx in
+                VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+                    HStack(spacing: IOSSpacing.sm) {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(IOSTheme.surfaceElevated)
+                            .frame(width: 36, height: 36)
+                        VStack(alignment: .leading, spacing: 6) {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(IOSTheme.surfaceElevated)
+                                .frame(width: idx == 0 ? 150 : 120, height: 14)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(IOSTheme.surface)
+                                .frame(width: 88, height: 10)
+                        }
+                        Spacer()
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(IOSTheme.surfaceElevated)
+                            .frame(width: 68, height: 16)
+                    }
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(IOSTheme.surface)
-                        .frame(height: 12)
+                        .frame(height: 6)
                 }
-                .iosCard()
+                .iosCard(padding: IOSSpacing.sm)
+                .modifier(IOSShimmerModifier())
             }
         }
-        .redacted(reason: .placeholder)
         .accessibilityHidden(true)
     }
+}
+
+// MARK: - Tactile Card Press Style (Apple Wallet Physical Micro-Spring)
+
+struct IOSCardPressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.982 : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == IOSCardPressButtonStyle {
+    static var iosCardPress: IOSCardPressButtonStyle { IOSCardPressButtonStyle() }
 }

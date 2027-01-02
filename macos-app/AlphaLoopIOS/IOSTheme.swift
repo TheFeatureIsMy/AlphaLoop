@@ -102,9 +102,24 @@ enum IOSTheme {
     }
 
     static func formatPrice(_ value: Double) -> String {
-        if value >= 1000 { return String(format: "%.2f", value) }
+        if value >= 1000 {
+            return value.formatted(.number.grouping(.automatic).precision(.fractionLength(2)))
+        }
         if value >= 1 { return String(format: "%.4f", value) }
         return String(format: "%.6f", value)
+    }
+
+    static func localizedRiskState(_ state: String) -> String {
+        switch state.lowercased() {
+        case "normal", "healthy", "ok", "safe":
+            return L10n.zh("风控正常", en: "NORMAL")
+        case "restricted", "blocked", "warning", "watch", "degraded":
+            return L10n.zh("限制开仓", en: "RESTRICTED")
+        case "emergency_locked", "locked", "halted", "danger":
+            return L10n.zh("紧急锁定", en: "LOCKED")
+        default:
+            return state.uppercased()
+        }
     }
 }
 

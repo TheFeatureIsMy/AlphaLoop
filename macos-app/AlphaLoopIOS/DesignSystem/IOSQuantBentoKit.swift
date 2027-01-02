@@ -104,21 +104,20 @@ struct IOSChannelNavPill: View {
                 }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Circle()
                     .fill(mode.accentColor)
-                    .frame(width: 6, height: 6)
+                    .frame(width: 7, height: 7)
                 Text(mode.shortLabel)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(mode.accentColor)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(mode.accentColor.opacity(0.8))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(mode.accentColor.opacity(0.14), in: Capsule())
-            .overlay(Capsule().stroke(mode.accentColor.opacity(0.38), lineWidth: 0.75))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+            .contentShape(Capsule())
         }
         .accessibilityLabel(mode.displayName)
     }

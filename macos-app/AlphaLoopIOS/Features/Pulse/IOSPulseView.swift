@@ -15,7 +15,7 @@ struct IOSPulseView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: IOSSpacing.md) {
+            VStack(alignment: .leading, spacing: IOSSpacing.lg) {
                 banners
 
                 if vm.isInitialLoading {
@@ -37,7 +37,7 @@ struct IOSPulseView: View {
             }
             .padding(.horizontal, IOSSpacing.md)
             .padding(.top, IOSSpacing.xs)
-            .padding(.bottom, IOSSpacing.xl)
+            .padding(.bottom, 36)
         }
         .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
         .iosGlassNavigationChrome()
@@ -273,7 +273,7 @@ struct IOSPulseView: View {
                     Circle()
                         .fill((vm.isEmergencyLocked || vm.isManualBlocked) ? IOSTheme.riskDanger : IOSTheme.riskSafe)
                         .frame(width: 6, height: 6)
-                    Text(vm.riskState.uppercased())
+                    Text(IOSTheme.localizedRiskState(vm.riskState))
                         .font(IOSTheme.monoLabel)
                         .foregroundStyle(IOSTheme.textSecondary)
                 }
@@ -282,6 +282,7 @@ struct IOSPulseView: View {
             Text(hideAmounts ? "****.**" : IOSTheme.formatUSD(vm.equity))
                 .font(IOSTheme.heroNumber)
                 .monospacedDigit()
+                .contentTransition(.numericText(value: vm.equity))
                 .foregroundStyle(IOSTheme.text)
 
             HStack(spacing: IOSSpacing.sm) {
@@ -418,7 +419,7 @@ struct IOSPulseView: View {
                         .foregroundStyle(IOSTheme.textMuted)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.iosCardPress)
 
             // Bento 4: Risk Firewall Shield (Tap -> Shield)
             Button {
@@ -444,7 +445,7 @@ struct IOSPulseView: View {
                         .foregroundStyle(IOSTheme.textMuted)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.iosCardPress)
         }
     }
 

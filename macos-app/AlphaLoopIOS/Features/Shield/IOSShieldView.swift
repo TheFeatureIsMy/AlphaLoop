@@ -4,6 +4,7 @@ struct IOSShieldView: View {
     @Bindable var env: IOSAppEnvironment
     @State private var vm: ShieldViewModel
     @State private var showEmergencyConfirm = false
+    @State private var showBarChart = false
 
     init(env: IOSAppEnvironment) {
         self.env = env
@@ -42,7 +43,7 @@ struct IOSShieldView: View {
             }
             .padding(.horizontal, IOSSpacing.md)
             .padding(.top, IOSSpacing.xs)
-            .padding(.bottom, IOSSpacing.xl)
+            .padding(.bottom, 36)
         }
         .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
         .iosGlassNavigationChrome()
@@ -126,7 +127,7 @@ struct IOSShieldView: View {
         return HStack(spacing: IOSSpacing.md) {
             IOSReadinessArcGauge(
                 score: healthScore,
-                subtitle: (vm.riskOverview?.state ?? "normal").uppercased(),
+                subtitle: IOSTheme.localizedRiskState(vm.riskOverview?.state ?? "normal"),
                 accent: gaugeAccent,
                 size: 86
             )
@@ -275,37 +276,59 @@ struct IOSShieldView: View {
             IOSSectionLabel(text: L10n.IOS.tradingJournal)
 
             if let summary = vm.summary {
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: IOSSpacing.xs),
-                        GridItem(.flexible(), spacing: IOSSpacing.xs),
-                        GridItem(.flexible(), spacing: IOSSpacing.xs),
-                    ],
-                    spacing: IOSSpacing.xs
-                ) {
-                    MetricTile(label: L10n.IOS.totalTrades, value: "\(summary.closedTrades)")
-                    MetricTile(label: L10n.IOS.winRate, value: String(format: "%.1f%%", summary.winRatePct))
-                    MetricTile(
+                HStack(spacing: 0) {
+                    journalSummaryStat(label: L10n.IOS.totalTrades, value: "\(summary.closedTrades)", tint: IOSTheme.text)
+                    Divider().frame(height: 28).overlay(IOSTheme.hairline)
+                    journalSummaryStat(label: L10n.IOS.winRate, value: String(format: "%.1f%%", summary.winRatePct), tint: IOSTheme.text)
+                    Divider().frame(height: 28).overlay(IOSTheme.hairline)
+                    journalSummaryStat(
                         label: L10n.IOS.realizedPnl,
                         value: IOSTheme.formatUSD(summary.totalRealizedPnlUsd, signed: true),
-                        valueColor: env.gainColor(for: summary.totalRealizedPnlUsd)
+                        tint: env.gainColor(for: summary.totalRealizedPnlUsd)
                     )
                 }
+                .padding(.vertical, 12)
+                .background(IOSTheme.card, in: RoundedRectangle(cornerRadius: IOSRadius.lg, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: IOSRadius.lg, style: .continuous)
+                        .stroke(IOSTheme.hairline, lineWidth: 0.5)
+                )
             }
 
             if let days = vm.journal?.calendarPnl, !days.isEmpty {
-                IOSPnlCalendarHeatmap(
-                    days: days,
-                    upColor: env.gainUpColor,
-                    downColor: env.gainDownColor
-                )
-                .iosCard(padding: IOSSpacing.sm)
+                VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+                    HStack {
+                        Text(showBarChart ? L10n.zh("近 14 日盈亏分布", en: "14-Day Daily PnL") : L10n.zh("近 21 日盈亏热力复盘", en: "21-Day PnL Heatmap"))
+                            .font(IOSTheme.sectionTitle)
+                            .foregroundStyle(IOSTheme.text)
+                        Spacer()
+                        HStack(spacing: 2) {
+                            chartModeButton(icon: "square.grid.3x3.fill", active: !showBarChart) {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { showBarChart = false }
+                            }
+                            chartModeButton(icon: "chart.bar.fill", active: showBarChart) {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { showBarChart = true }
+                            }
+                        }
+                        .padding(2)
+                        .background(Color.white.opacity(0.06), in: Capsule())
+                    }
 
-                IOSDailyPnlBarChart(
-                    days: days,
-                    upColor: env.gainUpColor,
-                    downColor: env.gainDownColor
-                )
+                    if showBarChart {
+                        IOSDailyPnlBarChart(
+                            days: days,
+                            upColor: env.gainUpColor,
+                            downColor: env.gainDownColor
+                        )
+                    } else {
+                        IOSPnlCalendarHeatmap(
+                            days: days,
+                            upColor: env.gainUpColor,
+                            downColor: env.gainDownColor,
+                            showHeader: false
+                        )
+                    }
+                }
                 .iosCard(padding: IOSSpacing.sm)
             }
 
@@ -429,6 +452,35 @@ struct IOSShieldView: View {
         if abs(value) >= 100 { return String(format: "%.0f", value) }
         if abs(value) >= 1 { return String(format: "%.2f", value) }
         return String(format: "%.4f", value)
+    }
+
+    private func journalSummaryStat(label: String, value: String, tint: Color) -> some View {
+        VStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(IOSTheme.textMuted)
+            Text(value)
+                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func chartModeButton(icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            IOSHaptics.selection()
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(active ? IOSTheme.text : IOSTheme.textMuted)
+                .frame(width: 28, height: 24)
+                .background(active ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func ruleRow(_ label: String, _ value: String) -> some View {

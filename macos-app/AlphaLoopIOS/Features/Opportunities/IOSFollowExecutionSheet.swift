@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 
+/// Production-grade Smart Follow & Risk-Sized Execution Sheet.
+/// Replaces default SwiftUI Form with bespoke tactile pill selectors, live R:R preview, and sticky frosted CTA dock.
 struct IOSFollowExecutionSheet: View {
     @Bindable var env: IOSAppEnvironment
     private let draft: IOSFollowDraft
@@ -57,148 +59,254 @@ struct IOSFollowExecutionSheet: View {
         !isSubmitting && entryPrice > 0 && effectiveSL > 0 && entryPrice != effectiveSL && plan.qty > 0
     }
 
+    private var sideAccent: Color {
+        isShort ? env.gainDownColor : env.gainUpColor
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: IOSSpacing.xs) {
-                        Text(draft.symbol)
-                            .font(IOSTheme.cardTitle)
-                            .foregroundStyle(IOSTheme.text)
-                        IOSBadge(text: draft.market.uppercased(), color: IOSTheme.info)
-                        Spacer()
-                        IOSBadge(text: env.accountMode.codeLabel, color: env.accountMode.accentColor)
-                        if isLiveChannel {
-                            IOSBadge(text: "LIVE", color: IOSTheme.riskDanger)
-                        }
-                    }
-
-                    Picker(L10n.IOS.side, selection: $isShort) {
-                        Text(L10n.IOS.long).tag(false)
-                        Text(L10n.IOS.short).tag(true)
-                    }
-                    .pickerStyle(.segmented)
-
-                    if isLiveChannel {
-                        Picker(L10n.IOS.brokerChannel, selection: $provider) {
-                            ForEach(liveProviders, id: \.self) { item in
-                                Text(item.uppercased()).tag(item)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: IOSSpacing.md) {
+                    // 1. Asset Header + Long/Short Tactile Pill Switch
+                    VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+                        HStack(spacing: IOSSpacing.sm) {
+                            IOSAssetGlyph(symbol: draft.symbol, size: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(draft.symbol)
+                                        .font(IOSTheme.cardTitle)
+                                        .foregroundStyle(IOSTheme.text)
+                                    IOSBadge(text: draft.market.uppercased(), color: IOSTheme.info)
+                                }
+                                Text("\(draft.sourceTag) · \(L10n.zh("置信度", en: "Conf")) \(draft.confidencePct)%")
+                                    .font(IOSTheme.monoLabel)
+                                    .foregroundStyle(IOSTheme.textMuted)
                             }
-                        }
-                    }
-                } header: {
-                    Text(L10n.IOS.followSheetTitle)
-                }
-
-                Section(L10n.IOS.orderType) {
-                    Picker(L10n.IOS.orderType, selection: $isLimit) {
-                        Text(L10n.IOS.marketOrder).tag(false)
-                        Text(L10n.IOS.limitOrder).tag(true)
-                    }
-                    .pickerStyle(.segmented)
-
-                    TextField(isLimit ? L10n.IOS.limitOrder : L10n.IOS.price, text: $priceText)
-                        .keyboardType(.decimalPad)
-                        .font(IOSTheme.monoMetric)
-                        .accessibilityIdentifier("follow-price-field")
-
-                    TextField("\(L10n.IOS.stopLoss) (SL)", text: $stopLossText)
-                        .keyboardType(.decimalPad)
-                        .font(IOSTheme.mono)
-                        .accessibilityIdentifier("follow-sl-field")
-
-                    TextField("\(L10n.IOS.takeProfit) (TP)", text: $takeProfitText)
-                        .keyboardType(.decimalPad)
-                        .font(IOSTheme.mono)
-
-                    Picker(L10n.IOS.riskPctLabel, selection: $riskPct) {
-                        Text("0.5%").tag(0.5)
-                        Text("1.0%").tag(1.0)
-                        Text("1.5%").tag(1.5)
-                        Text("2.0%").tag(2.0)
-                    }
-
-                    if isAShare {
-                        HStack {
-                            Text(L10n.IOS.leverage)
                             Spacer()
-                            Text("1x · A股现货固定无杠杆")
-                                .font(IOSTheme.mono)
-                                .foregroundStyle(IOSTheme.textSecondary)
+                            IOSBadge(
+                                text: isLiveChannel ? "LIVE" : "PAPER",
+                                color: isLiveChannel ? IOSTheme.riskDanger : IOSTheme.paperAccent
+                            )
                         }
-                    } else {
-                        Picker(L10n.IOS.leverage, selection: $leverage) {
-                            ForEach([1.0, 2.0, 3.0, 5.0, 10.0], id: \.self) { lev in
-                                Text(String(format: "%.0fx", lev)).tag(lev)
+
+                        // Buy Long / Sell Short segmented capsule
+                        HStack(spacing: 6) {
+                            directionPill(title: L10n.IOS.long, active: !isShort, color: env.gainUpColor) {
+                                isShort = false
+                            }
+                            directionPill(title: L10n.IOS.short, active: isShort, color: env.gainDownColor) {
+                                isShort = true
+                            }
+                        }
+
+                        if isLiveChannel {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(liveProviders, id: \.self) { item in
+                                        let active = provider == item
+                                        Button {
+                                            IOSHaptics.selection()
+                                            provider = item
+                                        } label: {
+                                            Text(item.uppercased())
+                                                .font(IOSTheme.monoLabel)
+                                                .padding(.horizontal, 12)
+                                                .frame(height: 32)
+                                                .background(active ? env.accountMode.accentColor.opacity(0.18) : IOSTheme.surface, in: Capsule())
+                                                .foregroundStyle(active ? env.accountMode.accentColor : IOSTheme.textSecondary)
+                                                .overlay(Capsule().stroke(active ? env.accountMode.accentColor.opacity(0.45) : IOSTheme.hairline, lineWidth: 0.75))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
                             }
                         }
                     }
-                }
+                    .iosCard(padding: IOSSpacing.sm)
 
-                Section(L10n.zh("风控定仓预览", en: "Position Sizing Preview")) {
-                    previewRow("R 风险预算", IOSTheme.formatUSD(plan.riskBudget), color: IOSTheme.accent)
-                    previewRow(L10n.IOS.quantity, formatQty(plan.qty), color: IOSTheme.text)
-                    previewRow(L10n.IOS.positionValue, IOSTheme.formatUSD(plan.notional), color: IOSTheme.text)
-                    previewRow(L10n.IOS.marginMode, IOSTheme.formatUSD(plan.margin), color: IOSTheme.textSecondary)
-                    previewRow(L10n.zh("止损距离", en: "Stop Distance"), String(format: "%.2f%%", plan.stopDistancePct), color: IOSTheme.riskDanger)
-                    previewRow("R:R", plan.rewardRiskRatio.map { String(format: "%.2f", $0) } ?? "—", color: env.gainUpColor)
-                    if isAShare {
-                        Text(L10n.zh("A 股按 100 股整手向下取整；现金账户需足额保证金。", en: "A-shares round down to 100-share lots; cash account requires full notional."))
+                    // 2. Price / SL / TP & Order Type Card
+                    VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+                        HStack(spacing: 6) {
+                            orderTypePill(title: L10n.IOS.marketOrder, active: !isLimit) { isLimit = false }
+                            orderTypePill(title: L10n.IOS.limitOrder, active: isLimit) { isLimit = true }
+                        }
+
+                        numericField(
+                            label: isLimit ? L10n.IOS.limitOrder : L10n.IOS.price,
+                            placeholder: "0.00",
+                            text: $priceText,
+                            accent: IOSTheme.text,
+                            id: "follow-price-field"
+                        )
+
+                        HStack(spacing: IOSSpacing.xs) {
+                            numericField(
+                                label: "\(L10n.IOS.stopLoss) (SL)",
+                                placeholder: "SL",
+                                text: $stopLossText,
+                                accent: IOSTheme.riskDanger,
+                                id: "follow-sl-field"
+                            )
+                            numericField(
+                                label: "\(L10n.IOS.takeProfit) (TP)",
+                                placeholder: "TP",
+                                text: $takeProfitText,
+                                accent: env.gainUpColor,
+                                id: nil
+                            )
+                        }
+
+                        // Risk % Interactive Pills
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(L10n.IOS.riskPctLabel)
+                                    .font(IOSTheme.captionText)
+                                    .foregroundStyle(IOSTheme.textSecondary)
+                                Spacer()
+                                Text(IOSTheme.formatUSD(plan.riskBudget))
+                                    .font(IOSTheme.monoLabel)
+                                    .foregroundStyle(env.accountMode.accentColor)
+                            }
+                            HStack(spacing: 6) {
+                                ForEach([0.5, 1.0, 1.5, 2.0], id: \.self) { pct in
+                                    let active = abs(riskPct - pct) < 0.01
+                                    Button {
+                                        IOSHaptics.selection()
+                                        riskPct = pct
+                                    } label: {
+                                        Text(String(format: "%.1f%%", pct))
+                                            .font(IOSTheme.monoLabel)
+                                            .frame(maxWidth: .infinity, minHeight: 34)
+                                            .background(active ? env.accountMode.accentColor.opacity(0.18) : IOSTheme.surface, in: Capsule())
+                                            .foregroundStyle(active ? env.accountMode.accentColor : IOSTheme.textSecondary)
+                                            .overlay(Capsule().stroke(active ? env.accountMode.accentColor.opacity(0.45) : IOSTheme.hairline, lineWidth: 0.75))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        // Leverage Pills
+                        if isAShare {
+                            HStack {
+                                Text(L10n.IOS.leverage)
+                                    .font(IOSTheme.captionText)
+                                    .foregroundStyle(IOSTheme.textSecondary)
+                                Spacer()
+                                Text(L10n.zh("1× · A 股现货无杠杆", en: "1× · A-share Cash"))
+                                    .font(IOSTheme.monoLabel)
+                                    .foregroundStyle(IOSTheme.textMuted)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(L10n.IOS.leverage)
+                                        .font(IOSTheme.captionText)
+                                        .foregroundStyle(IOSTheme.textSecondary)
+                                    Spacer()
+                                    Text(String(format: "%.0f×", leverage))
+                                        .font(IOSTheme.monoLabel)
+                                        .foregroundStyle(IOSTheme.text)
+                                }
+                                HStack(spacing: 6) {
+                                    ForEach([1.0, 2.0, 3.0, 5.0, 10.0], id: \.self) { lev in
+                                        let active = abs(leverage - lev) < 0.01
+                                        Button {
+                                            IOSHaptics.selection()
+                                            leverage = lev
+                                        } label: {
+                                            Text(String(format: "%.0f×", lev))
+                                                .font(IOSTheme.monoLabel)
+                                                .frame(maxWidth: .infinity, minHeight: 34)
+                                                .background(active ? IOSTheme.surfaceElevated : IOSTheme.surface, in: Capsule())
+                                                .foregroundStyle(active ? IOSTheme.text : IOSTheme.textMuted)
+                                                .overlay(Capsule().stroke(active ? IOSTheme.border : IOSTheme.hairline, lineWidth: 0.75))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .iosCard(padding: IOSSpacing.sm)
+
+                    // 3. Live Position Sizing & Risk/Reward Preview
+                    VStack(alignment: .leading, spacing: IOSSpacing.sm) {
+                        HStack {
+                            Text(L10n.zh("风控定仓预览", en: "Sizing Preview"))
+                                .font(IOSTheme.sectionTitle)
+                                .foregroundStyle(IOSTheme.text)
+                            Spacer()
+                            Text("\(L10n.zh("止损距", en: "SL")) \(String(format: "%.2f%%", plan.stopDistancePct))")
+                                .font(IOSTheme.monoLabel)
+                                .foregroundStyle(IOSTheme.riskDanger)
+                        }
+
+                        HStack(spacing: IOSSpacing.xs) {
+                            compactMetric(L10n.IOS.quantity, formatQty(plan.qty))
+                            compactMetric(L10n.IOS.positionValue, IOSTheme.formatUSD(plan.notional))
+                            compactMetric(L10n.IOS.marginMode, IOSTheme.formatUSD(plan.margin))
+                        }
+
+                        if entryPrice > 0 {
+                            IOSRiskRewardBar(
+                                entry: entryPrice,
+                                stopLoss: effectiveSL,
+                                takeProfit: parsedTP,
+                                upColor: env.gainUpColor
+                            )
+                        }
+                    }
+                    .iosCard(padding: IOSSpacing.sm)
+
+                    // 4. Signal Thesis Digest
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.IOS.signalThesis)
+                            .font(IOSTheme.captionText)
+                            .foregroundStyle(IOSTheme.textMuted)
+                        Text(draft.thesis)
                             .font(IOSTheme.captionText)
                             .foregroundStyle(IOSTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(draft.invalidationNote)
+                            .font(.system(size: 11))
+                            .foregroundStyle(IOSTheme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                }
+                    .iosCard(padding: IOSSpacing.sm)
 
-                Section(L10n.IOS.signalThesis) {
-                    Text(draft.thesis)
-                        .font(IOSTheme.bodyText)
-                        .foregroundStyle(IOSTheme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !draft.evidenceTags.isEmpty {
-                        FlowTagRow(tags: draft.evidenceTags)
-                    }
-                    Text(draft.invalidationNote)
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if let errorMsg, !errorMsg.isEmpty {
-                    Section {
+                    if let errorMsg, !errorMsg.isEmpty {
                         IOSStatusBanner(message: errorMsg, kind: .error, onDismiss: { self.errorMsg = nil })
                     }
-                }
 
-                if isLiveChannel && isAShare {
-                    Section(L10n.IOS.copyTicket) {
-                        Button {
-                            copyTicketToPasteboard()
-                        } label: {
-                            Label(L10n.IOS.copyTicket, systemImage: "doc.on.doc")
-                                .font(IOSTheme.bodyStrong)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(.iosSecondary(tint: IOSTheme.accent))
-
-                        if let sid = draft.signalId, !sid.isEmpty {
+                    if isLiveChannel && isAShare {
+                        HStack(spacing: IOSSpacing.xs) {
                             Button {
-                                Task { await pushServerTicket(sid) }
+                                copyTicketToPasteboard()
                             } label: {
-                                Label(L10n.IOS.pushTicket, systemImage: "paperplane")
-                                    .font(IOSTheme.bodyStrong)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                Label(L10n.IOS.copyTicket, systemImage: "doc.on.doc")
                             }
-                            .buttonStyle(.iosSecondary(tint: IOSTheme.accent))
-                            .disabled(isSubmitting)
-                        }
+                            .buttonStyle(.iosSecondary(tint: env.accountMode.accentColor))
 
-                        Text(L10n.zh("A 股可一键复制/推送结构化挂单参数到券商或交易终端执行。", en: "Copy or push structured A-share order parameters to your broker terminal."))
-                            .font(IOSTheme.captionText)
-                            .foregroundStyle(IOSTheme.textSecondary)
+                            if let sid = draft.signalId, !sid.isEmpty {
+                                Button {
+                                    Task { await pushServerTicket(sid) }
+                                } label: {
+                                    Label(L10n.IOS.pushTicket, systemImage: "paperplane")
+                                }
+                                .buttonStyle(.iosSecondary(tint: env.accountMode.accentColor))
+                                .disabled(isSubmitting)
+                            }
+                        }
                     }
                 }
-
-                Section {
+                .padding(.horizontal, IOSSpacing.md)
+                .padding(.top, IOSSpacing.xs)
+                .padding(.bottom, 96)
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    IOSHairlineDivider()
                     Button {
                         if isLiveChannel {
                             showLiveConfirm = true
@@ -208,20 +316,30 @@ struct IOSFollowExecutionSheet: View {
                     } label: {
                         HStack(spacing: IOSSpacing.xs) {
                             if isSubmitting { ProgressView().tint(IOSTheme.onAccent) }
-                            Text(isSubmitting ? L10n.IOS.loading : (isLiveChannel ? "\(L10n.IOS.confirmLiveOrder) · LIVE" : L10n.IOS.placeOrder))
-                                .font(IOSTheme.bodyStrong)
+                            Text(
+                                isSubmitting
+                                    ? L10n.IOS.loading
+                                    : (isLiveChannel ? "\(L10n.IOS.confirmLiveOrder) · LIVE" : "\(L10n.IOS.placeOrder) · \(draft.symbol)")
+                            )
+                            .font(IOSTheme.cardTitle)
                         }
+                        .foregroundStyle(isLiveChannel ? Color.white : IOSTheme.onAccent)
                         .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(
+                            (isLiveChannel ? IOSTheme.riskDanger : sideAccent).opacity(canSubmit ? 1.0 : 0.38),
+                            in: Capsule()
+                        )
                     }
-                    .buttonStyle(.iosPrimary(tint: isLiveChannel ? IOSTheme.riskDanger : IOSTheme.accent, foreground: isLiveChannel ? IOSTheme.text : IOSTheme.onAccent))
+                    .buttonStyle(.iosCardPress)
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("follow-submit-button")
+                    .padding(.horizontal, IOSSpacing.md)
+                    .padding(.vertical, IOSSpacing.sm)
                 }
-                .listRowBackground(Color.clear)
+                .background(.ultraThinMaterial)
             }
-            .scrollContentBackground(.hidden)
             .background(Color.clear)
-            .tint(env.accountMode.accentColor)
             .navigationTitle(L10n.IOS.followSheetTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -249,23 +367,79 @@ struct IOSFollowExecutionSheet: View {
         }
     }
 
+    private func directionPill(title: String, active: Bool, color: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            IOSHaptics.selection()
+            action()
+        } label: {
+            Text(title)
+                .font(IOSTheme.bodyStrong)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background(active ? color.opacity(0.20) : IOSTheme.surface, in: Capsule())
+                .foregroundStyle(active ? color : IOSTheme.textSecondary)
+                .overlay(Capsule().stroke(active ? color.opacity(0.55) : IOSTheme.hairline, lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func orderTypePill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            IOSHaptics.selection()
+            action()
+        } label: {
+            Text(title)
+                .font(IOSTheme.captionText)
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(active ? IOSTheme.surfaceElevated : Color.clear, in: Capsule())
+                .foregroundStyle(active ? IOSTheme.text : IOSTheme.textMuted)
+                .overlay(Capsule().stroke(active ? IOSTheme.border : IOSTheme.hairline, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func numericField(label: String, placeholder: String, text: Binding<String>, accent: Color, id: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(IOSTheme.textMuted)
+            TextField(placeholder, text: text)
+                .keyboardType(.decimalPad)
+                .font(IOSTheme.monoMetric)
+                .foregroundStyle(accent)
+                .padding(.horizontal, IOSSpacing.sm)
+                .frame(height: 42)
+                .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
+                        .stroke(IOSTheme.hairline, lineWidth: 0.75)
+                )
+                .modifier(OptionalIdentifierModifier(id: id))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func compactMetric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(IOSTheme.textMuted)
+            Text(value)
+                .font(IOSTheme.mono)
+                .monospacedDigit()
+                .foregroundStyle(IOSTheme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(IOSSpacing.xs)
+        .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
+    }
+
     private var liveProviders: [String] {
         var list = ["okx", "alpaca", "longport", "futu", "qmt_bridge"]
         if !list.contains(provider) { list.insert(provider, at: 0) }
         return list
-    }
-
-    private func previewRow(_ label: String, _ value: String, color: Color) -> some View {
-        HStack {
-            Text(label)
-                .font(IOSTheme.bodyText)
-                .foregroundStyle(IOSTheme.textSecondary)
-            Spacer()
-            Text(value)
-                .font(IOSTheme.monoMetric)
-                .foregroundStyle(color)
-                .monospacedDigit()
-        }
     }
 
     private func loadAccountAndReference() async {
@@ -387,16 +561,13 @@ struct IOSFollowExecutionSheet: View {
     }
 }
 
-private struct FlowTagRow: View {
-    let tags: [String]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.xxs) {
-            ForEach(tags, id: \.self) { tag in
-                Text("• \(tag)")
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.accent)
-            }
+private struct OptionalIdentifierModifier: ViewModifier {
+    let id: String?
+    func body(content: Content) -> some View {
+        if let id {
+            content.accessibilityIdentifier(id)
+        } else {
+            content
         }
     }
 }

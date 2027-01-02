@@ -34,12 +34,19 @@ struct IOSOpportunitiesView: View {
             }
             .padding(.horizontal, IOSSpacing.md)
             .padding(.top, IOSSpacing.xs)
-            .padding(.bottom, IOSSpacing.xl)
+            .padding(.bottom, 36)
         }
         .background(IOSTheme.backgroundView(modeAccent: env.accountMode.accentColor))
         .iosGlassNavigationChrome()
         .navigationTitle(L10n.IOS.tabOpportunities)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                IOSChannelNavPill(mode: env.accountMode) { target in
+                    env.switchAccountMode(to: target)
+                }
+            }
+        }
         .task(id: "\(env.apiBaseURL.absoluteString)-\(env.accountMode.rawValue)") {
             vm.activeSegment = env.opportunitiesSegment
             await vm.runLifecycle(client: env.client, accountMode: env.accountMode)
@@ -122,17 +129,10 @@ struct IOSOpportunitiesView: View {
             }
         }
         .padding(4)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(IOSTheme.card, in: Capsule())
         .overlay(
             Capsule()
-                .stroke(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
+                .stroke(IOSTheme.hairline, lineWidth: 0.75)
         )
     }
 
@@ -286,6 +286,7 @@ struct IOSOpportunitiesView: View {
 
             HStack(spacing: IOSSpacing.xs) {
                 Button {
+                    IOSHaptics.selection()
                     env.present(.follow(IOSFollowDraft.fromSignal(signal)))
                 } label: {
                     Text(L10n.IOS.follow)
@@ -296,7 +297,7 @@ struct IOSOpportunitiesView: View {
                         .frame(height: 36)
                         .background(env.accountMode.accentColor, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.iosCardPress)
                 .disabled(vm.actionBusy)
 
                 Button {
@@ -316,7 +317,7 @@ struct IOSOpportunitiesView: View {
                         .frame(height: 36)
                         .background(IOSTheme.surface, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.iosCardPress)
                 .disabled(vm.actionBusy)
 
                 Spacer()
