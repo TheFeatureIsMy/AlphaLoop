@@ -254,3 +254,34 @@ def test_paper_signal_service_exempts_hf3e_and_micro_oi_from_global_trailing():
     assert "p9" not in cfgs
     assert "p12" not in cfgs
     assert "p1" in cfgs and cfgs["p1"]["distance"] == 0.03
+
+
+def test_hf3e_default_drops_s4_and_dynamic_margin_boosts_utilization():
+    from app.services.hf_3e_bandit_engine import DEFAULT_ENABLED_ENGINES
+
+    assert DEFAULT_ENABLED_ENGINES == ("S1_PB21_15M", "S2_PB13_15M")
+    df_wh = _make_whale_breakout_15m()
+    # Explicitly passing DEFAULT_ENABLED_ENGINES filters out S4_WHALE_BRK
+    hits_no_s4 = evaluate_hf_3e_15m_signals(
+        df_wh, funding_bps=0.5, btc_r1h_pct=0.0, qv_rank=8, eval_idx=-2,
+        enabled_engines=DEFAULT_ENABLED_ENGINES,
+    )
+    assert not any(h["engine"] == "S4_WHALE_BRK" for h in hits_no_s4)
+
+    # Dynamic remaining-slot allocation raises slot margin when idle capital is abundant
+    m_idle_boost = compute_slot_margin(
+        realized_eq=1000.0,
+        free_margin=760.0,
+        max_positions=6,
+        leverage=3.0,
+        sl_pct=5.5,
+        eff_mult=1.0,
+        sizing="risk_parity",
+        risk_pct=1.6,
+        open_positions_count=2,
+        reserve_frac=0.04,
+    )
+    # deployable_free = 720, remaining_slots = 4 -> dynamic_slot = 180 (> naive risk_parity 97!)
+    assert m_idle_boost >= 175.0
+    assert m_idle_boost <= 350.0
+

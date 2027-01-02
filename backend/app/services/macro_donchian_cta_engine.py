@@ -343,6 +343,14 @@ class MacroDonchianCtaEngine:
             candidates_found = len(sigs)
 
             realized_eq = max(100.0, capital_budget + float(deployment.realized_pnl or 0.0))
+            peak_equity = max(
+                capital_budget,
+                float(cta_state.get("peak_equity") or capital_budget),
+                realized_eq,
+            )
+            dd_now_pct = (1.0 - realized_eq / max(peak_equity, 1.0)) * 100.0
+            dd_brake_pct = float(cfg.get("dd_brake_pct") or 20.0)
+            dd_mult = 0.50 if (dd_brake_pct > 0 and dd_now_pct >= dd_brake_pct) else 1.0
             used_margin = sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
 
             for sig in sigs:
@@ -354,8 +362,13 @@ class MacroDonchianCtaEngine:
                 exec_px = float(sig["exec_price"])
                 if exec_px <= 0:
                     continue
-                free_margin = max(0.0, realized_eq - used_margin)
-                alloc_margin = min(free_margin, realized_eq / max_positions)
+                deployable_total = realized_eq * 0.96
+                deployable_free = max(0.0, deployable_total - used_margin)
+                remaining_slots = max(1, max_positions - len(open_positions))
+                equal_slot = deployable_total / float(max_positions)
+                dynamic_slot = deployable_free / float(remaining_slots)
+                per_slot_cap = min(deployable_free, equal_slot * 1.35, realized_eq * 0.30)
+                alloc_margin = round(min(per_slot_cap, max(equal_slot, dynamic_slot) * dd_mult), 2)
                 if alloc_margin < 15.0:
                     continue
                 notional_usd = round(alloc_margin * eff_leverage, 2)
@@ -421,12 +434,21 @@ class MacroDonchianCtaEngine:
         deployment.last_evaluated_at = now
         deployment.last_signal = last_sig_label
         if not dry_evaluate:
+            realized_eq_end = max(100.0, capital_budget + float(deployment.realized_pnl or 0.0))
+            peak_eq_end = max(capital_budget, float(cta_state.get("peak_equity") or capital_budget), realized_eq_end)
             sidecar_meta["open_positions"] = open_positions
             sidecar_meta["cta_state"] = {
                 "last_scan_bar_ts": last_scan_bar_ts,
                 "universe_size": universe_size,
                 "scanned_count": scanned_count,
                 "candidates_found": candidates_found,
+                "peak_equity": round(peak_eq_end, 2),
+                "margin_utilization_pct": round(
+                    sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
+                    / max(realized_eq_end, 1.0)
+                    * 100.0,
+                    1,
+                ),
                 "positions": pos_states,
                 "cooldowns": {k: v for k, v in cooldowns.items() if v > now_ts_ms},
                 "updated_at": now.isoformat(),

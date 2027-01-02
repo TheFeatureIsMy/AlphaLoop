@@ -192,6 +192,8 @@ def evaluate_micro_oi_spot_15m_signals(
     enabled_arms: tuple[str, ...] | list[str] = DEFAULT_C3_ARMS,
     eval_idx: int = -2,
     min_qv_1h_usd: float = 300_000.0,
+    funding_bps: float | None = None,
+    funding_short_floor_bps: float = -4.0,
 ) -> list[dict[str, Any]]:
     """Evaluate all enabled Spot+OI 15m microstructure arms on closed bar `eval_idx`.
 
@@ -300,10 +302,13 @@ def evaluate_micro_oi_spot_15m_signals(
             **base_meta,
         })
 
+    short_funding_ok = (funding_bps is None) or (float(funding_bps) > float(funding_short_floor_bps))
+
     # Arm 3: S5_CROWD_S (SHORT) — Retail Overcrowded Long + Whale Short Divergence + Bear Breakdown
     if (
         "S5_CROWD_S" in arms_set
         and (not btc_bull)
+        and short_funding_ok
         and glob_long > 0.68
         and whale_diff < -0.04
         and c_now < ema_20
@@ -327,6 +332,7 @@ def evaluate_micro_oi_spot_15m_signals(
     if (
         "S2_DIST_S" in arms_set
         and btc_ret4h_pct < 1.2
+        and short_funding_ok
         and r24h > 4.0
         and spot_tbi_6h < -0.03
         and tbi_div_6h < -0.03
@@ -597,6 +603,7 @@ class MicroOISpot15mEngine:
                     if df_15m is None or len(df_15m) < 105 or not micro_1h:
                         return []
                     fetch_ok += 1
+                    fb_bps = float((batch.get("funding") or {}).get(bsym, 0.0)) * 10_000.0
                     hits = evaluate_micro_oi_spot_15m_signals(
                         df_15m,
                         micro_1h=micro_1h,
@@ -605,6 +612,7 @@ class MicroOISpot15mEngine:
                         is_hour_close=is_hour_close,
                         enabled_arms=enabled_arms,
                         eval_idx=-2,
+                        funding_bps=fb_bps,
                     )
                     if not hits:
                         return []
@@ -621,6 +629,8 @@ class MicroOISpot15mEngine:
             candidates_found = len(all_sigs)
 
             used_margin = sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
+            dd_brake_pct = float(cfg.get("dd_brake_pct") or 18.0)
+            dd_mult = 0.50 if (dd_brake_pct > 0 and dd_now_pct >= dd_brake_pct) else 1.0
 
             for sig in all_sigs:
                 if len(open_positions) >= max_positions:
@@ -631,8 +641,13 @@ class MicroOISpot15mEngine:
                 if exec_px <= 0 or sym in open_positions or cooldowns.get(sym, 0) > now_ts_ms:
                     continue
 
-                free_margin = max(0.0, realized_eq - used_margin)
-                alloc_margin = round(min(free_margin, realized_eq / max_positions), 2)
+                deployable_total = realized_eq * 0.96
+                deployable_free = max(0.0, deployable_total - used_margin)
+                remaining_slots = max(1, max_positions - len(open_positions))
+                equal_slot = deployable_total / float(max_positions)
+                dynamic_slot = deployable_free / float(remaining_slots)
+                per_slot_cap = min(deployable_free, equal_slot * 1.35, realized_eq * 0.35)
+                alloc_margin = round(min(per_slot_cap, max(equal_slot, dynamic_slot) * dd_mult), 2)
                 if alloc_margin < 10.0:
                     continue
 
@@ -718,6 +733,12 @@ class MicroOISpot15mEngine:
                 "candidates_found": candidates_found if should_scan else int(m_state.get("candidates_found") or 0),
                 "peak_equity": round(peak_equity, 2),
                 "dd_now_pct": round(dd_now_pct, 2),
+                "margin_utilization_pct": round(
+                    sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
+                    / max(realized_eq, 1.0)
+                    * 100.0,
+                    1,
+                ),
                 "positions": pos_states,
                 "cooldowns": {k: v for k, v in cooldowns.items() if v > now_ts_ms},
                 "updated_at": now.isoformat(),

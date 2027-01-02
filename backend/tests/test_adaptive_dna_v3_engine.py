@@ -346,3 +346,32 @@ async def test_live_dsl_runner_dispatches_adaptive_dna_v3_and_executes(session):
     assert float(open_row.entry_price) == pytest.approx(1.50075, abs=1e-4)
     assert float(open_row.stop_loss) < float(open_row.entry_price)
     assert float(open_row.take_profit) > float(open_row.entry_price)
+
+
+def test_dna_dynamic_slot_margin_reclaims_idle_capital_with_cap():
+    from app.services.adaptive_dna_v3_engine import (
+        DEFAULT_MAX_SLOTS_PER_ENGINE,
+        compute_dna_slot_margin,
+    )
+
+    assert DEFAULT_MAX_SLOTS_PER_ENGINE["E4_FLOW_S"] == 2
+    # Suppose 2 weak E4 slots only used $240 total ($120 each), leaving $720 deployable across 4 remaining slots
+    m_reclaimed = compute_dna_slot_margin(
+        realized_eq=1000.0,
+        used_margin=240.0,
+        open_positions_count=2,
+        max_positions=6,
+        eff_mult=1.10,
+    )
+    # dynamic_slot = (960 - 240) / 4 = 180 -> 180 * 1.10 = 198 (higher than naive 166.67, capped <= 264)
+    assert m_reclaimed == pytest.approx(198.0, abs=0.5)
+    # Hard single-slot cap (<= 35% equity and <= 1.65 * equal_slot_base) protects against over-concentration
+    m_last_slot = compute_dna_slot_margin(
+        realized_eq=1000.0,
+        used_margin=200.0,
+        open_positions_count=5,
+        max_positions=6,
+        eff_mult=1.50,
+    )
+    assert m_last_slot <= 264.0
+

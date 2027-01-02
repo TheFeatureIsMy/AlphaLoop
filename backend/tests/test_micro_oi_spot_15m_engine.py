@@ -209,3 +209,30 @@ async def test_engine_evaluate_skips_perp_only_and_executes_spot_backed_entry():
     assert res["actions"][0]["executed"] is True
     assert dep.total_orders == 1
     assert dep.sidecar_metadata["micro_oi_state"]["scanned_count"] == 1
+    assert dep.sidecar_metadata["micro_oi_state"]["margin_utilization_pct"] > 0.0
+
+
+def test_micro_oi_short_funding_squeeze_guard():
+    closes_down = [100.0 - 0.15 * i for i in range(110)] + [83.0, 81.5, 80.0, 79.0, 78.8]
+    df_s5 = _make_15m_df(closes_down, tbi_last=-0.22)
+    micro_s5 = {
+        "oi_chg_12h": 2.0,
+        "oi_chg_24h": 4.0,
+        "glob_long_pct": 0.74,
+        "whale_diff": -0.09,
+        "spot_tbi_6h": -0.04,
+        "tbi_div_6h": -0.05,
+    }
+    # Normal funding allows S5_CROWD_S
+    ok_hits = evaluate_micro_oi_spot_15m_signals(
+        df_s5, micro_1h=micro_s5, btc_bull=False, btc_ret4h_pct=-0.5, is_hour_close=False,
+        funding_bps=-1.0,
+    )
+    assert any(h["engine"] == "S5_CROWD_S" for h in ok_hits)
+    # Violent negative funding (<= -4bp) blocks S5 short squeeze trap
+    blk_hits = evaluate_micro_oi_spot_15m_signals(
+        df_s5, micro_1h=micro_s5, btc_bull=False, btc_ret4h_pct=-0.5, is_hour_close=False,
+        funding_bps=-10.0,
+    )
+    assert not any(h["engine"] == "S5_CROWD_S" for h in blk_hits)
+
