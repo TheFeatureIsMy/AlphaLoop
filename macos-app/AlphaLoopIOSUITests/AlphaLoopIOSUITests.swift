@@ -212,6 +212,9 @@ final class AlphaLoopIOSUITests: XCTestCase {
                     let closeBtn = app.buttons["follow-sheet-close"].exists ? app.buttons["follow-sheet-close"] : app.buttons["关闭"]
                     if closeBtn.waitForExistence(timeout: 3) { closeBtn.tap() }
                 }
+                // Pop pushed "机会" back to "态势" root so step 7 can reach positions cleanly.
+                let oppBack = app.navigationBars["机会"].buttons.element(boundBy: 0)
+                if oppBack.waitForExistence(timeout: 3) { oppBack.tap() }
             }
         }
 
@@ -222,16 +225,21 @@ final class AlphaLoopIOSUITests: XCTestCase {
 
         // 7. Native CandleKit Symbol Terminal (Real Crypto SVG + Candlesticks + Indicators + Order Lines)
         app.tabBars.buttons["态势"].tap()
+        if !app.navigationBars["态势"].waitForExistence(timeout: 4),
+           app.navigationBars["机会"].exists {
+            let oppBack = app.navigationBars["机会"].buttons.element(boundBy: 0)
+            if oppBack.exists { oppBack.tap() }
+        }
         XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
         let posRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'position-link-'")).firstMatch
-        if scrollUntilHittable(app, posRow) {
-            posRow.tap()
-            let chartBtn = elementById(app, "open-symbol-chart")
-            if chartBtn.waitForExistence(timeout: 8) {
-                chartBtn.tap()
-                Thread.sleep(forTimeInterval: 1.4)
-                capture("07_symbol_detail")
-            }
-        }
+        XCTAssertTrue(scrollUntilHittable(app, posRow))
+        posRow.tap()
+        let chartBtn = elementById(app, "open-symbol-chart")
+        XCTAssertTrue(chartBtn.waitForExistence(timeout: 8))
+        chartBtn.tap()
+        XCTAssertTrue(elementById(app, "tf-1h").waitForExistence(timeout: 12))
+        _ = elementById(app, "candlekit-chart").waitForExistence(timeout: 8)
+        Thread.sleep(forTimeInterval: 1.5)
+        capture("07_symbol_detail")
     }
 }

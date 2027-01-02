@@ -133,7 +133,10 @@ enum IOSTheme {
         let absVal = abs(value)
         let prefix = signed ? (value > 0 ? "+$" : (value < 0 ? "-$" : "$")) : (value < 0 ? "-$" : "$")
         if absVal >= 1_000_000 { return String(format: "%@%.2fM", prefix, absVal / 1_000_000) }
-        if absVal >= 10_000 { return String(format: "%@%.0f", prefix, absVal) }
+        if absVal >= 10_000 {
+            let numStr = absVal.formatted(.number.grouping(.automatic).precision(.fractionLength(0)))
+            return "\(prefix)\(numStr)"
+        }
         return formatUSD(value, signed: signed)
     }
 

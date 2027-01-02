@@ -2,6 +2,7 @@ import CandleKit
 import SwiftUI
 
 struct IOSSymbolDetailView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var env: IOSAppEnvironment
     @State private var vm: SymbolDetailViewModel
     @State private var debouncer = IOSDebouncer()
@@ -209,6 +210,7 @@ struct IOSSymbolDetailView: View {
         }
         .iosPageBackground()
         .iosGlassNavigationChrome()
+        .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
             stickyActionDock
         }
@@ -553,6 +555,10 @@ struct IOSSymbolDetailView: View {
         }
     }
 
+    private var actionButtonForeground: Color {
+        colorScheme == .dark ? Color.black : Color.white
+    }
+
     // MARK: - Sticky Trade Action Dock
 
     private var stickyActionDock: some View {
@@ -585,7 +591,7 @@ struct IOSSymbolDetailView: View {
             } label: {
                 Text(L10n.zh("买入做多", en: "Buy / Long"))
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(actionButtonForeground)
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(env.gainUpColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
@@ -606,7 +612,7 @@ struct IOSSymbolDetailView: View {
             } label: {
                 Text(L10n.zh("卖出做空", en: "Sell / Short"))
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(actionButtonForeground)
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(env.gainDownColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }

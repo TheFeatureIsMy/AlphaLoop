@@ -17,7 +17,8 @@ struct IOSStrategyCanvasView: View {
     }
 
     private var nodes: [StageNode] {
-        let symbolLabel = deployment.symbols.first ?? "MULTI"
+        let rawSymbol = deployment.symbols.first ?? "MULTI"
+        let symbolLabel = rawSymbol.split(separator: "/").first.map(String.init) ?? rawSymbol
         let venue = deployment.brokerProvider.lowercased() == "paper" ? L10n.IOS.modePaper : deployment.brokerProvider.uppercased()
         let riskOK = !isRiskBlocked
         return [
@@ -66,7 +67,7 @@ struct IOSStrategyCanvasView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(IOSTheme.textSecondary)
                 Spacer()
-                Text(isRunning ? L10n.zh("120Hz 原生渲染 · 实时流", en: "Native Canvas · Live") : L10n.zh("已暂停", en: "Paused"))
+                Text(isRunning ? L10n.zh("实时流", en: "Live") : L10n.zh("已暂停", en: "Paused"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(isRunning ? IOSTheme.bull : IOSTheme.textMuted)
             }
