@@ -33,6 +33,7 @@ from app.services.apex_monster_engine import (
     _to_slash_symbol,
     is_pure_crypto_fapi_symbol_info,
 )
+from app.services.ortho_micro_scorer import score_live_candidate_sync
 from app.services.paper_signal_service import round_price
 from app.services.risk_rules_service import RiskRulesService
 
@@ -742,6 +743,7 @@ class AdaptiveDnaV3Engine:
         use_bandit = bool(cfg.get("use_bandit_evolution", True))
         use_dd_lock = bool(cfg.get("use_dd_lock", True))
         use_kelly_weights = bool(cfg.get("use_kelly_weights", True))
+        micro_scorer_mode = str(cfg.get("micro_scorer_mode") or "").strip().lower()
         raw_slot_caps = cfg.get("max_slots_per_engine")
         if isinstance(raw_slot_caps, dict):
             max_slots_per_engine: dict[str, int] = {
@@ -1186,6 +1188,26 @@ class AdaptiveDnaV3Engine:
                             "symbol": sym,
                             "engine": eng,
                             "action": "blocked_engine_slot_cap",
+                            "executed": False,
+                        })
+                        continue
+
+                if micro_scorer_mode == "dna_v6_skip_bot25":
+                    bsym_cand = str(sig.get("bsym") or _to_binance_symbol(sym))
+                    micro_dec = await asyncio.to_thread(
+                        score_live_candidate_sync,
+                        "dna_v6",
+                        bsym_cand,
+                        1 if side == "LONG" else -1,
+                    )
+                    if micro_dec.skip:
+                        actions.append({
+                            "symbol": sym,
+                            "engine": eng,
+                            "side": side,
+                            "action": "blocked_micro_trap",
+                            "micro_score": round(micro_dec.score, 4),
+                            "micro_pct": round(micro_dec.percentile, 3),
                             "executed": False,
                         })
                         continue
