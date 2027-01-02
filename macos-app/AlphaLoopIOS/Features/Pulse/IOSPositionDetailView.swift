@@ -110,53 +110,39 @@ struct IOSPositionDetailView: View {
             HStack(spacing: IOSSpacing.sm) {
                 IOSAssetGlyph(symbol: target.symbol, size: 40)
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(target.symbol)
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(IOSTheme.text)
-                        IOSBadge(text: target.sideLabel, color: sideColor)
-                        if let lev = target.leverage, lev > 0 {
-                            IOSBadge(text: String(format: "%.0f×", lev), color: IOSTheme.info)
+                        Text(target.sideLabel)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(sideColor)
+                        if let lev = target.leverage, lev > 1 {
+                            Text(String(format: "%.0f×", lev))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(IOSTheme.textSecondary)
                         }
                     }
 
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(channelAccent)
-                            .frame(width: 6, height: 6)
-                        Text("\(target.isPaper ? L10n.IOS.modePaper : L10n.IOS.modeLive) · \(target.provider.uppercased())")
-                            .font(IOSTheme.monoLabel)
-                            .foregroundStyle(IOSTheme.textSecondary)
-                    }
+                    Text("\(target.isPaper ? L10n.IOS.modePaper : L10n.IOS.modeLive) · \(target.provider.uppercased())")
+                        .font(.system(size: 12))
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
 
                 Spacer()
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(target.canCancelOrder ? L10n.IOS.pendingOrders : L10n.IOS.unrealizedPnl)
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.textSecondary)
-
-                HStack(alignment: .firstTextBaseline, spacing: IOSSpacing.sm) {
-                    PnLText(
-                        value: pnl,
-                        color: pnlColor,
-                        font: IOSTheme.heroNumber
-                    )
-                    if let pct = target.unrealizedPnlPct {
-                        Text(String(format: "%+.2f%%", pct))
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(pnlColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(pnlColor.opacity(0.14), in: Capsule())
-                    }
+                IOSSplitCurrencyText(value: pnl, signed: true, color: pnlColor, integerSize: 36, decimalSize: 23)
+                if let pct = target.unrealizedPnlPct {
+                    Text("\(IOSTheme.formatPct(pct)) · \(target.canCancelOrder ? L10n.IOS.pendingOrders : L10n.IOS.unrealizedPnl)")
+                        .font(.system(size: 14, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
             }
-            .padding(.top, 2)
+            .padding(.top, 4)
         }
     }
 
@@ -372,25 +358,13 @@ struct IOSPositionDetailView: View {
             showCloseDialog = true
         } label: {
             HStack(spacing: 8) {
-                if vm.isBusy {
-                    ProgressView().tint(Color.white)
-                } else {
-                    Image(systemName: "bolt.slash.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                }
+                if vm.isBusy { ProgressView().tint(Color.white) }
                 Text(target.isPaper ? "\(L10n.IOS.closePositionShort) 100%" : "\(L10n.IOS.closePositionShort) 100% · LIVE")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
             }
-            .frame(maxWidth: .infinity, minHeight: 48)
+            .frame(maxWidth: .infinity, minHeight: 50)
             .foregroundStyle(Color.white)
-            .background(
-                LinearGradient(
-                    colors: [IOSTheme.riskDanger, IOSTheme.riskDanger.opacity(0.84)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-            )
+            .background(IOSTheme.riskDanger, in: Capsule())
         }
         .buttonStyle(.iosCardPress)
         .disabled(vm.isBusy)
@@ -406,11 +380,7 @@ struct IOSPositionDetailView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(IOSTheme.text)
                 .frame(maxWidth: .infinity, minHeight: 42)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous)
-                        .stroke(IOSTheme.hairline, lineWidth: 0.5)
-                )
+                .background(IOSTheme.surface, in: Capsule())
         }
         .buttonStyle(.iosCardPress)
         .disabled(vm.isBusy)

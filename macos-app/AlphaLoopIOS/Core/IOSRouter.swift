@@ -122,7 +122,7 @@ enum IOSDeepLinkParser {
     }
 }
 
-// MARK: - Pure Navigation Reducer (Shared by IOSAppEnvironment & Unit Tests)
+// MARK: - Pure Navigation Reducer (3-Tab Cockpit IA + Push Drill-Down for Opportunities)
 
 struct IOSNavigationSnapshot: Equatable {
     var selectedTab: IOSTab
@@ -157,9 +157,9 @@ struct IOSNavigationSnapshot: Equatable {
             selectedTab = tab
 
         case .signal(let id):
-            selectedTab = .opportunities
+            selectedTab = .pulse
             opportunitySegment = .signals
-            navigationPaths[.opportunities] = [.signalDetail(id)]
+            navigationPaths[.pulse] = [.signalDetail(id)]
             activeSheet = nil
 
         case .symbol(let symbol):
@@ -171,18 +171,18 @@ struct IOSNavigationSnapshot: Equatable {
             navigationPaths[selectedTab] = path
 
         case .opportunities(let segment):
-            selectedTab = .opportunities
+            selectedTab = .pulse
             opportunitySegment = segment
-            navigationPaths[.opportunities] = []
+            navigationPaths[.pulse] = [.opportunities(segment)]
 
         case .alertEditor(let symbol, let referencePrice):
-            selectedTab = .opportunities
+            selectedTab = .pulse
             opportunitySegment = .alerts
+            navigationPaths[.pulse] = [.opportunities(.alerts)]
             activeSheet = .alertEditor(symbol: symbol, referencePrice: referencePrice)
 
         case .follow(let symbol, let side):
-            selectedTab = .opportunities
-            opportunitySegment = .signals
+            selectedTab = .pulse
             activeSheet = .follow(IOSFollowDraft.quick(symbol: symbol, side: side))
         }
     }

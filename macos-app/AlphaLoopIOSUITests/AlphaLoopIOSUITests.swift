@@ -54,18 +54,14 @@ final class AlphaLoopIOSUITests: XCTestCase {
     func testLoginAndFourTabQuantNavigation() {
         let app = launchMockApp()
 
-        // Tab 1: Pulse Cockpit (态势)
+        // Tab 1: Cockpit Pulse (态势)
         XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
 
-        // Tab 2: Strategy Execution (策略实况)
+        // Tab 2: Unified Strategies & Positions (策略实况)
         app.tabBars.buttons["策略实况"].tap()
         XCTAssertTrue(app.navigationBars["策略实况"].waitForExistence(timeout: 15))
 
-        // Tab 3: Opportunities (机会)
-        app.tabBars.buttons["机会"].tap()
-        XCTAssertTrue(app.navigationBars["机会"].waitForExistence(timeout: 15))
-
-        // Tab 4: Risk Shield (风控)
+        // Tab 3: Risk Shield (风控)
         app.tabBars.buttons["风控"].tap()
         XCTAssertTrue(app.navigationBars["风控"].waitForExistence(timeout: 15))
         XCTAssertTrue(
@@ -126,9 +122,10 @@ final class AlphaLoopIOSUITests: XCTestCase {
         let app = launchMockApp()
         XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
 
-        app.tabBars.buttons["机会"].tap()
+        let alertsRow = elementById(app, "open-alerts-row")
+        XCTAssertTrue(scrollUntilHittable(app, alertsRow), "Price alerts hub row should be reachable on Pulse")
+        alertsRow.tap()
         XCTAssertTrue(app.navigationBars["机会"].waitForExistence(timeout: 10))
-        app.buttons["提醒"].tap()
 
         let newAlertBtn = elementById(app, "new-alert-button")
         XCTAssertTrue(newAlertBtn.waitForExistence(timeout: 10))
@@ -158,7 +155,6 @@ final class AlphaLoopIOSUITests: XCTestCase {
 
         let saveBtn = elementById(app, "alert-save-button")
         XCTAssertTrue(saveBtn.waitForExistence(timeout: 10))
-        XCTAssertTrue(scrollUntilHittable(app, saveBtn, maxSwipes: 4))
         saveBtn.tap()
 
         let toggle103 = elementById(app, "toggle-alert-103")
@@ -166,13 +162,13 @@ final class AlphaLoopIOSUITests: XCTestCase {
         XCTAssertTrue(toggle103.waitForExistence(timeout: 10))
     }
 
-    /// Captures full-resolution real iOS Simulator screenshots for visual inspection before release.
+    /// Captures full-resolution real iOS 26 Simulator screenshots for visual inspection before release.
     @MainActor
     func testCaptureSimulatorPreviews() {
         let app = launchMockApp()
 
         func capture(_ name: String) {
-            Thread.sleep(forTimeInterval: 1.2)
+            Thread.sleep(forTimeInterval: 1.0)
             let shot = XCUIScreen.main.screenshot()
             let att = XCTAttachment(screenshot: shot)
             att.name = name
@@ -180,47 +176,46 @@ final class AlphaLoopIOSUITests: XCTestCase {
             add(att)
         }
 
-        // 1. Pulse Cockpit
+        // 1. Cockpit Pulse
         XCTAssertTrue(app.navigationBars["态势"].waitForExistence(timeout: 15))
         capture("01_pulse")
 
-        // 2. Strategy Execution
+        // 2. Unified Strategies & Execution
         app.tabBars.buttons["策略实况"].tap()
         XCTAssertTrue(app.navigationBars["策略实况"].waitForExistence(timeout: 15))
         capture("02_strategies")
 
-        // 3. Opportunities Feed
-        app.tabBars.buttons["机会"].tap()
-        XCTAssertTrue(app.navigationBars["机会"].waitForExistence(timeout: 15))
-        capture("03_opportunities")
+        // 3. Strategy Detail with 120Hz Native Canvas Topology + Unified Positions
+        let firstStrategy = elementById(app, "strategy-link-11")
+        if firstStrategy.waitForExistence(timeout: 5) && firstStrategy.isHittable {
+            firstStrategy.tap()
+            Thread.sleep(forTimeInterval: 0.8)
+            capture("03_strategy_detail")
+            let backBtn = app.navigationBars.buttons.element(boundBy: 0)
+            if backBtn.exists { backBtn.tap() }
+        }
 
-        // 4. News Timeline
-        let newsSeg = app.buttons["快讯"]
-        if newsSeg.waitForExistence(timeout: 5) {
-            newsSeg.tap()
-            capture("04_news_timeline")
-            let signalsSeg = app.buttons["信号"]
-            if signalsSeg.waitForExistence(timeout: 3) {
-                signalsSeg.tap()
-                Thread.sleep(forTimeInterval: 0.6)
+        // 4. AI Signals & Opportunities (pushed cleanly from Pulse)
+        app.tabBars.buttons["态势"].tap()
+        let oppRow = elementById(app, "open-opportunities-row")
+        if scrollUntilHittable(app, oppRow) {
+            oppRow.tap()
+            if app.navigationBars["机会"].waitForExistence(timeout: 10) {
+                capture("04_opportunities")
+
+                // 5. Robinhood / Revolut Style Trade Ticket Sheet
+                let followBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '跟单'")).firstMatch
+                if followBtn.waitForExistence(timeout: 5) {
+                    if !followBtn.isHittable { app.swipeUp() }
+                    followBtn.tap()
+                    capture("05_follow_sheet")
+                    let closeBtn = app.buttons["follow-sheet-close"].exists ? app.buttons["follow-sheet-close"] : app.buttons["关闭"]
+                    if closeBtn.waitForExistence(timeout: 3) { closeBtn.tap() }
+                }
             }
         }
 
-        // 5. Smart Follow Sheet (Leverage / Margin / SL-TP)
-        let followBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '跟单'")).firstMatch
-        if followBtn.waitForExistence(timeout: 5) {
-            if !followBtn.isHittable {
-                app.swipeUp()
-            }
-            followBtn.tap()
-            capture("05_follow_sheet")
-            let closeBtn = app.buttons["follow-sheet-close"].exists ? app.buttons["follow-sheet-close"] : app.buttons["关闭"]
-            if closeBtn.waitForExistence(timeout: 3) {
-                closeBtn.tap()
-            }
-        }
-
-        // 6. Risk Shield
+        // 6. Risk Shield (Swiss Guard Water-Levels + CoreHaptics Emergency Lever)
         app.tabBars.buttons["风控"].tap()
         XCTAssertTrue(app.navigationBars["风控"].waitForExistence(timeout: 15))
         capture("06_shield")

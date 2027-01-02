@@ -1,14 +1,14 @@
 import Charts
 import SwiftUI
 
-// MARK: - Interactive Equity Curve Chart (Swift Charts + Range Selector + Touch Scrub + Haptic Ticks)
+// MARK: - Apple Stocks Edge-to-Edge Interactive Equity Curve (CoreHaptics Scrub + Underline Range Tabs)
 
 struct IOSInteractiveEquityChart: View {
     enum RangeOption: String, CaseIterable, Identifiable {
-        case d7 = "7D"
-        case d14 = "14D"
-        case d30 = "30D"
-        case all = "ALL"
+        case d7 = "1W"
+        case d14 = "2W"
+        case d30 = "1M"
+        case all = "全部"
 
         var id: String { rawValue }
         var limit: Int? {
@@ -23,7 +23,6 @@ struct IOSInteractiveEquityChart: View {
 
     let points: [IOSJournalEquityPoint]
     let usePaper: Bool
-    let accentColor: Color
     var upColor: Color = IOSTheme.bull
     var downColor: Color = IOSTheme.bear
 
@@ -45,32 +44,30 @@ struct IOSInteractiveEquityChart: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if let pt = activePoint {
                 HStack(spacing: 8) {
                     Text(pt.date)
-                        .font(IOSTheme.monoLabel)
-                        .foregroundStyle(IOSTheme.textMuted)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IOSTheme.textSecondary)
                     Spacer()
                     Text(IOSTheme.formatUSD(equity(of: pt)))
-                        .font(IOSTheme.mono)
-                        .foregroundStyle(IOSTheme.platinum)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(IOSTheme.text)
                         .monospacedDigit()
                     Text(IOSTheme.formatUSD(pt.dailyPnlUsd, signed: true))
-                        .font(IOSTheme.monoLabel)
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(pt.dailyPnlUsd >= 0 ? upColor : downColor)
                         .monospacedDigit()
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.white.opacity(0.06), in: Capsule())
+                .transition(.opacity)
             }
 
             if visiblePoints.count >= 2 {
                 let vals = visiblePoints.map(equity(of:))
                 let rawMin = vals.min() ?? 0
                 let rawMax = vals.max() ?? 1
-                let pad = max((rawMax - rawMin) * 0.14, max(abs(rawMax) * 0.003, 1.0))
+                let pad = max((rawMax - rawMin) * 0.12, max(abs(rawMax) * 0.002, 1.0))
                 let minV = rawMin - pad
                 let maxV = rawMax + pad
                 let startEquity = vals.first ?? rawMin
@@ -80,11 +77,6 @@ struct IOSInteractiveEquityChart: View {
                 Chart(visiblePoints) { pt in
                     let val = equity(of: pt)
 
-                    // Subtle starting equity baseline
-                    RuleMark(y: .value("Start", startEquity))
-                        .foregroundStyle(Color.white.opacity(0.10))
-                        .lineStyle(StrokeStyle(lineWidth: 0.75, dash: [4, 4]))
-
                     AreaMark(
                         x: .value("Date", pt.date),
                         yStart: .value("Base", minV),
@@ -93,7 +85,7 @@ struct IOSInteractiveEquityChart: View {
                     .interpolationMethod(.catmullRom)
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [trendColor.opacity(0.28), trendColor.opacity(0.0)],
+                            colors: [trendColor.opacity(0.20), trendColor.opacity(0.0)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -109,39 +101,29 @@ struct IOSInteractiveEquityChart: View {
 
                     if let sel = activePoint, sel.date == pt.date {
                         RuleMark(x: .value("Selected", sel.date))
-                            .foregroundStyle(IOSTheme.platinum.opacity(0.35))
+                            .foregroundStyle(IOSTheme.textMuted.opacity(0.45))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                         PointMark(
                             x: .value("Date", pt.date),
                             y: .value("Equity", val)
                         )
-                        .symbolSize(52)
-                        .foregroundStyle(IOSTheme.platinum)
+                        .symbolSize(48)
+                        .foregroundStyle(IOSTheme.text)
                     }
                 }
                 .chartYScale(domain: minV...max(maxV, minV + 1))
                 .chartXAxis(.hidden)
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                            .foregroundStyle(IOSTheme.hairline)
-                        AxisValueLabel {
-                            if let d = value.as(Double.self) {
-                                Text(shortUSD(d))
-                                    .font(IOSTheme.monoLabel)
-                                    .foregroundStyle(IOSTheme.textMuted)
-                            }
-                        }
-                    }
-                }
+                .chartYAxis(.hidden)
                 .chartXSelection(value: $selectedDate)
                 .onChange(of: selectedDate) { _, newVal in
-                    if newVal != nil { IOSHaptics.selection() }
+                    if newVal != nil {
+                        IOSCoreHaptics.shared.chartScrubTick()
+                    }
                 }
-                .frame(height: 146)
+                .frame(height: 132)
 
                 if points.count >= 8 {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 20) {
                         ForEach(RangeOption.allCases) { option in
                             let active = range == option
                             Button {
@@ -151,52 +133,28 @@ struct IOSInteractiveEquityChart: View {
                                     selectedDate = nil
                                 }
                             } label: {
-                                Text(option.rawValue)
-                                    .font(.system(size: 11, weight: active ? .bold : .medium, design: .monospaced))
-                                    .foregroundStyle(active ? IOSTheme.text : IOSTheme.textMuted)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        active ? Color.white.opacity(0.12) : Color.clear,
-                                        in: Capsule()
-                                    )
+                                VStack(spacing: 6) {
+                                    Text(option.rawValue)
+                                        .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                        .foregroundStyle(active ? IOSTheme.text : IOSTheme.textMuted)
+                                    Rectangle()
+                                        .fill(active ? IOSTheme.text : Color.clear)
+                                        .frame(height: 2)
+                                        .clipShape(Capsule())
+                                }
                             }
                             .buttonStyle(.plain)
                         }
                         Spacer()
-                        Text(L10n.zh("长按拖动查历史", en: "Drag to inspect"))
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(IOSTheme.textMuted)
                     }
-                    .padding(.top, 2)
                 }
             } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 14))
-                        .foregroundStyle(IOSTheme.textMuted)
-                    Text(L10n.zh("积累 2 日以上净值快照后自动绘制交互式资金曲线", en: "Interactive equity curve activates after 2+ daily snapshots"))
-                        .font(IOSTheme.captionText)
-                        .foregroundStyle(IOSTheme.textMuted)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 12)
-                .padding(.horizontal, 12)
-                .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-                        .stroke(IOSTheme.hairline, lineWidth: 0.5)
-                )
+                Text(L10n.zh("积累 2 日以上净值快照后自动绘制资金曲线", en: "Equity curve activates after 2+ daily snapshots"))
+                    .font(IOSTheme.captionText)
+                    .foregroundStyle(IOSTheme.textMuted)
+                    .padding(.vertical, 8)
             }
         }
-    }
-
-    private func shortUSD(_ value: Double) -> String {
-        let absVal = abs(value)
-        let prefix = value < 0 ? "-$" : "$"
-        if absVal >= 1_000_000 { return String(format: "%@%.2fM", prefix, absVal / 1_000_000) }
-        if absVal >= 10_000 { return String(format: "%@%.1fk", prefix, absVal / 1_000) }
-        return String(format: "%@%.0f", prefix, absVal)
     }
 }
 
@@ -223,20 +181,17 @@ struct IOSDailyPnlBarChart: View {
             if let day = activeDay {
                 HStack(spacing: 8) {
                     Text(day.date)
-                        .font(IOSTheme.monoLabel)
-                        .foregroundStyle(IOSTheme.textMuted)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(IOSTheme.textSecondary)
                     Spacer()
                     Text(IOSTheme.formatUSD(day.pnlUsd, signed: true))
-                        .font(IOSTheme.mono)
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(day.pnlUsd >= 0 ? upColor : downColor)
                         .monospacedDigit()
                     Text("\(day.trades)\(L10n.zh("笔", en: "t")) · \(L10n.zh("胜", en: "W"))\(day.wins)")
-                        .font(IOSTheme.monoLabel)
+                        .font(.system(size: 12))
                         .foregroundStyle(IOSTheme.textSecondary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.white.opacity(0.06), in: Capsule())
             }
 
             if !recentDays.isEmpty {
@@ -247,13 +202,13 @@ struct IOSDailyPnlBarChart: View {
                         x: .value("Date", label),
                         y: .value("PnL", day.pnlUsd)
                     )
-                    .foregroundStyle((day.pnlUsd >= 0 ? upColor : downColor).opacity(activeDay == nil || isSelected ? 0.92 : 0.35))
-                    .cornerRadius(4)
+                    .foregroundStyle((day.pnlUsd >= 0 ? upColor : downColor).opacity(activeDay == nil || isSelected ? 0.92 : 0.32))
+                    .cornerRadius(3)
                 }
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 4)) { _ in
                         AxisValueLabel()
-                            .font(IOSTheme.monoLabel)
+                            .font(.system(size: 11))
                             .foregroundStyle(IOSTheme.textMuted)
                     }
                 }
@@ -262,21 +217,21 @@ struct IOSDailyPnlBarChart: View {
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                             .foregroundStyle(IOSTheme.hairline)
                         AxisValueLabel()
-                            .font(IOSTheme.monoLabel)
+                            .font(.system(size: 11))
                             .foregroundStyle(IOSTheme.textMuted)
                     }
                 }
                 .chartXSelection(value: $selectedLabel)
                 .onChange(of: selectedLabel) { _, newVal in
-                    if newVal != nil { IOSHaptics.selection() }
+                    if newVal != nil { IOSCoreHaptics.shared.chartScrubTick() }
                 }
-                .frame(height: 132)
+                .frame(height: 128)
             }
         }
     }
 }
 
-// MARK: - 21-Day Interactive Quant PnL Calendar Heatmap
+// MARK: - 21-Day Interactive PnL Calendar Heatmap (Clean Flat Tiles, Zero Glow)
 
 struct IOSPnlCalendarHeatmap: View {
     let days: [IOSJournalCalendarDay]
@@ -306,22 +261,22 @@ struct IOSPnlCalendarHeatmap: View {
             if showHeader || activeDay != nil {
                 HStack(alignment: .firstTextBaseline) {
                     if showHeader {
-                        Text(L10n.zh("近 21 日盈亏热力复盘", en: "21-Day PnL Heatmap"))
-                            .font(IOSTheme.sectionTitle)
+                        Text(L10n.zh("近 21 日盈亏复盘", en: "21-Day PnL"))
+                            .font(IOSTheme.cardTitle)
                             .foregroundStyle(IOSTheme.text)
                     }
                     Spacer()
                     if let active = activeDay {
-                        HStack(spacing: IOSSpacing.xs) {
+                        HStack(spacing: 6) {
                             Text(String(active.date.suffix(5)))
-                                .font(IOSTheme.monoLabel)
-                                .foregroundStyle(IOSTheme.textMuted)
+                                .font(.system(size: 12))
+                                .foregroundStyle(IOSTheme.textSecondary)
                             Text(IOSTheme.formatUSD(active.pnlUsd, signed: true))
-                                .font(IOSTheme.monoLabel)
+                                .font(.system(size: 12, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(active.pnlUsd > 0 ? upColor : (active.pnlUsd < 0 ? downColor : IOSTheme.textSecondary))
                             Text("\(active.trades)\(L10n.zh("笔", en: "t"))")
-                                .font(IOSTheme.monoLabel)
+                                .font(.system(size: 12))
                                 .foregroundStyle(IOSTheme.textMuted)
                         }
                     }
@@ -334,11 +289,11 @@ struct IOSPnlCalendarHeatmap: View {
             ) {
                 ForEach(recentDays) { day in
                     let isSelected = activeDay?.date == day.date
-                    let intensity = min(1.0, max(0.18, abs(day.pnlUsd) / maxAbsPnl))
+                    let intensity = min(1.0, max(0.20, abs(day.pnlUsd) / maxAbsPnl))
                     let tileBg: Color = {
-                        if day.pnlUsd > 0 { return upColor.opacity(0.12 + intensity * 0.24) }
-                        if day.pnlUsd < 0 { return downColor.opacity(0.12 + intensity * 0.24) }
-                        return Color.white.opacity(0.04)
+                        if day.pnlUsd > 0 { return upColor.opacity(0.10 + intensity * 0.22) }
+                        if day.pnlUsd < 0 { return downColor.opacity(0.10 + intensity * 0.22) }
+                        return IOSTheme.surface
                     }()
                     let tileFg: Color = day.pnlUsd > 0 ? upColor : (day.pnlUsd < 0 ? downColor : IOSTheme.textMuted)
 
@@ -347,17 +302,17 @@ struct IOSPnlCalendarHeatmap: View {
                         selectedDate = day.date
                     } label: {
                         Text(shortPnl(day.pnlUsd))
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 10, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(tileFg)
                             .lineLimit(1)
                             .minimumScaleFactor(0.65)
                             .frame(maxWidth: .infinity)
                             .frame(height: 36)
-                            .background(tileBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(tileBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(isSelected ? IOSTheme.platinum.opacity(0.85) : IOSTheme.hairline, lineWidth: isSelected ? 1.2 : 0.5)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(isSelected ? IOSTheme.text : Color.clear, lineWidth: isSelected ? 1.5 : 0)
                             )
                     }
                     .buttonStyle(.plain)

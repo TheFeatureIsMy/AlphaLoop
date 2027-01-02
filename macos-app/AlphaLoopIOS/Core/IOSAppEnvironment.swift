@@ -4,8 +4,18 @@ import SwiftUI
 extension IOSAccountMode {
     var accentColor: Color {
         switch self {
-        case .paper: return IOSTheme.paperAccent
-        case .live: return IOSTheme.accent
+        case .paper: return IOSTheme.primaryActionBg
+        case .live: return IOSTheme.warning
+        }
+    }
+}
+
+extension IOSAppearanceMode {
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return nil
         }
     }
 }
@@ -17,6 +27,7 @@ final class IOSAppEnvironment {
     enum DefaultsKey {
         static let apiBaseURL = "apiBaseURL"
         static let accountMode = "ios.accountMode"
+        static let appearanceMode = "ios.appearanceMode"
         static let priceConvention = "ios.priceColorConvention"
         static let biometricLaunchLock = "ios.biometricLaunchLock"
         static let biometricLiveGate = "ios.biometricLiveGate"
@@ -50,6 +61,10 @@ final class IOSAppEnvironment {
 
     var accountMode: IOSAccountMode {
         didSet { defaults.set(accountMode.rawValue, forKey: DefaultsKey.accountMode) }
+    }
+
+    var appearanceMode: IOSAppearanceMode {
+        didSet { defaults.set(appearanceMode.rawValue, forKey: DefaultsKey.appearanceMode) }
     }
 
     var modeTransitionTarget: IOSAccountMode?
@@ -148,6 +163,8 @@ final class IOSAppEnvironment {
 
         let modeRaw = defaults.string(forKey: DefaultsKey.accountMode) ?? IOSAccountMode.paper.rawValue
         self.accountMode = IOSAccountMode(rawValue: modeRaw) ?? .paper
+        let appRaw = defaults.string(forKey: DefaultsKey.appearanceMode) ?? IOSAppearanceMode.dark.rawValue
+        self.appearanceMode = IOSAppearanceMode(rawValue: appRaw) ?? .dark
         let convRaw = defaults.string(forKey: DefaultsKey.priceConvention) ?? IOSPriceColorConvention.greenUp.rawValue
         self.priceColorConvention = IOSPriceColorConvention(rawValue: convRaw) ?? .greenUp
         self.biometricLaunchLock = defaults.object(forKey: DefaultsKey.biometricLaunchLock) as? Bool ?? false
@@ -177,6 +194,11 @@ final class IOSAppEnvironment {
         }
         navigationPaths[targetTab] = path
         selectedTab = targetTab
+    }
+
+    func openOpportunities(segment: IOSOpportunitiesSegment = .signals) {
+        opportunitiesSegment = segment
+        navigate(to: .opportunities(segment))
     }
 
     func popToRoot(in tab: IOSTab) {
@@ -232,16 +254,16 @@ final class IOSAppEnvironment {
             return
         }
 
-        withAnimation(.easeOut(duration: 0.2)) {
+        withAnimation(.easeOut(duration: 0.18)) {
             modeTransitionTarget = target
         }
         modeSwitchTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(320))
+            try? await Task.sleep(for: .milliseconds(260))
             guard !Task.isCancelled else { return }
             applySwitch()
-            try? await Task.sleep(for: .milliseconds(360))
+            try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(.easeInOut(duration: 0.18)) {
                 self?.modeTransitionTarget = nil
             }
         }
@@ -415,7 +437,7 @@ final class IOSAppEnvironment {
         return nil
     }
 
-    // MARK: - Native Event Wiring (3s Local Notification Dedup)
+    // MARK: - Native Event Wiring (3s Local Notification Dedup + Time-Sensitive Risk Alerts)
 
     private func wireNativeCallbacks() {
         notificationManager.onDeepLink = { [weak self] url in
@@ -474,7 +496,7 @@ final class IOSAppEnvironment {
             let body = (payload["message"] as? String)
                 ?? (payload["body"] as? String)
                 ?? (payload["reason"] as? String)
-                ?? "请及时前往风控台核查账户状态。"
+                ?? "请及时前往风控防线核查账户状态。"
             guard shouldEmit("risk|\(title)") else { return }
             let deepLink = (payload["deep_link"] as? String)
                 ?? (channel == "price_alert" ? "alphaloop://alerts" : "alphaloop://shield")

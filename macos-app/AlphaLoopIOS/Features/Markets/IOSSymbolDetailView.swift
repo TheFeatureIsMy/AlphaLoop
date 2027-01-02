@@ -306,19 +306,11 @@ struct IOSSymbolDetailView: View {
                 IOSHaptics.selection()
                 env.present(.alertEditor(symbol: vm.symbol, referencePrice: vm.lastPrice > 0 ? vm.lastPrice : nil))
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "bell.badge")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(L10n.IOS.priceAlert)
-                        .font(.system(size: 14, weight: .semibold))
-                }
-                .foregroundStyle(IOSTheme.text)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-                        .stroke(IOSTheme.hairline, lineWidth: 0.5)
-                )
+                Text(L10n.IOS.priceAlert)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(IOSTheme.text)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(IOSTheme.surface, in: Capsule())
             }
             .buttonStyle(.iosCardPress)
 
@@ -333,22 +325,11 @@ struct IOSSymbolDetailView: View {
                     takeProfit: tp
                 )
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 14, weight: .bold))
-                    Text(L10n.IOS.quickFollow)
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .foregroundStyle(IOSTheme.onAccent)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(
-                    LinearGradient(
-                        colors: [env.accountMode.accentColor, env.accountMode.accentColor.opacity(0.84)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-                )
+                Text(L10n.IOS.quickFollow)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(IOSTheme.primaryActionFg)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(IOSTheme.primaryActionBg, in: Capsule())
             }
             .buttonStyle(.iosCardPress)
         }

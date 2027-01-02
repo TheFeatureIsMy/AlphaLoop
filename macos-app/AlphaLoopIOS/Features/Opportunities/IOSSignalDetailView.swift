@@ -446,25 +446,13 @@ struct IOSSignalDetailView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    if vm.isActionBusy {
-                        ProgressView().tint(IOSTheme.onAccent)
-                    } else {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 14, weight: .bold))
-                    }
+                    if vm.isActionBusy { ProgressView().tint(IOSTheme.primaryActionFg) }
                     Text(L10n.IOS.follow)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                 }
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .foregroundStyle(IOSTheme.onAccent)
-                .background(
-                    LinearGradient(
-                        colors: [env.accountMode.accentColor, env.accountMode.accentColor.opacity(0.84)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous)
-                )
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .foregroundStyle(IOSTheme.primaryActionFg)
+                .background(IOSTheme.primaryActionBg, in: Capsule())
             }
             .buttonStyle(.iosCardPress)
             .disabled(vm.isActionBusy)

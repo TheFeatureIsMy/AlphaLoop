@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Custom Frosted Bento Alert Rule Editor (replaces raw SwiftUI Form).
+/// Clean Apple-native Alert Rule Editor Sheet (Zero Neon Outlines, Pure Monochrome CTA).
 struct IOSAlertEditorSheet: View {
     @Bindable var env: IOSAppEnvironment
     private let referencePrice: Double?
@@ -35,165 +35,166 @@ struct IOSAlertEditorSheet: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: IOSSpacing.md) {
-                    symbolCard
-                    conditionCard
-                    thresholdAndCooldownCard
+                    ticketFields
+                    conditionSection
+                    cooldownSection
 
                     if let errorMsg, !errorMsg.isEmpty {
                         IOSStatusBanner(message: errorMsg, kind: .error, onDismiss: { self.errorMsg = nil })
                     }
-
-                    saveButton
                 }
                 .padding(.horizontal, IOSSpacing.md)
                 .padding(.top, IOSSpacing.xs)
-                .padding(.bottom, IOSSpacing.xl)
+                .padding(.bottom, 96)
             }
-            .background(Color.clear)
+            .safeAreaInset(edge: .bottom) {
+                saveDock
+            }
+            .background(IOSTheme.background)
             .navigationTitle(L10n.IOS.newAlert)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(L10n.IOS.cancel) { env.dismissSheet() }
-                        .font(IOSTheme.bodyStrong)
+                        .foregroundStyle(IOSTheme.textSecondary)
                 }
             }
         }
     }
 
-    private var symbolCard: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.xs) {
-            Text(L10n.zh("监控标的", en: "Symbol"))
-                .font(IOSTheme.captionText)
-                .foregroundStyle(IOSTheme.textSecondary)
-            HStack(spacing: IOSSpacing.sm) {
-                IOSAssetGlyph(symbol: symbolText, size: 36)
+    private var ticketFields: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(L10n.zh("监控标的", en: "Symbol"))
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                Spacer()
                 TextField("BTC/USDT", text: $symbolText)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
-                    .font(IOSTheme.monoMetric)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(IOSTheme.text)
                     .accessibilityIdentifier("alert-symbol-field")
             }
-            .padding(IOSSpacing.sm)
-            .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.md, style: .continuous))
+            .padding(.vertical, 13)
+            IOSHairlineDivider()
+
+            HStack {
+                Text(condition.unit.isEmpty ? L10n.IOS.threshold : "\(L10n.IOS.threshold) (\(condition.unit))")
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                Spacer()
+                TextField("0", text: $thresholdText)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 18, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(IOSTheme.text)
+            }
+            .padding(.vertical, 13)
+            IOSHairlineDivider()
+
+            HStack {
+                Text(L10n.zh("备注", en: "Note"))
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.textSecondary)
+                Spacer()
+                TextField(L10n.zh("可选说明", en: "Optional"), text: $noteText)
+                    .multilineTextAlignment(.trailing)
+                    .font(IOSTheme.bodyText)
+                    .foregroundStyle(IOSTheme.text)
+            }
+            .padding(.vertical, 13)
+            IOSHairlineDivider()
         }
-        .iosCard(padding: IOSSpacing.sm)
     }
 
-    private var conditionCard: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 6),
-            GridItem(.flexible(), spacing: 6),
-        ]
-        return VStack(alignment: .leading, spacing: IOSSpacing.xs) {
+    private var conditionSection: some View {
+        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        return VStack(alignment: .leading, spacing: 8) {
             Text(L10n.IOS.alertCondition)
-                .font(IOSTheme.captionText)
+                .font(.system(size: 13))
                 .foregroundStyle(IOSTheme.textSecondary)
-
-            LazyVGrid(columns: columns, spacing: 6) {
+            LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(IOSAlertCondition.allCases) { item in
                     conditionButton(item)
                 }
             }
         }
-        .iosCard(padding: IOSSpacing.sm)
     }
 
     private func conditionButton(_ item: IOSAlertCondition) -> some View {
         let active = condition == item
-        let accent = env.accountMode.accentColor
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return Button {
             IOSHaptics.selection()
             condition = item
             thresholdText = Self.inputString(item.defaultThreshold(referencePrice: referencePrice))
         } label: {
             Text(item.label)
-                .font(IOSTheme.captionText)
-                .fontWeight(active ? .semibold : .regular)
+                .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .padding(.horizontal, 8)
-                .background(active ? accent.opacity(0.18) : IOSTheme.surface, in: shape)
-                .foregroundStyle(active ? accent : IOSTheme.textSecondary)
-                .overlay(
-                    shape.stroke(active ? accent.opacity(0.45) : IOSTheme.hairline, lineWidth: 0.75)
-                )
+                .background(active ? IOSTheme.primaryActionBg : IOSTheme.card, in: Capsule())
+                .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
         }
         .buttonStyle(.plain)
     }
 
-    private var thresholdAndCooldownCard: some View {
-        VStack(alignment: .leading, spacing: IOSSpacing.sm) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(condition.unit.isEmpty ? L10n.IOS.threshold : "\(L10n.IOS.threshold) (\(condition.unit))")
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.textSecondary)
-                TextField("0", text: $thresholdText)
-                    .keyboardType(.decimalPad)
-                    .font(.system(size: 22, weight: .bold, design: .monospaced))
-                    .foregroundStyle(IOSTheme.text)
-                    .padding(.horizontal, IOSSpacing.sm)
-                    .frame(height: 48)
-                    .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.IOS.cooldownMinutes)
-                    .font(IOSTheme.captionText)
-                    .foregroundStyle(IOSTheme.textSecondary)
-                HStack(spacing: 6) {
-                    ForEach([5, 15, 30, 60, 240], id: \.self) { mins in
-                        cooldownButton(mins)
-                    }
+    private var cooldownSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.IOS.cooldownMinutes)
+                .font(.system(size: 13))
+                .foregroundStyle(IOSTheme.textSecondary)
+            HStack(spacing: 6) {
+                ForEach([5, 15, 30, 60, 240], id: \.self) { mins in
+                    cooldownButton(mins)
                 }
             }
-
-            TextField(L10n.zh("备注说明（可选）", en: "Note (optional)"), text: $noteText)
-                .font(IOSTheme.bodyText)
-                .foregroundStyle(IOSTheme.text)
-                .padding(.horizontal, IOSSpacing.sm)
-                .frame(height: 42)
-                .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: IOSRadius.sm, style: .continuous))
         }
-        .iosCard(padding: IOSSpacing.sm)
     }
 
     private func cooldownButton(_ mins: Int) -> some View {
         let active = cooldownMinutes == mins
-        let accent = env.accountMode.accentColor
         return Button {
             IOSHaptics.selection()
             cooldownMinutes = mins
         } label: {
             Text(mins >= 60 ? "\(mins / 60)h" : "\(mins)m")
-                .font(IOSTheme.monoLabel)
+                .font(.system(size: 13, weight: .semibold))
+                .monospacedDigit()
                 .frame(maxWidth: .infinity, minHeight: 34)
-                .background(active ? accent.opacity(0.18) : IOSTheme.surface, in: Capsule())
-                .foregroundStyle(active ? accent : IOSTheme.textSecondary)
+                .background(active ? IOSTheme.primaryActionBg : IOSTheme.card, in: Capsule())
+                .foregroundStyle(active ? IOSTheme.primaryActionFg : IOSTheme.textSecondary)
         }
         .buttonStyle(.plain)
     }
 
-    private var saveButton: some View {
-        Button {
-            Task { await save() }
-        } label: {
-            HStack(spacing: IOSSpacing.xs) {
-                if isSaving { ProgressView().tint(IOSTheme.onAccent) }
-                Text(isSaving ? L10n.IOS.loading : L10n.IOS.save)
-                    .font(IOSTheme.cardTitle)
+    private var saveDock: some View {
+        VStack(spacing: 0) {
+            IOSHairlineDivider()
+            Button {
+                Task { await save() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSaving { ProgressView().tint(IOSTheme.primaryActionFg) }
+                    Text(isSaving ? L10n.IOS.loading : L10n.IOS.save)
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .foregroundStyle(IOSTheme.primaryActionFg)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(IOSTheme.primaryActionBg.opacity(canSave ? 1.0 : 0.35), in: Capsule())
             }
-            .foregroundStyle(IOSTheme.onAccent)
-            .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .background(env.accountMode.accentColor.opacity(canSave ? 1.0 : 0.38), in: Capsule())
+            .buttonStyle(.iosCardPress)
+            .disabled(!canSave)
+            .accessibilityIdentifier("alert-save-button")
+            .padding(.horizontal, IOSSpacing.md)
+            .padding(.vertical, 12)
         }
-        .buttonStyle(.iosCardPress)
-        .disabled(!canSave)
-        .accessibilityIdentifier("alert-save-button")
+        .background(.ultraThinMaterial)
     }
 
     private func save() async {

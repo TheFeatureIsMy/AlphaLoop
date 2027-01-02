@@ -1,10 +1,8 @@
 import SwiftUI
 
-/// Flagship native Apple iOS Settings design:
-/// - Clean User Identity Hero Card (zero exposed server URL / debug controls on main screen)
-/// - Colored SF Symbol icon tiles matching Apple HIG Settings
-/// - Passive automatic Dynamic Island toggle
-/// - Developer / Server Diagnostics cleanly tucked into a secondary NavigationLink drill-down
+/// Native Apple iOS Settings Sheet (Top-right Avatar Entry):
+/// - Houses low-frequency account/tenant info, Adaptive Appearance (OLED Dark / System / Daylight),
+///   Security & Face ID, Passive Dynamic Island, Push Notifications, and Diagnostics drill-down.
 struct IOSProfileSheet: View {
     @Bindable var env: IOSAppEnvironment
     @Bindable var authState: AuthState
@@ -25,65 +23,57 @@ struct IOSProfileSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                // 1. Account & Tenant Identity Card
+                // 1. Account & Tenant Identity
                 Section(L10n.IOS.accountAndTenant) {
                     HStack(spacing: IOSSpacing.sm) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [env.accountMode.accentColor.opacity(0.28), IOSTheme.surfaceElevated],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                            Circle()
-                                .stroke(env.accountMode.accentColor.opacity(0.55), lineWidth: 1.2)
-                            Text(initials)
-                                .font(.system(size: 18, weight: .bold, design: .rounded))
-                                .foregroundStyle(IOSTheme.text)
-                        }
-                        .frame(width: 52, height: 52)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(authState.user?.name ?? "AlphaLoop Quant")
-                                    .font(IOSTheme.cardTitle)
+                        Circle()
+                            .fill(IOSTheme.surfaceElevated)
+                            .frame(width: 48, height: 48)
+                            .overlay(
+                                Text(initials)
+                                    .font(.system(size: 17, weight: .bold))
                                     .foregroundStyle(IOSTheme.text)
-                                if let plan = tenant?.plan, !plan.isEmpty {
-                                    IOSBadge(text: plan.uppercased(), color: IOSTheme.accent)
-                                }
-                            }
+                            )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(authState.user?.name ?? "AlphaLoop Quant")
+                                .font(IOSTheme.cardTitle)
+                                .foregroundStyle(IOSTheme.text)
                             if let email = authState.user?.email, !email.isEmpty {
                                 Text(email)
                                     .font(IOSTheme.captionText)
                                     .foregroundStyle(IOSTheme.textSecondary)
                             }
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(env.realtimeSocket.state == .connected ? IOSTheme.riskSafe : IOSTheme.warning)
-                                    .frame(width: 6, height: 6)
-                                Text(tenant.map { "\($0.name) · \($0.role.uppercased())" } ?? (tenantLoaded ? L10n.IOS.unboundTenant : L10n.zh("同步账户中…", en: "Syncing…")))
-                                    .font(IOSTheme.monoLabel)
-                                    .foregroundStyle(IOSTheme.textMuted)
-                            }
+                            Text(tenant.map { "\($0.name) · \($0.role.uppercased())" } ?? (tenantLoaded ? L10n.IOS.unboundTenant : L10n.zh("同步账户中…", en: "Syncing…")))
+                                .font(.system(size: 12))
+                                .foregroundStyle(IOSTheme.textMuted)
                         }
                     }
                     .padding(.vertical, 4)
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
                 }
 
-                // 2. Trading & Appearance Preferences
-                Section(L10n.zh("交易与显示偏好", en: "Preferences")) {
+                // 2. Display & Trading Preferences (Including Adaptive OLED Dark / System / Daylight Light)
+                Section(L10n.zh("外观与交易偏好", en: "Appearance & Trading")) {
                     HStack(spacing: IOSSpacing.sm) {
-                        IOSSettingsIconTile(systemImage: "arrow.up.arrow.down.circle.fill", tint: IOSTheme.bull)
+                        IOSSettingsIconTile(systemImage: "circle.lefthalf.filled", tint: IOSTheme.textMuted)
+                        Picker(L10n.zh("外观主题", en: "Appearance"), selection: $env.appearanceMode) {
+                            ForEach(IOSAppearanceMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                    }
+                    .listRowBackground(IOSTheme.card)
+
+                    HStack(spacing: IOSSpacing.sm) {
+                        IOSSettingsIconTile(systemImage: "arrow.up.arrow.down", tint: IOSTheme.bull)
                         Picker(L10n.zh("涨跌配色", en: "Price Colors"), selection: $env.priceColorConvention) {
                             ForEach(IOSPriceColorConvention.allCases) { conv in
                                 Text(conv.label).tag(conv)
                             }
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
 
                     HStack(spacing: IOSSpacing.sm) {
                         IOSSettingsIconTile(systemImage: "globe", tint: IOSTheme.info)
@@ -92,14 +82,14 @@ struct IOSProfileSheet: View {
                             Text("English").tag(Language.enUS)
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
                 }
 
-                // 3. Security & Privacy Shield
+                // 3. Security & Privacy
                 Section(L10n.zh("安全与隐私保护", en: "Security & Privacy")) {
                     Toggle(isOn: $env.biometricLaunchLock) {
                         HStack(spacing: IOSSpacing.sm) {
-                            IOSSettingsIconTile(systemImage: "faceid", tint: IOSTheme.paperAccent)
+                            IOSSettingsIconTile(systemImage: "faceid", tint: IOSTheme.bull)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L10n.zh("启动时 Face ID 解锁", en: "Face ID on Launch"))
                                     .font(IOSTheme.bodyText)
@@ -109,11 +99,11 @@ struct IOSProfileSheet: View {
                             }
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
 
                     Toggle(isOn: $env.biometricLiveGate) {
                         HStack(spacing: IOSSpacing.sm) {
-                            IOSSettingsIconTile(systemImage: "lock.shield.fill", tint: IOSTheme.accent)
+                            IOSSettingsIconTile(systemImage: "lock.shield.fill", tint: IOSTheme.warning)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L10n.zh("实盘操作二次验证", en: "Face ID for Live Actions"))
                                     .font(IOSTheme.bodyText)
@@ -123,11 +113,11 @@ struct IOSProfileSheet: View {
                             }
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
 
                     Toggle(isOn: $env.privacyBlurEnabled) {
                         HStack(spacing: IOSSpacing.sm) {
-                            IOSSettingsIconTile(systemImage: "eye.slash.fill", tint: Color(hex: "8B5CF6"))
+                            IOSSettingsIconTile(systemImage: "eye.slash.fill", tint: IOSTheme.info)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L10n.zh("切后台自动模糊遮罩", en: "App Switcher Privacy Blur"))
                                     .font(IOSTheme.bodyText)
@@ -137,57 +127,57 @@ struct IOSProfileSheet: View {
                             }
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
                 }
 
-                // 4. Native iOS Experience (Passive Dynamic Island + Push + Siri)
+                // 4. Native iOS Platform Capabilities
                 Section(L10n.IOS.iosNativeCapabilities) {
                     Toggle(isOn: $env.autoLiveActivityEnabled) {
                         HStack(spacing: IOSSpacing.sm) {
-                            IOSSettingsIconTile(systemImage: "platter.filled.top.iphone", tint: IOSTheme.accent)
+                            IOSSettingsIconTile(systemImage: "platter.filled.top.iphone", tint: IOSTheme.textMuted)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L10n.zh("自动同步灵动岛", en: "Automatic Dynamic Island"))
                                     .font(IOSTheme.bodyText)
-                                Text(L10n.zh("有在途持仓或风控预警时自动展示，平仓后自动收起", en: "Shows automatically with open positions or risk alerts"))
+                                Text(L10n.zh("有持仓或风控预警时自动展示，平仓后自动收起", en: "Shows automatically with open positions or risk alerts"))
                                     .font(.system(size: 11))
                                     .foregroundStyle(IOSTheme.textMuted)
                             }
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
 
                     HStack(spacing: IOSSpacing.sm) {
                         IOSSettingsIconTile(systemImage: "bell.badge.fill", tint: IOSTheme.riskDanger)
-                        Text(L10n.zh("系统推送提醒", en: "Push Notifications"))
+                        Text(L10n.zh("时效性风控推送", en: "Time-Sensitive Alerts"))
                             .font(IOSTheme.bodyText)
                         Spacer()
                         if env.notificationManager.authorizationStatus == .authorized {
                             Text(L10n.zh("已开启", en: "Enabled"))
                                 .font(IOSTheme.captionText)
-                                .foregroundStyle(IOSTheme.riskSafe)
+                                .foregroundStyle(IOSTheme.bull)
                         } else {
                             Button(L10n.zh("开启", en: "Enable")) {
                                 Task { _ = await env.notificationManager.requestAuthorization() }
                             }
                             .font(IOSTheme.captionText)
-                            .foregroundStyle(env.accountMode.accentColor)
+                            .foregroundStyle(IOSTheme.info)
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
 
                     HStack(spacing: IOSSpacing.sm) {
-                        IOSSettingsIconTile(systemImage: "waveform.circle.fill", tint: IOSTheme.info)
-                        Text("Siri & Shortcuts")
+                        IOSSettingsIconTile(systemImage: "square.grid.2x2.fill", tint: IOSTheme.info)
+                        Text(L10n.zh("主屏小组件与 Siri", en: "Widgets & Siri"))
                             .font(IOSTheme.bodyText)
                         Spacer()
                         Text(L10n.zh("已就绪", en: "Ready"))
                             .font(IOSTheme.captionText)
                             .foregroundStyle(IOSTheme.textMuted)
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
                 }
 
-                // 5. Secondary Drill-Down for Server / Diagnostics & Web Workbench
+                // 5. Server Diagnostics & Web Workbench
                 Section {
                     NavigationLink {
                         IOSDiagnosticsSettingsView(env: env)
@@ -199,17 +189,17 @@ struct IOSProfileSheet: View {
                                     .font(IOSTheme.bodyText)
                                     .foregroundStyle(IOSTheme.text)
                                 Text(env.apiBaseURL.host ?? env.apiBaseURL.absoluteString)
-                                    .font(IOSTheme.monoLabel)
+                                    .font(.system(size: 12))
                                     .foregroundStyle(IOSTheme.textMuted)
                             }
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
 
                     if let webURL = URL(string: IOSConfig.webAppURLString) {
                         Link(destination: webURL) {
                             HStack(spacing: IOSSpacing.sm) {
-                                IOSSettingsIconTile(systemImage: "macbook", tint: IOSTheme.paperAccent)
+                                IOSSettingsIconTile(systemImage: "macbook", tint: IOSTheme.textMuted)
                                 Text(L10n.zh("前往 Web 策略工作台", en: "Open Web Workbench"))
                                     .font(IOSTheme.bodyText)
                                     .foregroundStyle(IOSTheme.text)
@@ -219,7 +209,7 @@ struct IOSProfileSheet: View {
                                     .foregroundStyle(IOSTheme.textMuted)
                             }
                         }
-                        .listRowBackground(IOSTheme.card.opacity(0.85))
+                        .listRowBackground(IOSTheme.card)
                     }
                 }
 
@@ -237,13 +227,13 @@ struct IOSProfileSheet: View {
                             Spacer()
                         }
                     }
-                    .listRowBackground(IOSTheme.card.opacity(0.85))
+                    .listRowBackground(IOSTheme.card)
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color.clear)
-            .tint(env.accountMode.accentColor)
+            .background(IOSTheme.background)
+            .tint(IOSTheme.text)
             .navigationTitle(L10n.IOS.settings)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -267,8 +257,6 @@ struct IOSProfileSheet: View {
     }
 }
 
-// MARK: - Secondary Developer & Server Diagnostics View (Cleanly Hidden from Primary Settings)
-
 private struct IOSDiagnosticsSettingsView: View {
     @Bindable var env: IOSAppEnvironment
     @State private var serverDraft = ""
@@ -282,16 +270,14 @@ private struct IOSDiagnosticsSettingsView: View {
                 HStack(spacing: IOSSpacing.xs) {
                     Button(L10n.zh("生产环境", en: "Production")) { applyPreset(IOSConfig.productionURLString) }
                         .buttonStyle(.bordered)
-                        .tint(env.apiBaseURL.absoluteString == IOSConfig.productionURLString ? env.accountMode.accentColor : IOSTheme.textSecondary)
                     Button(L10n.zh("本机开发", en: "Local Dev")) { applyPreset(IOSConfig.localDevURLString) }
                         .buttonStyle(.bordered)
-                        .tint(env.apiBaseURL.absoluteString == IOSConfig.localDevURLString ? env.accountMode.accentColor : IOSTheme.textSecondary)
                 }
                 TextField("https://api.novspaceai.xyz", text: $serverDraft)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                    .font(IOSTheme.mono)
+                    .font(IOSTheme.codeMono)
                 HStack {
                     Button(L10n.zh("应用地址", en: "Apply")) { applyPreset(serverDraft) }
                     Spacer()
@@ -301,13 +287,13 @@ private struct IOSDiagnosticsSettingsView: View {
                     .disabled(pinging)
                 }
                 if let urlFeedback {
-                    Text(urlFeedback).font(IOSTheme.captionText).foregroundStyle(IOSTheme.riskSafe)
+                    Text(urlFeedback).font(IOSTheme.captionText).foregroundStyle(IOSTheme.bull)
                 }
                 if let pingResult {
                     Text(pingResult).font(IOSTheme.captionText).foregroundStyle(IOSTheme.textSecondary)
                 }
             }
-            .listRowBackground(IOSTheme.card.opacity(0.85))
+            .listRowBackground(IOSTheme.card)
 
             Section(L10n.zh("运行诊断", en: "Diagnostics")) {
                 LabeledContent(L10n.zh("实时通道", en: "WebSocket"), value: env.realtimeSocket.state.rawValue)
@@ -321,15 +307,13 @@ private struct IOSDiagnosticsSettingsView: View {
                     )
                 }
             }
-            .listRowBackground(IOSTheme.card.opacity(0.85))
+            .listRowBackground(IOSTheme.card)
         }
         .scrollContentBackground(.hidden)
-        .background(Color.clear)
+        .background(IOSTheme.background)
         .navigationTitle(L10n.zh("高级与连接诊断", en: "Diagnostics"))
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            serverDraft = env.apiBaseURL.absoluteString
-        }
+        .task { serverDraft = env.apiBaseURL.absoluteString }
     }
 
     private func applyPreset(_ raw: String) {
