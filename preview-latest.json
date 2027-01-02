@@ -1,0 +1,14 @@
+{
+  "tag": "feat/ios-candlekit-real-icons",
+  "sha": "e17d7ed0",
+  "generated_at": "2027-01-02T16:43:45.223761+00:00",
+  "files": [
+    "preview-01_pulse.png",
+    "preview-02_strategies.png",
+    "preview-03_strategy_detail.png",
+    "preview-04_opportunities.png",
+    "preview-05_follow_sheet.png",
+    "preview-06_shield.png",
+    "preview-07_symbol_detail.png"
+  ]
+}

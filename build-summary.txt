@@ -1,0 +1,120 @@
+    t =    54.52s     Find the "态势" Button
+    t =    55.73s     Check for interrupting elements affecting "态势" Button
+    t =    55.97s     Synthesize event
+    t =    56.36s     Wait for com.alphaloop.ios to idle
+    t =    62.12s Checking existence of `"open-opportunities-row" Any`
+    t =    64.04s Find the "open-opportunities-row" Any
+    t =    65.83s Swipe up Target Application 'com.alphaloop.ios'
+    t =    65.83s     Wait for com.alphaloop.ios to idle
+    t =    65.84s     Find the Target Application 'com.alphaloop.ios'
+    t =    66.17s     Check for interrupting elements affecting "AlphaLoop" Application
+    t =    66.65s     Synthesize event
+    t =    67.11s     Wait for com.alphaloop.ios to idle
+    t =    67.89s Waiting 0.8s for "open-opportunities-row" Button to exist
+    t =    68.71s     Checking existence of `"open-opportunities-row" Button`
+    t =    70.04s Checking existence of `"open-opportunities-row" Button`
+    t =    71.56s Find the "open-opportunities-row" Button
+    t =    73.22s Tap "open-opportunities-row" Button
+    t =    73.22s     Wait for com.alphaloop.ios to idle
+    t =    73.23s     Find the "open-opportunities-row" Button
+    t =    74.52s     Check for interrupting elements affecting "open-opportunities-row" Button
+    t =    75.30s     Synthesize event
+    t =    75.70s     Wait for com.alphaloop.ios to idle
+    t =    84.72s Waiting 10.0s for "机会" NavigationBar to exist
+    t =    85.74s     Checking `Expect predicate `existsNoRetry == 1` for object "机会" NavigationBar`
+    t =    85.75s         Checking existence of `"机会" NavigationBar`
+    t =    88.06s Added attachment named '04_opportunities'
+    t =    88.06s Waiting 5.0s for Button (First Match) to exist
+    t =    89.08s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =    89.08s         Checking existence of `Button (First Match)`
+    t =    89.42s Find the Button (First Match)
+    t =    89.98s Tap "跟单" Button
+    t =    89.98s     Wait for com.alphaloop.ios to idle
+    t =    90.00s     Find the "跟单" Button
+    t =    90.54s     Check for interrupting elements affecting "跟单" Button
+    t =    91.04s     Synthesize event
+    t =    91.42s     Wait for com.alphaloop.ios to idle
+    t =    95.13s Added attachment named '05_follow_sheet'
+    t =    95.13s Checking existence of `"follow-sheet-close" Button`
+    t =    95.84s Waiting 3.0s for "follow-sheet-close" Button to exist
+    t =    96.86s     Checking `Expect predicate `existsNoRetry == 1` for object "follow-sheet-close" Button`
+    t =    96.86s         Checking existence of `"follow-sheet-close" Button`
+    t =    97.47s Tap "follow-sheet-close" Button
+    t =    97.47s     Wait for com.alphaloop.ios to idle
+    t =    97.48s     Find the "follow-sheet-close" Button
+    t =    98.19s     Check for interrupting elements affecting "follow-sheet-close" Button
+    t =    98.77s     Synthesize event
+    t =    99.23s     Wait for com.alphaloop.ios to idle
+    t =   101.38s Waiting 3.0s for Button (Element at index 0) to exist
+    t =   102.40s     Checking `Expect predicate `existsNoRetry == 1` for object Button (Element at index 0)`
+    t =   102.40s         Checking existence of `Button (Element at index 0)`
+    t =   102.74s Tap Button (Element at index 0)
+    t =   102.74s     Wait for com.alphaloop.ios to idle
+    t =   102.75s     Find the Button (Element at index 0)
+    t =   103.17s     Check for interrupting elements affecting "BackButton" Button
+    t =   103.48s     Synthesize event
+    t =   103.93s     Wait for com.alphaloop.ios to idle
+    t =   106.52s Tap "风控" Button
+    t =   106.52s     Wait for com.alphaloop.ios to idle
+    t =   106.64s     Find the "风控" Button
+    t =   107.61s     Check for interrupting elements affecting "风控" Button
+    t =   108.06s     Synthesize event
+    t =   108.42s     Wait for com.alphaloop.ios to idle
+    t =   114.28s Waiting 15.0s for "风控" NavigationBar to exist
+    t =   115.28s     Checking `Expect predicate `existsNoRetry == 1` for object "风控" NavigationBar`
+    t =   115.28s         Checking existence of `"风控" NavigationBar`
+    t =   117.01s Added attachment named '06_shield'
+    t =   117.01s Tap "态势" Button
+    t =   117.01s     Wait for com.alphaloop.ios to idle
+    t =   117.02s     Find the "态势" Button
+    t =   117.32s     Check for interrupting elements affecting "态势" Button
+    t =   117.66s     Synthesize event
+    t =   118.03s     Wait for com.alphaloop.ios to idle
+    t =   121.15s Waiting 4.0s for "态势" NavigationBar to exist
+    t =   122.19s     Checking `Expect predicate `existsNoRetry == 1` for object "态势" NavigationBar`
+    t =   122.19s         Checking existence of `"态势" NavigationBar`
+    t =   122.74s Waiting 15.0s for "态势" NavigationBar to exist
+    t =   123.75s     Checking `Expect predicate `existsNoRetry == 1` for object "态势" NavigationBar`
+    t =   123.75s         Checking existence of `"态势" NavigationBar`
+    t =   124.39s Checking existence of `Button (First Match)`
+    t =   124.91s Find the Button (First Match)
+    t =   125.76s Tap "position-link-paper-pos-btc-001" Button
+    t =   125.77s     Wait for com.alphaloop.ios to idle
+    t =   125.77s     Find the "position-link-paper-pos-btc-001" Button
+    t =   126.46s     Check for interrupting elements affecting "position-link-paper-pos-btc-001" Button
+    t =   126.84s     Synthesize event
+    t =   127.24s     Wait for com.alphaloop.ios to idle
+    t =   129.47s Waiting 8.0s for "open-symbol-chart" Any to exist
+    t =   130.50s     Checking `Expect predicate `existsNoRetry == 1` for object "open-symbol-chart" Any`
+    t =   130.50s         Checking existence of `"open-symbol-chart" Any`
+    t =   131.28s Tap "open-symbol-chart" Any
+    t =   131.28s     Wait for com.alphaloop.ios to idle
+    t =   131.31s     Find the "open-symbol-chart" Any
+    t =   131.90s     Check for interrupting elements affecting "open-symbol-chart" Other
+    t =   132.51s     Synthesize event
+    t =   132.96s     Wait for com.alphaloop.ios to idle
+    t =   136.69s Waiting 12.0s for "tf-1h" Any to exist
+    t =   137.70s     Checking `Expect predicate `existsNoRetry == 1` for object "tf-1h" Any`
+    t =   137.70s         Checking existence of `"tf-1h" Any`
+    t =   139.05s Waiting 8.0s for "candlekit-chart" Any to exist
+    t =   140.08s     Checking `Expect predicate `existsNoRetry == 1` for object "candlekit-chart" Any`
+    t =   140.08s         Checking existence of `"candlekit-chart" Any`
+    t =   144.06s Added attachment named '07_symbol_detail'
+    t =   144.07s Tear Down
+Test Case '-[AlphaLoopIOSUITests.AlphaLoopIOSUITests testCaptureSimulatorPreviews]' passed (145.475 seconds).
+Test Suite 'AlphaLoopIOSUITests' passed at 2027-01-02 16:43:28.277.
+	 Executed 1 test, with 0 failures (0 unexpected) in 145.475 (145.480) seconds
+Test Suite 'AlphaLoopIOSUITests.xctest' passed at 2027-01-02 16:43:28.278.
+	 Executed 1 test, with 0 failures (0 unexpected) in 145.475 (145.482) seconds
+Test Suite 'Selected tests' passed at 2027-01-02 16:43:28.279.
+	 Executed 1 test, with 0 failures (0 unexpected) in 145.475 (145.485) seconds
+2027-01-02 16:43:29.943 xcodebuild[4077:18329] [MT] IDETestOperationsObserverDebug: 270.416 elapsed -- Testing started completed.
+2027-01-02 16:43:29.943 xcodebuild[4077:18329] [MT] IDETestOperationsObserverDebug: 0.001 sec, +0.001 sec -- start
+2027-01-02 16:43:29.943 xcodebuild[4077:18329] [MT] IDETestOperationsObserverDebug: 270.416 sec, +270.415 sec -- end
+
+Test session results, code coverage, and logs:
+	/tmp/Preview.xcresult
+
+** TEST SUCCEEDED **
+
+Testing started
