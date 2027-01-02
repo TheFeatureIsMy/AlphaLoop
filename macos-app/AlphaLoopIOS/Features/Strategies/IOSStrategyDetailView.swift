@@ -266,14 +266,17 @@ struct IOSStrategyDetailView: View {
 
     private func loadTelemetry() async {
         let symSet = Set(deployment.symbols.map { $0.uppercased() })
+        let brokerAPI = IOSBrokerAPI(client: env.client)
         if env.accountMode == .paper {
-            if let list = try? await IOSSignalAPI(client: env.client).getPaperPositions(status: "all") {
-                let targets = list.compactMap(IOSPositionTarget.from).filter {
-                    ($0.kind == .paperOpen || $0.kind == .paperPending) && (symSet.isEmpty || symSet.contains($0.symbol.uppercased()))
+            if let list = try? await brokerAPI.getPaperPositions(status: nil, refresh: false, limit: 100) {
+                let allTargets: [IOSPositionTarget] = list.compactMap(IOSPositionTarget.from)
+                positions = allTargets.filter { target in
+                    let isActive = target.kind == .paperOpen || target.kind == .paperPending
+                    let matchesSymbol = symSet.isEmpty || symSet.contains(target.symbol.uppercased())
+                    return isActive && matchesSymbol
                 }
-                positions = targets
             }
-        } else if let overview = try? await IOSBrokerAPI(client: env.client).getBrokerOverview() {
+        } else if let overview = try? await brokerAPI.getBrokerOverview() {
             let pos = overview.positions.map(IOSPositionTarget.from).filter { symSet.isEmpty || symSet.contains($0.symbol.uppercased()) }
             let ords = overview.orders.filter { IOSPositionTarget.isOpenBrokerOrder($0.status) }.map(IOSPositionTarget.from).filter { symSet.isEmpty || symSet.contains($0.symbol.uppercased()) }
             positions = pos + ords
