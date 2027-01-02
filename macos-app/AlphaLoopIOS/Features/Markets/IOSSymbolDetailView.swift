@@ -492,10 +492,6 @@ struct IOSSymbolDetailView: View {
                 }
 
                 Spacer(minLength: 4)
-
-                Text(L10n.zh("长按十字光标 · 双指缩放", en: "Hold crosshair · Pinch zoom"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(IOSTheme.textMuted)
             }
         }
     }

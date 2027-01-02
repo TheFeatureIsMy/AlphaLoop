@@ -1103,12 +1103,14 @@ final class IOSUITestStubNetworkClient: NetworkClientProtocol, @unchecked Sendab
             close = min(endPrice * 1.05, max(endPrice * 0.9, open + wave * 0.45 + step * 0.22))
             let high = max(open, close) + step * (0.4 + abs(sin(Double(i))) * 0.8)
             let low = min(open, close) - step * (0.4 + abs(cos(Double(i))) * 0.8)
+            let finalClose = i == 119 ? endPrice : close
+            let finalOpen = open
             bars.append([
                 "time": t,
-                "open": i == 119 ? min(open, endPrice) : open,
-                "high": max(high, close),
-                "low": min(low, close),
-                "close": i == 119 ? endPrice : close,
+                "open": finalOpen,
+                "high": max(high, finalOpen, finalClose),
+                "low": min(low, finalOpen, finalClose),
+                "close": finalClose,
                 "volume": 1200 + Double(i % 17) * 85,
             ])
         }
