@@ -32,6 +32,7 @@ from app.services.apex_monster_engine import (
     _to_binance_symbol,
     _to_slash_symbol,
 )
+from app.services.ortho_micro_scorer import score_live_candidate_sync
 from app.services.paper_signal_service import round_price
 from app.services.risk_rules_service import RiskRulesService
 
@@ -157,6 +158,7 @@ class MacroDonchianCtaEngine:
         min_cvd_24h = float(cfg.get("min_cvd_24h") or 0.02)
         cooldown_h = int(cfg.get("cooldown_h") or 24)
         max_candidates = int(cfg.get("max_candidates") or 90)
+        micro_scorer_mode = str(cfg.get("micro_scorer_mode") or "").strip().lower()
 
         sidecar_meta = dict(deployment.sidecar_metadata or {})
         cta_state = dict(sidecar_meta.get("cta_state") or {})
@@ -343,6 +345,14 @@ class MacroDonchianCtaEngine:
             candidates_found = len(sigs)
 
             realized_eq = max(100.0, capital_budget + float(deployment.realized_pnl or 0.0))
+            peak_equity = max(
+                capital_budget,
+                float(cta_state.get("peak_equity") or capital_budget),
+                realized_eq,
+            )
+            dd_now_pct = (1.0 - realized_eq / max(peak_equity, 1.0)) * 100.0
+            dd_brake_pct = float(cfg.get("dd_brake_pct") or 20.0)
+            dd_mult = 0.50 if (dd_brake_pct > 0 and dd_now_pct >= dd_brake_pct) else 1.0
             used_margin = sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
 
             for sig in sigs:
@@ -354,8 +364,28 @@ class MacroDonchianCtaEngine:
                 exec_px = float(sig["exec_price"])
                 if exec_px <= 0:
                     continue
-                free_margin = max(0.0, realized_eq - used_margin)
-                alloc_margin = min(free_margin, realized_eq / max_positions)
+                micro_mult = 1.0
+                micro_score_val: float | None = None
+                if micro_scorer_mode == "cta_v2_soft_size":
+                    bsym_cand = str(sig.get("bsym") or _to_binance_symbol(sym))
+                    micro_dec = await asyncio.to_thread(
+                        score_live_candidate_sync,
+                        "cta_v2",
+                        bsym_cand,
+                        1 if sig["side"] == "LONG" else -1,
+                    )
+                    micro_mult = float(micro_dec.size_mult)
+                    micro_score_val = round(micro_dec.score, 4)
+
+                deployable_total = realized_eq * 0.96
+                deployable_free = max(0.0, deployable_total - used_margin)
+                remaining_slots = max(1, max_positions - len(open_positions))
+                equal_slot = deployable_total / float(max_positions)
+                dynamic_slot = deployable_free / float(remaining_slots)
+                slot_cap_mult = 1.55 if micro_scorer_mode == "cta_v2_soft_size" else 1.35
+                eq_cap_frac = 0.35 if micro_scorer_mode == "cta_v2_soft_size" else 0.30
+                per_slot_cap = min(deployable_free, equal_slot * slot_cap_mult, realized_eq * eq_cap_frac)
+                alloc_margin = round(min(per_slot_cap, max(equal_slot, dynamic_slot) * dd_mult * micro_mult), 2)
                 if alloc_margin < 15.0:
                     continue
                 notional_usd = round(alloc_margin * eff_leverage, 2)
@@ -370,7 +400,7 @@ class MacroDonchianCtaEngine:
                 last_sig_label = f"cta_{sig['side'].lower()}:{sym}"
 
                 if dry_evaluate:
-                    actions.append({"symbol": sym, "action": "entry", "side": sig["side"], "price": exec_px, "qty": qty, "stop_loss": sl_px, "take_profit": tp_px, "executed": False})
+                    actions.append({"symbol": sym, "action": "entry", "side": sig["side"], "price": exec_px, "qty": qty, "stop_loss": sl_px, "take_profit": tp_px, "micro_mult": round(micro_mult, 3), "micro_score": micro_score_val, "executed": False})
                     continue
                 try:
                     res = await runner._execute_order(
@@ -421,12 +451,21 @@ class MacroDonchianCtaEngine:
         deployment.last_evaluated_at = now
         deployment.last_signal = last_sig_label
         if not dry_evaluate:
+            realized_eq_end = max(100.0, capital_budget + float(deployment.realized_pnl or 0.0))
+            peak_eq_end = max(capital_budget, float(cta_state.get("peak_equity") or capital_budget), realized_eq_end)
             sidecar_meta["open_positions"] = open_positions
             sidecar_meta["cta_state"] = {
                 "last_scan_bar_ts": last_scan_bar_ts,
                 "universe_size": universe_size,
                 "scanned_count": scanned_count,
                 "candidates_found": candidates_found,
+                "peak_equity": round(peak_eq_end, 2),
+                "margin_utilization_pct": round(
+                    sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
+                    / max(realized_eq_end, 1.0)
+                    * 100.0,
+                    1,
+                ),
                 "positions": pos_states,
                 "cooldowns": {k: v for k, v in cooldowns.items() if v > now_ts_ms},
                 "updated_at": now.isoformat(),

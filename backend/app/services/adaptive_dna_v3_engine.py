@@ -33,6 +33,7 @@ from app.services.apex_monster_engine import (
     _to_slash_symbol,
     is_pure_crypto_fapi_symbol_info,
 )
+from app.services.ortho_micro_scorer import score_live_candidate_sync
 from app.services.paper_signal_service import round_price
 from app.services.risk_rules_service import RiskRulesService
 
@@ -60,6 +61,40 @@ ADAPTIVE_DNA_KELLY_WEIGHTS: dict[str, float] = {
     "E8_MOM_CONT_L": 1.35,
     "E9_CARRY_SQZ_L": 1.25,
 }
+
+# Reserve majority of portfolio slots for high-payoff engines (E1/E3/E7/E9) so weak E4 never hogs all slots
+DEFAULT_MAX_SLOTS_PER_ENGINE: dict[str, int] = {
+    "E4_FLOW_S": 2,
+}
+
+
+def compute_dna_slot_margin(
+    *,
+    realized_eq: float,
+    used_margin: float,
+    open_positions_count: int,
+    max_positions: int,
+    eff_mult: float,
+    reserve_frac: float = 0.04,
+) -> float:
+    """Allocate margin using remaining deployable capital across remaining empty slots.
+
+    Prevents compounded discount multipliers (e.g. E4 Kelly 0.70 * dd_mult) from leaving
+    50%+ equity permanently idle while enforcing a strict single-position risk ceiling.
+    """
+    if realized_eq <= 0 or max_positions <= 0:
+        return 0.0
+    deployable_total = realized_eq * max(0.5, 1.0 - float(reserve_frac))
+    deployable_free = max(0.0, deployable_total - max(0.0, used_margin))
+    if deployable_free < 15.0:
+        return 0.0
+    remaining_slots = max(1, int(max_positions) - max(0, int(open_positions_count)))
+    equal_slot_base = deployable_total / float(max_positions)
+    dynamic_slot_base = deployable_free / float(remaining_slots)
+    per_slot_cap = min(deployable_free, equal_slot_base * 1.65, realized_eq * 0.35)
+    target = max(equal_slot_base, dynamic_slot_base) * float(eff_mult)
+    alloc = min(per_slot_cap, target)
+    return round(alloc, 2) if alloc >= 15.0 else 0.0
 
 EXCLUDED_STABLES = frozenset({
     "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "BUSDUSDT", "USDEUSDT",
@@ -708,6 +743,14 @@ class AdaptiveDnaV3Engine:
         use_bandit = bool(cfg.get("use_bandit_evolution", True))
         use_dd_lock = bool(cfg.get("use_dd_lock", True))
         use_kelly_weights = bool(cfg.get("use_kelly_weights", True))
+        micro_scorer_mode = str(cfg.get("micro_scorer_mode") or "").strip().lower()
+        raw_slot_caps = cfg.get("max_slots_per_engine")
+        if isinstance(raw_slot_caps, dict):
+            max_slots_per_engine: dict[str, int] = {
+                str(k): max(0, int(v)) for k, v in raw_slot_caps.items()
+            }
+        else:
+            max_slots_per_engine = dict(DEFAULT_MAX_SLOTS_PER_ENGINE)
 
         sidecar_meta = dict(deployment.sidecar_metadata or {})
         dna_state = dict(sidecar_meta.get("adaptive_dna_state") or {})
@@ -1133,11 +1176,52 @@ class AdaptiveDnaV3Engine:
                     actions.append({"symbol": sym, "engine": eng, "action": "blocked_cooling_lock", "executed": False})
                     continue
 
+                eng_cap = max_slots_per_engine.get(eng)
+                if eng_cap is not None:
+                    cur_eng_open = sum(
+                        1
+                        for sym_open in open_positions
+                        if str((pos_states.get(sym_open) or {}).get("engine") or "") == eng
+                    )
+                    if cur_eng_open >= eng_cap:
+                        actions.append({
+                            "symbol": sym,
+                            "engine": eng,
+                            "action": "blocked_engine_slot_cap",
+                            "executed": False,
+                        })
+                        continue
+
+                if micro_scorer_mode == "dna_v6_skip_bot25":
+                    bsym_cand = str(sig.get("bsym") or _to_binance_symbol(sym))
+                    micro_dec = await asyncio.to_thread(
+                        score_live_candidate_sync,
+                        "dna_v6",
+                        bsym_cand,
+                        1 if side == "LONG" else -1,
+                    )
+                    if micro_dec.skip:
+                        actions.append({
+                            "symbol": sym,
+                            "engine": eng,
+                            "side": side,
+                            "action": "blocked_micro_trap",
+                            "micro_score": round(micro_dec.score, 4),
+                            "micro_pct": round(micro_dec.percentile, 3),
+                            "executed": False,
+                        })
+                        continue
+
                 mw = compute_macro_multiplier(macro_regime, eng, side) if use_macro else 1.0
                 kw = float(ADAPTIVE_DNA_KELLY_WEIGHTS.get(eng, 1.0)) if use_kelly_weights else 1.0
-                eff_mult = float(np.clip(bw * mw * dd_mult * kw, 0.25, 1.50))
-                free_margin = max(0.0, realized_eq - used_margin)
-                alloc_margin = min(free_margin, (realized_eq / max_positions) * eff_mult)
+                eff_mult = float(np.clip(bw * mw * dd_mult * kw, 0.35, 1.50))
+                alloc_margin = compute_dna_slot_margin(
+                    realized_eq=realized_eq,
+                    used_margin=used_margin,
+                    open_positions_count=len(open_positions),
+                    max_positions=max_positions,
+                    eff_mult=eff_mult,
+                )
                 if alloc_margin < 15.0:
                     continue
 
@@ -1252,6 +1336,13 @@ class AdaptiveDnaV3Engine:
                 "peak_equity": round(peak_eq, 2),
                 "current_dd_pct": current_dd_pct,
                 "dd_mult": dd_mult,
+                "max_slots_per_engine": max_slots_per_engine,
+                "margin_utilization_pct": round(
+                    sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
+                    / max(realized_eq, 1.0)
+                    * 100.0,
+                    1,
+                ),
                 "cool_until_ts": cool_until_ts,
                 "recent_sl_ts": recent_sl_ts,
                 "engine_weights": engine_weights,

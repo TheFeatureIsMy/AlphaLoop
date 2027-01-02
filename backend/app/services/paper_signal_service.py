@@ -749,7 +749,14 @@ class PaperSignalService:
                 # Multi-engine / custom-exit profiles manage per-position trailing stops directly
                 # and must not be overridden by a uniform global Paper trailing stop.
                 eng_profile = str(dsl.get("engine_profile") or "").strip().lower()
-                if eng_profile in ("apex_512_monster_4h", "adaptive_dna_v3_1h"):
+                if eng_profile in (
+                    "apex_512_monster_4h",
+                    "adaptive_dna_v3_1h",
+                    "hf_3e_bandit_15m",
+                    "micro_oi_spot_15m",
+                    "macro_donchian_cta_4h",
+                    "market_neutral_mom_24h",
+                ):
                     continue
                 risk = dsl.get("risk") if isinstance(dsl.get("risk"), dict) else {}
                 if not risk.get("trailing_stop"):

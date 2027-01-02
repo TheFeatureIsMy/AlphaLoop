@@ -56,6 +56,8 @@ EXCLUDED_STABLES = frozenset({
 })
 
 ENGINE_KEYS = ("S1_PB21_15M", "S2_PB13_15M", "S4_WHALE_BRK")
+# A/B blind-verified default: drop S4_WHALE_BRK friction sink (51% turnover, PF 1.02) and keep S1+S2 pullbacks
+DEFAULT_ENABLED_ENGINES = ("S1_PB21_15M", "S2_PB13_15M")
 
 # Shared 15m closed-bar kline cache so parallel deployments (#9 & #10) never duplicate Binance requests
 _KLINE_15M_CACHE: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
@@ -153,6 +155,7 @@ def evaluate_hf_3e_15m_signals(
     trail_act_mult: float = 2.6,
     trail_dist_mult: float = 1.2,
     max_hold_h: float = 10.0,
+    enabled_engines: tuple[str, ...] | list[str] | set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Evaluate all 3 mirror-symmetric 15m microstructure engines on closed bar `eval_idx`.
 
@@ -238,26 +241,30 @@ def evaluate_hf_3e_15m_signals(
     }
 
     hits: list[dict[str, Any]] = []
+    allowed_set = {str(e).strip().upper() for e in enabled_engines} if enabled_engines is not None else set(ENGINE_KEYS)
     long_env = (funding_bps <= 3.0) and (btc_r1h_pct > -1.5)
     short_env = (funding_bps > -4.0) and (btc_r1h_pct < 1.5)
 
     # S1: 15m EMA21 Trend Pullback Reclaim
-    if long_env and (e9 > e21 > e55) and (r4h >= 2.2) and (l_now <= e21 * 1.004) and (c_now > e21) and (c_now > o_now) and (cvd1 >= 0.06) and (vol_ratio >= 1.15):
-        hits.append({"engine": "S1_PB21_15M", "side": "LONG", **common})
-    elif short_env and (e9 < e21 < e55) and (r4h <= -2.2) and (h_now >= e21 * 0.996) and (c_now < e21) and (c_now < o_now) and (cvd1 <= -0.06) and (vol_ratio >= 1.15):
-        hits.append({"engine": "S1_PB21_15M", "side": "SHORT", **common})
+    if "S1_PB21_15M" in allowed_set:
+        if long_env and (e9 > e21 > e55) and (r4h >= 2.2) and (l_now <= e21 * 1.004) and (c_now > e21) and (c_now > o_now) and (cvd1 >= 0.06) and (vol_ratio >= 1.15):
+            hits.append({"engine": "S1_PB21_15M", "side": "LONG", **common})
+        elif short_env and (e9 < e21 < e55) and (r4h <= -2.2) and (h_now >= e21 * 0.996) and (c_now < e21) and (c_now < o_now) and (cvd1 <= -0.06) and (vol_ratio >= 1.15):
+            hits.append({"engine": "S1_PB21_15M", "side": "SHORT", **common})
 
     # S2: 15m Fast EMA13 Shallow Pullback Reclaim
-    if long_env and (e9 > e21 > e55) and (r4h >= 3.2) and (l_now <= e13 * 1.003) and (c_now > e13) and (c_now > o_now) and (cvd1 >= 0.08) and (vol_ratio >= 1.20):
-        hits.append({"engine": "S2_PB13_15M", "side": "LONG", **common})
-    elif short_env and (e9 < e21 < e55) and (r4h <= -3.2) and (h_now >= e13 * 0.997) and (c_now < e13) and (c_now < o_now) and (cvd1 <= -0.08) and (vol_ratio >= 1.20):
-        hits.append({"engine": "S2_PB13_15M", "side": "SHORT", **common})
+    if "S2_PB13_15M" in allowed_set:
+        if long_env and (e9 > e21 > e55) and (r4h >= 3.2) and (l_now <= e13 * 1.003) and (c_now > e13) and (c_now > o_now) and (cvd1 >= 0.08) and (vol_ratio >= 1.20):
+            hits.append({"engine": "S2_PB13_15M", "side": "LONG", **common})
+        elif short_env and (e9 < e21 < e55) and (r4h <= -3.2) and (h_now >= e13 * 0.997) and (c_now < e13) and (c_now < o_now) and (cvd1 <= -0.08) and (vol_ratio >= 1.20):
+            hits.append({"engine": "S2_PB13_15M", "side": "SHORT", **common})
 
-    # S4: 15m Whale-Order-Size Breakout
-    if long_env and (c_now > hi12) and (e9 > e21 > e55) and (whale_ratio >= 1.50) and (vol_ratio >= 2.20) and (cvd1 >= 0.15):
-        hits.append({"engine": "S4_WHALE_BRK", "side": "LONG", **common})
-    elif short_env and (c_now < lo12) and (e9 < e21 < e55) and (whale_ratio >= 1.50) and (vol_ratio >= 2.20) and (cvd1 <= -0.15):
-        hits.append({"engine": "S4_WHALE_BRK", "side": "SHORT", **common})
+    # S4: 15m Whale-Order-Size Breakout (disabled by default in live engine; opt-in via hf3e_config.enabled_engines)
+    if "S4_WHALE_BRK" in allowed_set:
+        if long_env and (c_now > hi12) and (e9 > e21 > e55) and (whale_ratio >= 1.50) and (vol_ratio >= 2.20) and (cvd1 >= 0.15):
+            hits.append({"engine": "S4_WHALE_BRK", "side": "LONG", **common})
+        elif short_env and (c_now < lo12) and (e9 < e21 < e55) and (whale_ratio >= 1.50) and (vol_ratio >= 2.20) and (cvd1 <= -0.15):
+            hits.append({"engine": "S4_WHALE_BRK", "side": "SHORT", **common})
 
     hits.sort(key=lambda x: x["priority"], reverse=True)
     return hits
@@ -273,17 +280,31 @@ def compute_slot_margin(
     eff_mult: float,
     sizing: str = "risk_parity",
     risk_pct: float = 1.6,
+    open_positions_count: int = 0,
+    reserve_frac: float = 0.0,
 ) -> float:
-    """Compute position margin with Inverse-ATR Risk-Parity or Equal-Slot sizing."""
+    """Compute position margin with Inverse-ATR Risk-Parity & Remaining-Capital Slot Allocation."""
     if free_margin < 10.0 or realized_eq <= 0 or max_positions <= 0 or leverage <= 0:
         return 0.0
+    deployable_free = max(0.0, free_margin - realized_eq * max(0.0, float(reserve_frac)))
+    if deployable_free < 10.0:
+        return 0.0
+    remaining_slots = max(1, int(max_positions) - max(0, int(open_positions_count)))
+    equal_slot = realized_eq / float(max_positions)
+    dynamic_slot = deployable_free / float(remaining_slots)
+    slot_base = max(equal_slot, dynamic_slot)
+    hard_single_cap = realized_eq * 0.35
     if sizing == "risk_parity":
         sl_p = max(1.0, float(sl_pct))
         target_m = (realized_eq * (float(risk_pct) / 100.0) * eff_mult) / ((sl_p / 100.0) * leverage)
-        cap_m = (realized_eq / max_positions) * 1.45
-        margin = min(free_margin, target_m, cap_m)
+        # Boost under-sized slots smoothly when idle capital is abundant, while respecting hard risk ceiling
+        if open_positions_count > 0:
+            target_m = max(target_m, dynamic_slot * min(eff_mult, 1.0))
+        cap_m = min(slot_base * 1.45, hard_single_cap)
+        margin = min(deployable_free, target_m, cap_m)
     else:
-        margin = min(free_margin, (realized_eq / max_positions) * eff_mult)
+        cap_m = min(slot_base * 1.50, hard_single_cap)
+        margin = min(deployable_free, slot_base * eff_mult, cap_m)
     return round(margin, 2) if margin >= 10.0 else 0.0
 
 
@@ -330,6 +351,14 @@ class HF3EngineBanditEngine:
         use_bandit = bool(cfg.get("use_bandit", True))
         use_dd_lock = bool(cfg.get("use_dd_lock", True))
         max_hold_h = float(cfg.get("max_hold_h") or 10.0)
+        raw_enabled = cfg.get("enabled_engines")
+        enabled_engines = (
+            tuple(str(e).strip().upper() for e in raw_enabled if str(e).strip().upper() in ENGINE_KEYS)
+            if isinstance(raw_enabled, list) and raw_enabled
+            else DEFAULT_ENABLED_ENGINES
+        )
+        if not enabled_engines:
+            enabled_engines = DEFAULT_ENABLED_ENGINES
 
         sidecar_meta = dict(deployment.sidecar_metadata or {})
         hf_state = dict(sidecar_meta.get("hf3e_state") or {})
@@ -423,7 +452,11 @@ class HF3EngineBanditEngine:
                             deployment.realized_pnl = round(
                                 float(deployment.realized_pnl or 0.0) + float(row_c.pnl_usdt), 4,
                             )
-                        cpx = float(row_c.close_price or row_c.current_price or entry_px_old)
+                        cpx = float(
+                            getattr(row_c, "exit_price", None)
+                            or getattr(row_c, "current_price", None)
+                            or entry_px_old
+                        )
                         if entry_px_old > 0 and cpx > 0:
                             raw_ret_est = ((cpx - entry_px_old) / entry_px_old * 100.0) if side_old == "LONG" else ((entry_px_old - cpx) / entry_px_old * 100.0)
                         close_reason = "TP" if raw_ret_est > 0 else "SL"
@@ -582,6 +615,7 @@ class HF3EngineBanditEngine:
                         qv_rank=rank_i,
                         eval_idx=-2,
                         max_hold_h=max_hold_h,
+                        enabled_engines=enabled_engines,
                     )
                     exec_px = float((ticker_map.get(bsym) or {}).get("last") or df_15m["close"].iloc[-1])
                     sym_slash = _to_slash_symbol(bsym)
@@ -649,6 +683,8 @@ class HF3EngineBanditEngine:
                     eff_mult=eff_mult,
                     sizing=sizing,
                     risk_pct=risk_pct,
+                    open_positions_count=len(open_positions),
+                    reserve_frac=0.04,
                 )
                 if alloc_margin < 10.0:
                     continue
@@ -729,11 +765,18 @@ class HF3EngineBanditEngine:
             sidecar_meta["open_positions"] = open_positions
             sidecar_meta["hf3e_state"] = {
                 "last_scan_bar_ts": last_scan_bar_ts,
+                "enabled_engines": list(enabled_engines),
                 "universe_size": universe_size,
                 "scanned_count": scanned_count if should_scan else int(hf_state.get("scanned_count") or 0),
                 "candidates_found": candidates_found if should_scan else int(hf_state.get("candidates_found") or 0),
                 "peak_equity": round(peak_equity, 2),
                 "dd_now_pct": round(dd_now_pct, 2),
+                "margin_utilization_pct": round(
+                    sum(float(p.get("size_usdt") or 0.0) / eff_leverage for p in open_positions.values())
+                    / max(realized_eq, 1.0)
+                    * 100.0,
+                    1,
+                ),
                 "positions": pos_states,
                 "shadow_positions": shadow_positions,
                 "cooldowns": {k: v for k, v in cooldowns.items() if v > now_ts_ms},

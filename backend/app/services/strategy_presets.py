@@ -1687,7 +1687,130 @@ CRYPTO_HF_3E_BANDIT_15M_DSL: dict[str, Any] = {
 }
 
 
+CRYPTO_MICRO_OI_SPOT_15M_DSL: dict[str, Any] = {
+    "schema_version": "2.5",
+    "timeframe": "15m",
+    "engine_profile": "micro_oi_spot_15m",
+    "symbols": [],
+    "micro_oi_config": {
+        "arms": ["L1_OI_BRK", "L2_1H_DELEV", "S5_CROWD_S", "S2_DIST_S"],
+        "min_qv_24h": 10_000_000.0,
+        "max_coins": 60,
+        "cooldown_min": 180,
+    },
+    "entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 20},
+            },
+        ],
+    },
+    "exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 60},
+            },
+        ],
+    },
+    "short_entry": {
+        "logic": "AND",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 20},
+            },
+            {
+                "type": "indicator_threshold",
+                "indicator": "ema",
+                "params": {"period": 20},
+                "operator": "<",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 60},
+            },
+        ],
+    },
+    "short_exit": {
+        "logic": "OR",
+        "rules": [
+            {
+                "type": "indicator_threshold",
+                "indicator": "close",
+                "params": {},
+                "operator": ">",
+                "rhs_indicator": "ema",
+                "rhs_params": {"period": 20},
+            },
+        ],
+    },
+    "filters": [],
+    "position_sizing": {"type": "fixed_pct", "position_pct": 0.167},
+    "risk": {
+        "stoploss": -0.045,
+        "trailing_stop": True,
+        "max_open_trades": 6,
+        "leverage": 5.0,
+    },
+    "universe": {
+        "mode": "dynamic_screener",
+        "market_id": "crypto",
+        "exchange": "binance",
+        "filters": {
+            "quote_asset": "USDT",
+            "min_24h_volume": 10_000_000.0,
+            "spot_backed_only": True,
+            "exclude_stables": True,
+        },
+        "rank_by": "rs_leaders",
+        "rank_direction": "desc",
+        "top_k": 60,
+        "rebalance_interval": "15m",
+        "max_open_trades": 6,
+    },
+    "metadata": {
+        "name": "C5 · 现货OI全维四引擎 · 均衡爆发 (15m · 6槽 · 5x)",
+        "description": (
+            "【由来】跳出纯K线内卷，融合币安真实合约持仓量(OI)、大户/散户多空比与现货主动买卖流，经反庄消融实验踢掉无现货纯合约妖币后定型。\n"
+            "【怎么赚钱】只做有币安现货背书的前60活跃币，2多2空四腿并行：OI大增+现货买盘做多突破、OI大降去杠杆后1h企稳抄底、散户极多+大户反手顺势做空、合约虚拉+现货砸盘反杀做空，全配单向追踪止盈。\n"
+            "【目的与定位】新一代非K线高频复利主力，与纯K线高频策略底层数据完全独立互补，小资金高爆发冲刺。"
+        ),
+        "tags": [
+            "crypto",
+            "micro_oi_spot_15m",
+            "open_interest",
+            "spot_flow",
+            "15m",
+            "bidirectional",
+        ],
+        "author": "AlphaLoop Research",
+    },
+}
+
+
 CRYPTO_CORE_SATELLITE_PRESETS: list[dict[str, Any]] = [
+    {
+        "key": "crypto_micro_oi_spot_15m",
+        "name": CRYPTO_MICRO_OI_SPOT_15M_DSL["metadata"]["name"],
+        "strategy_type": "rule_dsl",
+        "source_type": "research",
+        "description": CRYPTO_MICRO_OI_SPOT_15M_DSL["metadata"]["description"],
+        "dsl": CRYPTO_MICRO_OI_SPOT_15M_DSL,
+    },
     {
         "key": "crypto_hf_3e_bandit_15m",
         "name": CRYPTO_HF_3E_BANDIT_15M_DSL["metadata"]["name"],
